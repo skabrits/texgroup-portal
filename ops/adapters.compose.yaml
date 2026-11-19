@@ -1,0 +1,18 @@
+# This standalone Compose file builds the sandbox image.
+# The trusted host service creates one fresh container per submitted job.
+name: techgroup-adapters
+services:
+  image:
+    build:
+      context: ../runner
+      dockerfile: Dockerfile
+    image: techgroup-adapter:1
+    profiles: [build]
+    network_mode: none
+    read_only: true
+    user: "65532:65532"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 16
+    cpus: 0.5
+    mem_limit: 128m

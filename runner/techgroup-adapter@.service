@@ -1,0 +1,29 @@
+[Unit]
+Description=Techgroup adapter mailbox %i
+After=docker.service
+RequiresMountsFor=/var/lib/techgroup-runtime/runner
+
+[Service]
+# This local host account controls Docker. Do not share it with the portal.
+User=techgroup-runner
+Group=techgroup-runner
+SupplementaryGroups=docker
+WorkingDirectory=/opt/techgroup
+ExecStart=/usr/bin/python3 -m runner.supervisor --slot %i --spool /var/lib/techgroup-runtime/runner --policy /etc/techgroup/adapters/%i.json
+RuntimeDirectory=techgroup-adapter-%i
+RuntimeDirectoryMode=0700
+UMask=0027
+Restart=on-failure
+RestartSec=4
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/techgroup-runtime/runner/%i
+LimitNOFILE=256
+MemoryMax=384M
+TasksMax=64
+CPUQuota=100%
+
+[Install]
+WantedBy=multi-user.target

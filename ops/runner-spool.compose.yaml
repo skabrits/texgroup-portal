@@ -1,0 +1,8 @@
+# Enable only after creating per-slot directories and a trusted host-owned policy.
+services:
+  web:
+    volumes:
+      - ${RUNNER_HOST_DIR:-/var/lib/techgroup-runtime/runner}:/data/runner
+  worker:
+    volumes:
+      - ${RUNNER_HOST_DIR:-/var/lib/techgroup-runtime/runner}:/data/runner

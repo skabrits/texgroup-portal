@@ -1,0 +1,4 @@
+# Disposable verifier imports into volumes already reserved by portalctl for this restoration.
+volumes:
+  pg-data: {external: true}
+  portal-data: {external: true}

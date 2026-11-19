@@ -1,0 +1,53 @@
+timezone: Europe/Moscow
+auth:
+  groups_claim: portal_groups
+  membership_ttl: 60
+  trusted_group: tg-verified
+  team_group: tg-team
+  chief_group: tg-chief
+  organiser_group: tg-organizers
+  stock_group: tg-stock
+  finance_group: tg-finance
+  integrations_group: tg-integrations
+directions:
+  sound: {name: Звук, members: tg-sound, leads: tg-sound-lead, replies: tg-sound-reply, decisions: tg-sound-decide}
+  light: {name: Свет, members: tg-light, leads: tg-light-lead, replies: tg-light-reply, decisions: tg-light-decide}
+  cameras: {name: Камеры, members: tg-cameras, leads: tg-cameras-lead, replies: tg-cameras-reply, decisions: tg-cameras-decide}
+  stream: {name: Трансляция, members: tg-stream, leads: tg-stream-lead, replies: tg-stream-reply, decisions: tg-stream-decide}
+  general: {name: Общие вопросы главе, members: tg-chief, leads: tg-chief, replies: tg-chief, decisions: tg-chief}
+services:
+  - {name: Vaultwarden, url: 'https://vault.example.org', icon: key, order: 10, groups: [tg-team]}
+  - {name: Fusion, url: 'https://fusion.example.org', icon: box, order: 20, groups: [tg-team]}
+categories:
+  personal: {name: Личное, approval: owner}
+  free: {name: Оборудование техгруппы, approval: none}
+  dean: {name: Вынос по приказу, approval: dean}
+  urm: {name: Оборудование УРМ, approval: urm}
+  venue: {name: Оборудование площадки, approval: venue}
+rooms:
+  - {id: hall, title: Большой зал, visible: true}
+  - {id: studio, title: Студия, visible: true}
+  - {id: store, title: Аппаратная, visible: false}
+telegram:
+  queue_chat: 0
+  queue_thread: 0
+  finance_chat: 0
+  finance_thread: 0
+  routes: {}
+retention_days: 180
+notifications: {queue: true, status_to_organizer: true, messages_to_organizer: true, direction_topics: true}
+max_upload_mb: 12
+task_templates:
+  - {key: setup, trigger: approval, title: 'Подготовить площадку · {title}', directions: [], priority: high}
+  - {key: rehearsal, trigger: rehearsal, title: 'Подготовить репетицию · {title}', directions: [], priority: normal}
+document_templates:
+  - {key: dean, version: 1, categories: [dean], title: Заявка в деканат, text: 'Просим согласовать вынос оборудования для мероприятия «{title}» ({start}). Перечень: {equipment}. Ответственный: {contacts}.', hint: Укажите ФИО ответственного и подразделение.}
+  - {key: order, version: 1, categories: [dean], title: Приказ на вынос, text: 'Разрешить вынос оборудования {equipment} для мероприятия «{title}». Срок возврата: {end}.', hint: Внесите номер приказа после подписания.}
+  - {key: urm, version: 1, categories: [urm], title: Заявка в УРМ, text: 'Просим предоставить {equipment} для мероприятия «{title}», {start} — {end}. Контакт: {contacts}.', hint: Уточните выдачу и возврат в УРМ.}
+  - {key: venue, version: 1, categories: [venue], title: Письмо площадке, text: 'Просим подтвердить предоставление {equipment} для мероприятия «{title}», {start}.', hint: Добавьте имя представителя площадки.}
+compensation_template: 'Прошу компенсировать расходы: {expenses}. Итого по валютам: {total}.'
+sources: {}
+runner_slots: []
+webhooks: {}
+mattermost: {}
+calendar_window_days: 366

@@ -1,0 +1,12 @@
+{
+  "equipment": [
+    {"id": "hall-mixer", "title": "Микшер площадки", "category": "venue", "unit": "шт"}
+  ],
+  "sessions": [
+    {
+      "id": "hall-workshop", "title": "Практикум в актовом зале",
+      "start": "2026-11-25T15:00:00+03:00", "end": "2026-11-25T17:00:00+03:00",
+      "private": false
+    }
+  ]
+}

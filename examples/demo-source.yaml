@@ -1,0 +1,13 @@
+# Содержимое записи sources в образце config/portal.yaml.
+# Укажите DEMO_LAB_HOOK_KEY в runtime/demo-integrations.env, только для стенда.
+sources:
+  demo-lab-fixture:
+    title: Практикум · локальный источник
+    adapter: demo
+    entities: [equipment, calendar]
+    directions: [sound]
+    visibility: team
+    room: hall
+    impact: info
+    interval_minutes: 0
+    hook_secret_ref: DEMO_LAB_HOOK_KEY

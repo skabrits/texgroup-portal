@@ -1,0 +1,118 @@
+name: ${COMPOSE_PROJECT_NAME:-techgroup}
+
+x-portal: &portal
+  image: ${PORTAL_IMAGE:-techgroup-portal:local}
+  init: true
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  tmpfs: ["/tmp:size=128m,mode=1777"]
+  environment: &portal-env
+    APP_MODE: ${APP_MODE:-production}
+    PUBLIC_URL: ${PUBLIC_URL:-https://techgroup.example.org}
+    PORTAL_CONFIG: /app/config/portal.yaml
+    DATA_DIR: /data
+    POSTGRES_HOST: db
+    POSTGRES_PORT: "5432"
+    POSTGRES_DB: ${PORTAL_DB:-techgroup}
+    POSTGRES_USER: ${PORTAL_DB_USER:-techgroup_app}
+    POSTGRES_PASSWORD_FILE: /run/secrets/portal_db_password
+    APP_SECRET_FILE: /run/secrets/app_secret
+    OIDC_ISSUER: ${OIDC_ISSUER:-https://a.skabrits.duckdns.org/application/o/techgroup/}
+    OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-techgroup}
+    OIDC_CLIENT_SECRET_FILE: /run/secrets/oidc_client_secret
+    AUTHENTIK_API_TOKEN_FILE: /run/secrets/authentik_api_token
+    BOT_NAME: ${BOT_NAME:-}
+    BOT_TOKEN_FILE: /run/secrets/bot_token
+    TELEGRAM_WEBHOOK_SECRET_FILE: /run/secrets/telegram_webhook_secret
+    TELEGRAM_ENABLED: "${TELEGRAM_ENABLED:-0}"
+    RUNNER_ENABLED: "${RUNNER_ENABLED:-0}"
+    RUNNER_DIR: /data/runner
+  env_file:
+    - path: ${INTEGRATION_ENV_FILE:-./runtime/integrations.env}
+      required: false
+  secrets: [portal_db_password, app_secret, oidc_client_secret, authentik_api_token, bot_token, telegram_webhook_secret]
+  volumes:
+    - portal-data:/data
+    - ${PORTAL_CONFIG_HOST:-./config/portal.yaml}:/app/config/portal.yaml:ro
+  networks: {backend: {}, outgoing: {}}
+
+services:
+  db:
+    image: ${POSTGRES_IMAGE:-postgres:16}
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${PORTAL_DB:-techgroup}
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_admin_password
+      PORTAL_DB_USER: ${PORTAL_DB_USER:-techgroup_app}
+      PORTAL_DB_PASSWORD_FILE: /run/secrets/portal_db_password
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256"
+    secrets: [postgres_admin_password, portal_db_password]
+    networks: [backend]
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+      - ./ops/init-postgres.sh:/docker-entrypoint-initdb.d/20-portal-role.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 4s
+      retries: 30
+      start_period: 10s
+
+  migrate:
+    <<: *portal
+    pull_policy: never
+    restart: "no"
+    depends_on:
+      db: {condition: service_healthy}
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        python -m portal.cli check
+        python -m portal.cli migrate
+        if [ "$$APP_MODE" = demo ]; then python -m portal.cli seed; fi
+
+  web:
+    <<: *portal
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    ports: ["${BIND_IP:-127.0.0.1}:${PORTAL_PORT:-8000}:8000"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3).close()"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+
+  worker:
+    <<: *portal
+    pull_policy: never
+    restart: unless-stopped
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    command: ["python", "-m", "portal.cli", "worker"]
+
+networks:
+  backend: {internal: true}
+  outgoing: {}
+
+volumes:
+  pg-data:
+    name: ${PORTAL_PG_VOLUME:-${COMPOSE_PROJECT_NAME:-techgroup}_pg}
+  portal-data:
+    name: ${PORTAL_FILES_VOLUME:-${COMPOSE_PROJECT_NAME:-techgroup}_files}
+
+secrets:
+  postgres_admin_password: {file: "${SECRETS_DIR:-./secrets}/postgres_admin_password"}
+  portal_db_password: {file: "${SECRETS_DIR:-./secrets}/portal_db_password"}
+  app_secret: {file: "${SECRETS_DIR:-./secrets}/app_secret"}
+  oidc_client_secret: {file: "${SECRETS_DIR:-./secrets}/oidc_client_secret"}
+  authentik_api_token: {file: "${SECRETS_DIR:-./secrets}/authentik_api_token"}
+  bot_token: {file: "${SECRETS_DIR:-./secrets}/bot_token"}
+  telegram_webhook_secret: {file: "${SECRETS_DIR:-./secrets}/telegram_webhook_secret"}

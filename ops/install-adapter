@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+"""Upload a verified Python blob from a local Git checkout into one configured source."""
+import argparse
+import hashlib
+import ipaddress
+import json
+from pathlib import Path, PurePosixPath
+import re
+import secrets
+import subprocess
+from urllib.error import HTTPError
+from urllib.parse import quote, urlsplit
+from urllib.request import build_opener, HTTPRedirectHandler, Request
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def git(repo, *args):
+    return subprocess.check_output(["git", "-C", str(repo), *args], stderr=subprocess.DEVNULL, timeout=15)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--repo", required=True, type=Path)
+    parser.add_argument("--commit", required=True)
+    parser.add_argument("--path", required=True)
+    parser.add_argument("--sha256", required=True)
+    parser.add_argument("--source", required=True)
+    parser.add_argument("--portal", required=True)
+    parser.add_argument("--token-file", required=True, type=Path)
+    args = parser.parse_args()
+    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", args.commit):
+        parser.error("Укажите полный ID коммита")
+    if not re.fullmatch(r"[0-9a-f]{64}", args.sha256):
+        parser.error("Укажите SHA-256 содержимого в нижнем регистре")
+    path = PurePosixPath(args.path)
+    if path.is_absolute() or ".." in path.parts or path.suffix != ".py" or any(x in args.path for x in ("\n", "\r", ":")):
+        parser.error("Требуется относительный путь файла .py")
+    site = urlsplit(args.portal)
+    try:
+        loopback = ipaddress.ip_address(site.hostname or "").is_loopback
+    except ValueError:
+        loopback = site.hostname == "localhost"
+    if (site.scheme != "https" and not (site.scheme == "http" and loopback)) or not site.hostname or site.username or site.password or site.query or site.fragment:
+        parser.error("Адрес портала должен использовать HTTPS либо loopback в деморежиме")
+    source = args.source
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", source):
+        parser.error("Недопустимый идентификатор источника")
+    try:
+        if git(args.repo, "cat-file", "-t", args.commit).strip() != b"commit":
+            parser.error("Объект должен быть коммитом")
+        entry = git(args.repo, "ls-tree", "-z", args.commit, "--", str(path)).split(b"\t", 1)[0]
+        if entry.split(b" ", 1)[0] not in (b"100644", b"100755"):
+            parser.error("Ожидается обычный файл")
+        spec = f"{args.commit}:{path}"
+        if not 0 < int(git(args.repo, "cat-file", "-s", spec)) <= 256 * 1024:
+            parser.error("Файл должен быть не более 256 КиБ")
+        code = git(args.repo, "cat-file", "blob", spec)
+        if hashlib.sha256(code).hexdigest() != args.sha256:
+            parser.error("Контрольная сумма отличается от зафиксированной")
+        code.decode("utf-8")
+        key = args.token_file.read_text().strip()
+        if not key or "\n" in key or "\r" in key:
+            parser.error("Недопустимый формат файла ключа портала")
+        boundary = "adapter-" + secrets.token_hex(20)
+        body = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"adapter.py\"\r\n"
+                "Content-Type: text/x-python\r\n\r\n").encode() + code + f"\r\n--{boundary}--\r\n".encode()
+        url = args.portal.rstrip("/") + "/api/v1/sources/" + quote(source, safe="") + "/code"
+        request = Request(url, data=body, method="POST", headers={"Authorization": "Bearer " + key,
+                          "Content-Type": "multipart/form-data; boundary=" + boundary})
+        with build_opener(NoRedirect()).open(request, timeout=20) as result:
+            if not 200 <= result.status < 300:
+                parser.exit(1, "Портал отклонил загрузку.\n")
+        print(json.dumps({"source": source, "commit": args.commit, "path": str(path), "sha256": args.sha256}))
+    except HTTPError as exc:
+        parser.exit(1, f"Портал отклонил загрузку, HTTP {exc.code}.\n")
+    except (OSError, ValueError, subprocess.SubprocessError):
+        parser.exit(1, "Ошибка проверки коммита, чтения учётных данных или соединения с порталом.\n")
+
+
+if __name__ == "__main__":
+    main()

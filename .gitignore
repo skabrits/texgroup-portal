@@ -1,0 +1,11 @@
+.env*
+!.env.example
+runtime/
+secrets/
+.backups/
+backups/
+var/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/

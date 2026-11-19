@@ -1,0 +1,12 @@
+# Use with the base Compose file when Caddy itself runs in Docker.
+services:
+  web:
+    networks:
+      proxy:
+        aliases: ["techgroup-web"]
+      backend: {}
+      outgoing: {}
+networks:
+  proxy:
+    external: true
+    name: ${CADDY_NETWORK:-caddy}

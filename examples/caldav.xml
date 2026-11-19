@@ -1,0 +1,65 @@
+<?xml version='1.0' encoding='utf-8'?>
+<D:multistatus xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:D="DAV:">
+  <D:response>
+    <D:href>/remote.php/dav/calendars/demo/hall/choir.ics</D:href>
+    <D:propstat>
+      <D:prop>
+        <C:calendar-data>BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//Techgroup//Calendar Demo//RU
+CALSCALE:GREGORIAN
+BEGIN:VEVENT
+UID:stage-rehearsal@example.invalid
+DTSTAMP:20261116T100000Z
+DTSTART;TZID=Europe/Moscow:20261120T180000
+DTEND;TZID=Europe/Moscow:20261120T193000
+RRULE:FREQ=WEEKLY;COUNT=5;BYDAY=FR
+EXDATE;TZID=Europe/Moscow:20261204T180000
+SUMMARY:Репетиция хора
+LOCATION:Актовый зал
+END:VEVENT
+BEGIN:VEVENT
+UID:stage-rehearsal@example.invalid
+RECURRENCE-ID;TZID=Europe/Moscow:20261127T180000
+SEQUENCE:2
+DTSTAMP:20261117T100000Z
+DTSTART;TZID=Europe/Moscow:20261128T170000
+DTEND;TZID=Europe/Moscow:20261128T183000
+SUMMARY:Репетиция перед концертом
+END:VEVENT
+BEGIN:VEVENT
+UID:stage-rehearsal@example.invalid
+RECURRENCE-ID;TZID=Europe/Moscow:20261211T180000
+DTSTAMP:20261118T100000Z
+SEQUENCE:3
+STATUS:CANCELLED
+END:VEVENT
+END:VCALENDAR
+</C:calendar-data>
+      </D:prop>
+      <D:status>HTTP/1.1 200 OK</D:status>
+    </D:propstat>
+  </D:response>
+  <D:response>
+    <D:href>/remote.php/dav/calendars/demo/hall/service-day.ics</D:href>
+    <D:propstat>
+      <D:prop>
+        <C:calendar-data>BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//Techgroup//Calendar Demo//RU
+CALSCALE:GREGORIAN
+BEGIN:VEVENT
+UID:service-day@example.invalid
+DTSTAMP:20261116T100000Z
+DTSTART;VALUE=DATE:20261125
+DTEND;VALUE=DATE:20261126
+CLASS:PRIVATE
+SUMMARY:Инвентаризация оборудования
+END:VEVENT
+END:VCALENDAR
+</C:calendar-data>
+      </D:prop>
+      <D:status>HTTP/1.1 200 OK</D:status>
+    </D:propstat>
+  </D:response>
+</D:multistatus>
