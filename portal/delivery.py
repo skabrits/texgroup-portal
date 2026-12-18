@@ -116,7 +116,8 @@ def deliver(s,j):
     if kind=="webhook":
         sub=cfg().webhooks.get(body["key"])
         if not sub or not sub.url.startswith("https://") or not sub.secret_ref or body["action"] not in sub.events or target["kind"] not in sub.entities: return
-        if sub.directions and (not target["directions"] or not set(target["directions"])<=set(sub.directions)): return
+        directions=target.get("current_directions",target["directions"])
+        if sub.directions and (not directions or not set(directions)<=set(sub.directions)): return
         person=accessible_person(s,sub.owner,target)
         if not person: return
         raw=pack({"delivery":j["id"],"action":body["action"],"event_version":body["version"],
@@ -155,6 +156,8 @@ def deliver(s,j):
         from adapters import mattermost
         d=body["direction"]; conf=cfg().mattermost.get(d); root=project_for(s,target)
         if not conf or not root or root.get("readers"): return
+        event=s.get(root.get("event",""),"events",False)
+        if event and (event["status"]!="confirmed" or d not in {*event["directions"],"general"}): return
         if not secret(conf.secret_ref): raise Disabled("Не задан токен Mattermost")
         ref=root["id"]+":"+d
         thread=s.one("SELECT result FROM receipts WHERE domain='mm-thread' AND reference=?",(ref,))
@@ -166,12 +169,15 @@ def deliver(s,j):
         msg=s.get(body["message"]) if kind=="notice.file" else target
         root=project_for(s,msg)
         if not root: return
+        if body.get("annual_year") and msg["status"]!="draft": return
         person=accessible_person(s,body.get("person") or root["owner"],msg)
         if not person or not person["telegram_id"]: return
         chat=person["telegram_id"]
         if kind=="notice.file": result=send_file(s,chat,None,target)
         else:
             text=msg["author"]+"\n"+msg["text"] if msg["kind"]=="messages" else "Заявка «"+msg["title"]+"» · "+msg["status"]+"\n"+msg.get("reason","")
+            if body.get("annual_year"):
+                text=f"Подготовлен черновик на {body['annual_year']} год · {msg['title']}\n{base_url()}/#/requests/{msg['id']}"
             result=tg("sendMessage",{"chat_id":chat,"text":text[:4050]})
         remember(s,chat,result,root["id"],msg.get("direction",""))
         return result
@@ -198,6 +204,7 @@ def deliver(s,j):
         event=s.get(root.get("event",""),"events",False)
         if event and event["status"]!="confirmed": return
         d=msg["direction"]
+        if event and d not in {*event["directions"],"general"}: return
         route=cfg().telegram.routes.get(d)
         if root.get("readers") or not route:
             if kind!="topic.ensure":
@@ -209,7 +216,7 @@ def deliver(s,j):
         mapped=s.one("SELECT * FROM topic_map WHERE project=? AND direction=?",(root["id"],d))
         if kind=="topic.ensure":
             if not mapped:
-                result=tg("createForumTopic",{"chat_id":route,"name":root["title"][:100]})
+                result=tg("createForumTopic",{"chat_id":route,"name":(event or root)["title"][:100]})
                 s.run("INSERT INTO topic_map VALUES(?,?,?,?)",(root["id"],d,str(route),str(result["message_thread_id"])))
             return
         if not mapped:
@@ -294,9 +301,10 @@ def once():
 
 
 def schedule():
-    from . import events
+    from . import events, annual
     from .access import Actor
     with transaction() as s:
+        annual.schedule(s)
         for src in s.all("sources"):
             interval=src.get("interval_minutes",0)*60
             if interval and epoch()-src.get("last_attempt",0)>=interval:
@@ -305,9 +313,14 @@ def schedule():
         for ev in s.all("events"):
             if ev["status"]=="archived" and (ev.get("archived_at") or epoch())<epoch()-cfg().retention_days*86400:
                 actor=Actor("retention","Срок хранения",{cfg().auth.chief_group,cfg().auth.trusted_group})
-                try: events.lifecycle(s,actor,"event.delete",{"id":ev["id"]})
-                except Problem: continue
-                s.audit("retention","event.delete",ev["id"])
+                s.run("SAVEPOINT purge")
+                try:
+                    events.lifecycle(s,actor,"event.delete",{"id":ev["id"]})
+                    s.audit("retention","event.delete",ev["id"])
+                except Problem:
+                    s.run("ROLLBACK TO SAVEPOINT purge")
+                finally:
+                    s.run("RELEASE SAVEPOINT purge")
         if enabled("TELEGRAM_ENABLED"):
             from .telegram import routes_for
             for r in s.rows("SELECT id,telegram_id FROM principals WHERE telegram_id IS NOT NULL"):

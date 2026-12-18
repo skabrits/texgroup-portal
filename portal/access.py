@@ -4,7 +4,7 @@ from .config import cfg
 from .db import require
 
 MEMBER_READ = {"rooms","equipment","requests","events","bookings","calendar","tasks","documents","messages","files","external","sources"}
-STOCK = {"equipment.save","room.save","stock.reserve","stock.cancel","stock.issue","stock.return","stock.consume","stock.move","stock.approval","calendar.block"}
+STOCK = {"equipment.save","room.save","stock.reserve","stock.cancel","stock.issue","stock.return","stock.consume","stock.move","stock.approval","calendar.block","calendar.unblock"}
 FINANCE = {"purchase.save","purchase.receive","purchase.correct","compensation.create","compensation.send"}
 INTEGRATE = {"source.save","source.sync","source.preview","source.test","source.code","source.activate","external.note","job.retry","job.resolve"}
 SENSITIVE = {"request.decide","message.reply"}
@@ -67,7 +67,7 @@ class Actor:
     def operations(self):
         ops = {"token.create","token.revoke","telegram.link","telegram.unlink"}
         if self.chief or cfg().auth.organiser_group in self.groups:
-            ops |= {"request.create","request.edit","request.submit","request.change","message.send","external.convert"}
+            ops |= {"request.create","request.edit","request.submit","request.change","message.send","external.convert","series.create","series.generate","series.update","series.skip"}
         if self.trusted:
             ops |= {"task.save","task.comment","document.save","external.note"}
             if self.directions("replies"):
@@ -103,6 +103,8 @@ def from_row(row, channel="web", scope=None):
 def domain_access(s, a, row, seen=None):
     k, dirs = row["kind"], set(row["directions"])
     owner = row["owner"] == a.id
+    if k == "series":
+        return owner or a.chief
     if k == "sources":
         # The admin can see control-plane metadata, never the imported private fields by delegation.
         return a.integrations or source_access(a,row)
@@ -140,7 +142,9 @@ def domain_access(s, a, row, seen=None):
         root=s.get(row["project"],"requests",False) if row["project"] and row["project"]!=row["id"] else row
         if root and root.get("readers") and not (owner or a.chief or a.id in root["readers"]):
             return False
-        return owner or (a.team and row["status"]!="draft" and (a.chief or bool(dirs & a.directions())))
+        dirs = set(row.get("current_directions",row["directions"]))
+        return owner or (a.team and row["status"] not in {"draft","skipped"} and (a.chief or bool(dirs & a.directions())))
+    if k=="events" and row["status"]=="deleted": return owner or a.chief
     if k in {"events","bookings","documents","tasks"}:
         root=s.get(row["project"],"requests",False) if row["project"] else None
         if root and root.get("readers") and not domain_access(s,a,root):
@@ -148,7 +152,7 @@ def domain_access(s, a, row, seen=None):
         if k=="bookings" and a.stock: return True
         if k in {"documents","tasks"}:
             return a.team and (a.chief or bool(dirs & a.directions()) or (not dirs and owner) or a.id in row.get("assignees",[]))
-        if root: return domain_access(s,a,root)
+        if root: return root["owner"]==a.id or a.team and (a.chief or bool(dirs & a.directions()))
         return owner or a.chief or (a.team and bool(dirs & a.directions()))
     return False
 
@@ -161,7 +165,8 @@ def source_access(a, src):
 
 
 def can_read(s,a,row):
-    if not a.allows_kind(row["kind"]) or not a.scope_dirs(row["directions"]):
+    shared = row["kind"] in {"rooms","equipment"} and not row["directions"]
+    if not a.allows_kind(row["kind"]) or not (shared or a.scope_dirs(row.get("current_directions",row["directions"]))):
         return False
     return domain_access(s,a,row)
 
@@ -174,6 +179,13 @@ def readable(s,a,key,kind=None):
 
 def present(s,a,row):
     result=dict(row)
+    if row["kind"]=="series":
+        from .annual import expose
+        expose(s,a,row,result)
+    if row["kind"] in {"requests","events"} and row["project"] and a.allows_kind("series"):
+        link=s.one("SELECT series_id,edition_year FROM annual_editions WHERE project=?",(row["project"],))
+        if link and can_read(s,a,s.get(link["series_id"])):
+            result.update(link)
     if row["kind"]=="equipment" and not(a.stock or a.team):
         for name in ("inventory","instances","positions","room","shelf","responsible","owner_name","private_note","locations","owner","current_room"):
             result.pop(name,None)
@@ -190,6 +202,7 @@ def present(s,a,row):
         result.pop("storage_key",None)
     if row["kind"]=="requests":
         result.pop("readers",None)
+    if row["kind"]=="documents": result.pop("generated_text",None)
     if row.get("source"):
         result["external"]=True
     if row["kind"]=="external":

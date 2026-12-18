@@ -141,7 +141,7 @@ def actor(s,request,force=False):
         require(token!=auth,"Используйте Bearer",401)
         entry=s.one("SELECT * FROM tokens WHERE digest=?",(credential_digest("api",token),))
         require(entry,"Недействительный ключ API",401)
-        a=from_row(fresh_person(s,entry["owner"],force),"api",json.loads(entry["scopes"]))
+        a=from_row(fresh_person(s,entry["owner"],force),"api",{**json.loads(entry["scopes"]),"token_id":entry["id"]})
     else:
         mini_value=request.headers.get("x-mini-session","")
         key_value=mini_value or request.cookies.get("portal_session","")

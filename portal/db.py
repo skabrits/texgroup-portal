@@ -45,6 +45,7 @@ def require(ok, message, status=422):
 class Store:
     def __init__(self, conn, pg):
         self.conn, self.pg = conn, pg
+        self.batch, self.dirty = uid(), False
 
     def run(self, query, args=()):
         return self.conn.execute(query.replace("?", "%s") if self.pg else query, args)
@@ -78,7 +79,10 @@ class Store:
         self.run("""INSERT INTO records(id,kind,owner,project,directions,title,status,version,source,data_json,updated)
                  VALUES(?,?,?,?,?,?,?,1,?,?,?)""",
                  (key,kind,owner,project,pack(list(directions)),title,status,source,pack(data),stamp))
-        return self.get(key)
+        from .changes import track
+        row = self.get(key)
+        track(self, row, True)
+        return row
 
     def update(self, row, **changes):
         merged = {**row, **changes, "version": row["version"] + 1, "updated": now()}
@@ -87,6 +91,8 @@ class Store:
                  source=?,data_json=?,updated=? WHERE id=?""",
                  (merged["owner"],merged["project"],pack(merged["directions"]),merged["title"],
                   merged["status"],merged["version"],merged["source"],pack(extra),merged["updated"],row["id"]))
+        from .changes import track
+        track(self, merged, False)
         return merged
 
     def audit(self, actor, action, target, detail=None):
@@ -135,6 +141,9 @@ def transaction(write=True):
         elif not pg:
             s.run("BEGIN IMMEDIATE" if write else "BEGIN")
         yield s
+        if s.dirty:
+            from .changes import notify
+            notify(s)
         conn.commit()
     except BaseException:
         conn.rollback()
@@ -151,6 +160,9 @@ def migrate():
                 for statement in path.read_text().split(";"):
                     if statement.strip():
                         s.run(statement)
+                if path.name=="003_series_changes.sql":
+                    from .upgrade import project_links
+                    project_links(s)
                 s.run("INSERT INTO schema_migrations VALUES(?,?)",(path.name,now()))
         for room in cfg().rooms:
             if not s.get(room.id,required=False):

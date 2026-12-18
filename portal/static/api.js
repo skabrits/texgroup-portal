@@ -24,12 +24,13 @@ async function init(){
 }
 byId("run").addEventListener("click",async()=>{
   try{
-    let {path,method,spec}=routes[Number(byId("route").value)];const query=new URLSearchParams();
+    let {path,method,spec}=routes[Number(byId("route").value)];const query=new URLSearchParams(),headers={};
     for(const el of byId("params").querySelectorAll("input")){
       if(el.dataset.where==="path"){if(!el.value)throw Error("Заполните "+el.dataset.name);path=path.replace("{"+el.dataset.name+"}",encodeURIComponent(el.value));}
+      else if(el.dataset.where==="header"){if(el.value)headers[el.dataset.name]=el.value;}
       else if(el.value)query.set(el.dataset.name,el.value);
     }
-    const headers={};const token=byId("token").value.trim();if(token)headers.Authorization="Bearer "+token;
+    const token=byId("token").value.trim();if(token)headers.Authorization="Bearer "+token;
     const opts={method:method.toUpperCase(),headers};if(spec.requestBody){headers["Content-Type"]="application/json";opts.body=JSON.stringify(JSON.parse(byId("data").value||"{}"));}
     const res=await fetch(path+"?"+query,opts);const txt=await res.text();let content=txt;try{content=JSON.stringify(JSON.parse(txt),null,2);}catch{}
     byId("output").textContent=res.status+" "+res.statusText+"\n"+content.slice(0,120000);

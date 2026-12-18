@@ -17,6 +17,10 @@ const localLabels = Object.fromEntries(Object.entries(labels.kinds).filter(([key
         "jobs"
     ].includes(key)));
 const actionNames = {
+    "series.create":"Создать ежегодную серию",
+    "series.update":"Изменить ежегодную серию",
+    "series.generate":"Подготовить год",
+    "series.skip":"Пропустить год",
     "read": "Чтение",
     "request.create": "Создание заявки",
     "request.edit": "Редактирование заявки",
@@ -27,6 +31,7 @@ const actionNames = {
     "message.reply": "Ответ от имени техгруппы",
     "room.save": "Помещения",
     "calendar.block": "Недоступность",
+    "calendar.unblock": "Снять недоступность",
     "equipment.save": "Карточки оборудования",
     "stock.reserve": "Резерв",
     "stock.cancel": "Отмена брони",
@@ -112,7 +117,7 @@ export async function docsPage(id) {
                 })
             };
             formDialog("Редактировать документ", grid(Object.values(f)), (key)=>command("document.save", {
-                    id: r.id,
+                    id: r.id, version: r.version,
                     ...readFields(f)
                 }, key), "Сохранить", {
                 wide: true
@@ -123,14 +128,16 @@ export async function docsPage(id) {
             sectionHead(firstName(r), r.template ? "Шаблон · " + r.template + " · версия " + (r.template_version || 1) : null, actions(h("a", {
                 class: "btn",
                 href: "/api/v1/documents/" + encodeURIComponent(r.id) + "/export"
-            }, icon("download"), "Скачать DOCX"), asyncButton("Копировать текст", ()=>copyText(r.text || "")), !isExternal(r) && can("document.save", r) && act("Редактировать", edit, "primary", "edit"))),
+            }, icon("download"), "Скачать DOCX"), asyncButton("Копировать текст", ()=>copyText(r.text || "")), !isExternal(r) && r.current !== false && !r.archived && can("document.save", r) && act("Редактировать", edit, "primary", "edit"))),
             h("div", {
                 class: "detail-grid"
             }, h("div", {}, panel("Текст документа", h("p", {
                 class: "multiline"
-            }, r.text || "Текст отсутствует")), panel("Приложения", files.length ? attachmentLinks(files) : empty("Приложений пока нет"), can("document.save", r) && upload("documents", id))), h("div", {}, panel("Данные документа", dl({
+            }, r.text || "Текст отсутствует")), panel("Приложения", files.length ? attachmentLinks(files) : empty("Приложений пока нет"), r.current !== false && !r.archived && can("document.save", r) && upload("documents", id))), h("div", {}, panel("Данные документа", dl({
                 "Статус": status(r.status),
                 "Версия данных": r.data_version,
+                "Прежний статус": r.prior_status && status(r.prior_status),
+                "Новая заявка": r.superseded_by_request && link("Открыть","requests",r.superseded_by_request),
                 "Совет по заполнению": r.hint,
                 "Связанная заявка": (r.request_id || r.project) && link("Открыть заявку", "requests", r.request_id || r.project),
                 "Направления": ds(r.directions)

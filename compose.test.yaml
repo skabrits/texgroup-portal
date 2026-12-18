@@ -18,7 +18,7 @@ services:
     build: .
     environment:
       PORTAL_TEST_PG_URL: postgresql://acceptance@db/acceptance
-    command: ["python", "-m", "unittest", "-v", "tests.test_portal", "tests.test_acceptance_extra"]
+    command: ["python", "-m", "unittest", "-v", "tests.test_portal", "tests.test_acceptance_extra", "tests.test_links"]
     depends_on:
       db: {condition: service_healthy}
     volumes:

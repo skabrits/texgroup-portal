@@ -1,6 +1,6 @@
 from datetime import date
 from decimal import Decimal, InvalidOperation
-from . import stock
+from . import stock, links
 from .access import readable
 from .config import cfg
 from .db import require, uid, now, epoch, pack, Problem
@@ -10,6 +10,7 @@ from .fields import directions, display, name, number, short, stamp, urls
 def task(s,a,op,p):
     row=readable(s,a,p["id"],"tasks") if p.get("id") else {}
     require(not row.get("source"),"Внешние поля доступны для чтения",409)
+    if row: links.active(s,row["project"])
     if op=="task.comment":
         require(row,"Выберите задачу")
         entry={"author":a.name,"at":now(),"text":name(p.get("text"),"Комментарий",10000)}
@@ -17,8 +18,11 @@ def task(s,a,op,p):
     v={**row,**p}
     dirs=directions(v.get("directions",[]))
     require(a.chief or set(dirs)<=a.directions() and (dirs or row.get("owner",a.id)==a.id),"Нет доступа к направлению",403)
-    project=v.get("project","") or ""
-    if project: readable(s,a,project,"requests")
+    project,_=links.resolve(s,a,{"project":v.get("project")})
+    if row and project!=row["project"]:
+        require(not row.get("event_id") and not row.get("template") and not any(
+            x.get("task")==row["id"] for kind in ("bookings","purchases") for x in s.all(kind)),
+            "Нельзя сменить проект задачи со связанными записями",409)
     for ident in v.get("equipment",[]): readable(s,a,ident,"equipment")
     for ident in v.get("assignees",[]):
         require(s.one("SELECT id FROM principals WHERE id=?",(ident,)),"Исполнитель не найден")
@@ -42,15 +46,31 @@ def task(s,a,op,p):
     values=dict(description=short(v.get("description","")),equipment=v.get("equipment",[]),assignees=v.get("assignees",[]),
         priority=priority,start=start,end=end,links=urls(v.get("links",[])),comments=row.get("comments",[]),**lists)
     meta=dict(title=name(v.get("title")),project=project,directions=dirs,status=status)
-    return s.update(row,**meta,**values) if row else s.put("tasks",values,owner=a.id,**meta)
+    if row:
+        if status=="done" and row["status"]!="done":
+            for b in s.all("bookings",project):
+                if b.get("task")==row["id"] and b["status"] in stock.ACTIVE:
+                    require(not stock.outstanding(b),"Сначала закройте выдачу по задаче",409)
+                    stock.release(s,a,b,"cancelled")
+        changed=s.update(row,**meta,**values)
+        links.sync_files(s,changed)
+        return changed
+    return s.put("tasks",values,owner=a.id,**meta)
 
 
 def document(s,a,p):
     row=readable(s,a,p.get("id",""),"documents")
+    links.active(s,row["project"])
+    require(row.get("current",True),"Документ заменён новой версией",409)
     status=p.get("status",row["status"])
     require(status in {"draft","sent","confirmed","declined"},"Неверный статус документа")
     require(not row.get("source"),"Документ ведётся внешним источником",409)
-    return s.update(row,text=short(p.get("text",row["text"]),100000),status=status)
+    text=short(p.get("text",row["text"]),100000)
+    if row["status"]=="confirmed" and text!=row["text"]:
+        status="draft"
+    changed=s.update(row,text=text,status=status)
+    links.sync_docs(s,row["project"])
+    return changed
 
 
 def purchase(s,a,p):
@@ -78,14 +98,16 @@ def purchase(s,a,p):
         lines.append(dict(title=name(val.get("title")),unit=name(val.get("unit","шт."),limit=30),qty=display(qty),item=item,
             tracking=tracking,category=category,service=service,received=0,room=val.get("room",""),shelf=short(val.get("shelf",""),100)))
     require(lines,"Добавьте позиции закупки")
-    project=v.get("project") or ""
-    if project: readable(s,a,project,"requests")
-    if v.get("task"): readable(s,a,v["task"],"tasks")
+    project,dirs=links.resolve(s,a,v)
     data=dict(amount=str(amount.quantize(Decimal("0.01"))),currency=currency.upper(),date=day,lines=lines,
         buyer=short(v.get("buyer") or a.name,160),category=short(v.get("category",""),100),
         task=v.get("task",""),need_comp=bool(v.get("need_comp",True)),compensation="",compensation_status="open")
     title=name(v.get("title"))
-    return s.update(row,**data,title=title,project=project) if row else s.put("purchases",data,owner=a.id,project=project,title=title,status="draft")
+    if row:
+        changed=s.update(row,**data,title=title,project=project,directions=dirs)
+        links.sync_files(s,changed)
+        return changed
+    return s.put("purchases",data,owner=a.id,project=project,directions=dirs,title=title,status="draft")
 
 
 def receive(s,a,p,correction=False):
@@ -146,7 +168,7 @@ def receive(s,a,p,correction=False):
         purchase=row["id"],line=index,reference=ref,room=room["id"],shelf=shelf,instances=moved_ids)
     lines[index]={**line,"received":display(received),"item":item["id"],"received_instances":serial_origin}
     physical=[l for l in lines if not l["service"]]
-    status="received" if all(l["received"]==l["qty"] for l in physical) else "partial"
+    status="received" if all(l["received"]==l["qty"] for l in physical) else "partial" if any(l["received"] for l in physical) else "draft"
     result=s.update(row,lines=lines,status=status)
     s.run("INSERT INTO receipts VALUES('receive',?,?)",(key,fingerprint))
     return result

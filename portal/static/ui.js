@@ -7,6 +7,10 @@ export const session = {
 export const labels = {
     statuses: {
         draft: "Черновик",
+        paused: "На паузе",
+        suspended: "Резерв снят",
+        superseded: "Заменено",
+        skipped: "Пропущено",
         submitted: "На рассмотрении",
         revision: "На доработке",
         approved: "Одобрена",
@@ -70,6 +74,7 @@ export const labels = {
         general: "Общие вопросы"
     },
     kinds: {
+        series: "Ежегодные мероприятия",
         rooms: "Помещения",
         equipment: "Оборудование",
         requests: "Заявки",

@@ -1,3 +1,4 @@
+import { annualControl } from "./annual.js";
 import { richText } from "./markdown.js";
 import {
     session, labels, h, act, actions, asyncButton, url, link, nav, firstName, getName, opts, mapped, directions,
@@ -26,7 +27,7 @@ const related = (r, k, id)=>[
         r.event
     ].some((v)=>v && same(v, id));
 const permittedDirection = (r)=>{
-    const d = r.directions || [];
+    const d = r.current_directions || r.directions || [];
     return [
         ...new Set([
             ...d,
@@ -156,6 +157,7 @@ export async function requestEditor(row = null, mode = "create", prefill = {}) {
                 ...data,
                 equipment: eq.read(),
                 ...changes ? {
+                    event_version: mode === "change" ? prefill.version : undefined,
                     change_type: mode
                 } : {}
             }, key);
@@ -304,6 +306,7 @@ async function requestDetail(id) {
         records("people", true)
     ]);
     const data = reqData(r);
+    const currentEvent = events.find((e)=>same(e.id, r.event) && e.status === "confirmed");
     const own = same(session.me.id, r.owner), submitted = r.status === "submitted", editable = [
         "draft",
         "submitted",
@@ -316,7 +319,7 @@ async function requestDetail(id) {
     ].includes(r.status) && can("request.submit", r) && own && confirmAction("Отправить заявку", "Версия " + r.version + " поступит в очередь на согласование.", "request.submit", {
         id: r.id,
         version: r.version
-    }), submitted && decides && decision(r, "approve", "Одобрить", "accent"), submitted && decides && decision(r, "revise", "На доработку", ""), submitted && decides && decision(r, "clarify", "Запросить уточнение", ""), submitted && decides && decision(r, "reject", "Отклонить", "danger"), r.status === "approved" && can("request.change", r) && own && asyncButton("Предложить изменение", ()=>requestEditor(r, "change", currentEvent ? reqData(currentEvent) : {}), "primary", "edit"), r.status === "approved" && can("request.change", r) && own && asyncButton("Запросить репетицию", ()=>requestEditor(r, "rehearsal", currentEvent ? reqData(currentEvent) : {})));
+    }), submitted && decides && decision(r, "approve", "Одобрить", "accent"), submitted && decides && decision(r, "revise", "На доработку", ""), submitted && decides && decision(r, "clarify", "Запросить уточнение", ""), submitted && decides && decision(r, "reject", "Отклонить", "danger"), r.status === "approved" && currentEvent && can("request.change", r) && own && asyncButton("Предложить изменение", ()=>requestEditor(r, "change", currentEvent ? reqData(currentEvent) : {}), "primary", "edit"), r.status === "approved" && currentEvent && can("request.change", r) && own && asyncButton("Запросить репетицию", ()=>requestEditor(r, "rehearsal", currentEvent ? reqData(currentEvent) : {})));
     const hist = await api("/api/v1/requests/" + encodeURIComponent(id) + "/history").catch((e)=>{
         if (e.status === 403) return [];
         throw e;
@@ -340,7 +343,6 @@ async function requestDetail(id) {
     });
     const originalId = r.base_request || r.parent_request || r.original_request || (r.project !== r.id ? r.project : null);
     const base = allReq.find((x)=>same(x.id, originalId));
-    const currentEvent = events.find((e)=>same(e.project, originalId || r.id) && e.status !== "archived");
     const compare = [
         "change",
         "rehearsal"
@@ -348,6 +350,7 @@ async function requestDetail(id) {
     const details = panel("Параметры заявки", dl({
         "Статус": status(r.status),
         "Версия": r.version,
+        "Ежегодная серия": r.series_id && link("Выпуск "+r.edition_year,"series",r.series_id),
         "Вид": r.change_type === "rehearsal" ? "Репетиция" : r.change_type === "change" ? "Изменение мероприятия" : null,
         "Время": interval(data),
         "Монтаж с": data.setup_start && when(data.setup_start),
@@ -395,7 +398,7 @@ async function chatFor(r) {
             throw error;
         }) : r
     ]);
-    const closed = eventRows.some(event => event.project === root && event.event_type === "event" && event.status === "archived");
+    const closed = ["skipped","rejected"].includes(rootRequest.status) || eventRows.some(event => event.project === root && event.event_type === "event" && event.status === "archived");
     r = rootRequest;
     const permitted = permittedDirection(r).filter((d)=>same(session.me.id, r.owner) || (session.me.directions || []).includes(d) || (session.me.directions || []).includes("*") || messages.some((m)=>related(m, "parent", root) && m.direction === d));
     const dirs = permitted.length ? permitted : permittedDirection(r).filter((d)=>messages.some((m)=>related(m, "parent", root) && (m.direction === d || m.directions?.includes(d))));
@@ -530,30 +533,43 @@ export async function eventsPage(id, archive = false) {
             records("documents", true),
             records("sources", true)
         ]);
+        const state = r.project && r.status!=="deleted" ? await api("/api/v1/events/"+encodeURIComponent(id)+"/state") : {};
+        const purchases = state.project_purchases?.length ? await records("purchases",true) : [];
+        const concerns = [
+            state.equipment?.some(e=>e.state==="shortage") && "Не хватает оборудования. Проверьте отменённые брони.",
+            state.equipment?.some(e=>e.state==="awaiting") && "Часть оборудования ожидает согласования.",
+            state.pending_requests?.length && "Ожидают решения заявки на изменения.",
+            state.external_origin?.status==="removed" && "Запись во внешнем календаре удалена. Проверьте расписание.",
+            state.external_origin?.status==="changed" && "Название или время отличается от внешнего календаря."
+        ].filter(Boolean);
         const project = r.project || r.request || r.id;
         const archived = r.status === "archived";
         const exportSources = sources.filter(source => source.can_export && source.adapter === "caldav");
-        const exportButton = !archived && !isExternal(r) && can("calendar.export", r) && exportSources.length > 0 &&
+        const exportButton = r.project && r.status==="confirmed" && !isExternal(r) && can("calendar.export", r) && exportSources.length > 0 &&
           act("Экспорт в CalDAV", () => {
             const dest = field("Календарь назначения", "select", exportSources[0].id, {choices:opts(exportSources),required:true});
             formDialog("Экспорт мероприятия в CalDAV", dest.el,
               key => command("calendar.export", {id:r.id, source_id:dest.read()}, key), "Подтвердить экспорт");
           }, "", "calendar");
+        const inEvent = x => related(x,"event",project) && (!(x.event_id || x.anchor_event) || (x.event_id || x.anchor_event)===id);
         const relatedRows = [
-            ...bk.filter(x => related(x, "event", project)).map(x => itemRow(x, "bookings", interval(x))),
-            ...tasks.filter(x => related(x,"event",project)).map(x => itemRow(x,"tasks")),
-            ...docs.filter(x => related(x,"event",project)).map(x => itemRow(x,"documents"))
+            ...events.filter(e=>e.project && e.project===project && e.id!==id && !["cancelled","deleted"].includes(e.status)).map(e=>itemRow(e,"events",interval(e))),
+            ...bk.filter(inEvent).map(x => itemRow(x, "bookings", interval(x))),
+            ...tasks.filter(inEvent).map(x => itemRow(x,"tasks")),
+            ...docs.filter(inEvent).map(x => itemRow(x,"documents")),
+            ...purchases.filter(x=>x.project===project).map(x=>itemRow(x,"purchases"))
         ];
-        const buttons = actions(exportButton, r.event_type === "event" && !archived && can("event.archive", r) && confirmAction("В архив", "Рабочее обсуждение будет закрыто.", "event.archive", {
+        const buttons = actions(annualControl(r),exportButton, r.event_type==="unavailable" && r.status==="confirmed" && (r.owner===session.me.id || can("event.archive")) && can("calendar.unblock") && confirmAction("Снять недоступность","Интервал снова станет доступным для согласования.","calendar.unblock",{id:r.id}), r.event_type === "event" && r.status==="confirmed" && can("event.archive", r) && confirmAction("В архив", "Брони будут сняты, открытые задачи приостановлены, а предложения изменений закрыты. Остальные годы серии сохранятся.", "event.archive", {
             id: r.id
-        }), archived && can("event.restore", r) && confirmAction("Восстановить", "Мероприятие будет возвращено в работу.", "event.restore", {
+        }), archived && r.event_type === "event" && can("event.restore", r) && confirmAction("Восстановить", "Мероприятие будет возвращено в работу.", "event.restore", {
             id: r.id
-        }), archived && can("event.delete", r) && confirmAction("Удалить", "Будет запущена очистка переписки и вложений. Операция необратима.", "event.delete", {
+        }), archived && r.event_type === "event" && can("event.delete", r) && confirmAction("Удалить", "Будет запущена очистка переписки и вложений. Операция необратима.", "event.delete", {
             id: r.id
         }, "danger"));
         return [
             back(archived ? "Архив" : "Мероприятия", archived ? "archive" : "events"),
             sectionHead(firstName(r), interval(r), buttons),
+            !archived && concerns.length>0 && h("div",{class:"alert info"},concerns.join(" ")),
             h("div", {
                 class: "detail-grid"
             }, panel("Мероприятие", dl({
@@ -574,7 +590,8 @@ export async function eventsPage(id, archive = false) {
     }
     const vals = events.filter((x)=>archive ? x.status === "archived" : ![
             "archived",
-            "deleted"
+            "deleted",
+            "cancelled"
         ].includes(x.status));
     return [
         sectionHead(archive ? "Архив мероприятий" : "Мероприятия", archive ? "Закрытые мероприятия и восстановление." : "Утверждённые мероприятия и репетиции."),
@@ -817,7 +834,7 @@ export async function taskEditor(r = {}) {
         records("equipment", true),
         records("people", true)
     ]);
-    const projectOptions = Object.fromEntries(events.filter((x)=>x.status !== "archived").map((x)=>[
+    const projectOptions = Object.fromEntries(events.filter((x)=>x.event_type==="event" && x.status==="confirmed").map((x)=>[
             x.project || x.id,
             firstName(x)
         ]));
@@ -911,7 +928,7 @@ async function taskDetail(id) {
         records("people", true),
         api("/api/v1/records/" + encodeURIComponent(id) + "/audit")
     ]);
-    const event = events.find((x)=>same(x.project, r.project) || same(x.id, r.project));
+    const event = events.find((x)=>r.event_id ? same(x.id,r.event_id) : (same(x.project, r.project) && x.event_type==="event") || same(x.id, r.project));
     const comments = r.comments || [];
     const addComment = ()=>{
         const txt = field("Комментарий", "textlong", "", {
@@ -1035,7 +1052,7 @@ export async function tasksPage(id) {
         }
     };
     const draw = ({ q, s, d, a, event })=>{
-        const rows = tasks.filter((t)=>(!s || t.status === s) && (!d || t.directions?.includes(d)) && (!a || t.assignees?.includes(a)) && (!event || same(t.project, event)) && (firstName(t) + " " + (t.description || "")).toLowerCase().includes(q.toLowerCase()));
+        const rows = tasks.filter((t)=>(s ? t.status === s : t.status !== "archived") && (!d || t.directions?.includes(d)) && (!a || t.assignees?.includes(a)) && (!event || same(t.project, event)) && (firstName(t) + " " + (t.description || "")).toLowerCase().includes(q.toLowerCase()));
         if (taskState.view === "board") output.replaceChildren(h("div", {
             class: "board"
         }, Object.entries(taskStatus).map(([k, title])=>{

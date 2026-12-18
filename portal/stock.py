@@ -1,4 +1,5 @@
 from .access import readable
+from . import links
 from .config import cfg
 from .db import require, now, uid
 from .fields import display, interval, name, number, short, urls
@@ -39,6 +40,9 @@ def item_save(s,a,p):
         room=room,shelf=shelf)
     if row:
         require(n==milli(row,"qty") and tracking==row["tracking"],"Количество меняется складской операцией",409)
+        if category!=row["category"] or values["unit"]!=row["unit"]:
+            require(not any(b["item"]==row["id"] and b["status"] in ACTIVE|{"suspended"} for b in s.all("bookings")),
+                    "Сначала закройте брони этой позиции",409)
         return s.update(row,title=title,**values)
     instances=[uid() for _ in range(n//1000)] if tracking=="serial" else []
     result=s.put("equipment",{**values,"qty":display(n),"locations":{location(room,shelf):display(n)},"instances":instances},
@@ -129,14 +133,24 @@ def reserve(s,a,p,*,root=None,request_id=""):
     require(qty<=available and (item["tracking"]!="serial" or len(free)>=qty//1000),
         "Недостаточно доступного оборудования на выбранный интервал",409)
     policy=cfg().categories[item["category"]].approval
-    project=root["id"] if root else p.get("project","")
-    if project and not root: readable(s,a,project,"requests")
-    if p.get("task"): readable(s,a,p["task"],"tasks")
+    project,dirs=(root["id"],root["directions"]) if root else links.resolve(s,a,p,booking=True)
+    anchor=""
+    follow=False
+    if project and not root:
+        ref=s.get(p["task"],"tasks") if p.get("task") else {}
+        anchor=ref.get("event_id") or s.get(project,"requests")["event"]
+        ev=s.get(anchor,"events")
+        require(ev["project"]==project and ev["status"]=="confirmed","Проверьте связь брони с мероприятием",409)
+        follow=p.get("follow_event",False)
+        require(type(follow) is bool,"Параметр follow_event должен быть логическим")
+    elif p.get("follow_event"):
+        require(False,"Для переноса вместе с мероприятием нужен проект")
     booking=s.put("bookings",dict(item=item["id"],qty=display(qty),unit=item["unit"],start=start,end=end,
+        anchor_event=anchor,follow_event=follow,
         approval="confirmed" if policy=="none" else "pending",policy=policy,note=short(p.get("note","")),
         issued=0,returned=0,consumed=0,room=item["room"],shelf=item["shelf"],
         instances=free[:qty//1000] if item["tracking"]=="serial" else [],request_id=request_id,task=p.get("task","")),
-        owner=a.id,project=project,directions=root["directions"] if root else [],
+        owner=a.id,project=project,directions=dirs,
         title=item["title"],status="reserved" if policy=="none" else "awaiting")
     log(s,a,item,"reserve",qty,None,booking["status"],booking=booking["id"],event=project)
     return booking
@@ -162,24 +176,30 @@ def change(s,a,op,p):
     b=readable(s,a,p.get("id",""),"bookings")
     item=s.get(b["item"],"equipment")
     require(b["status"] in ACTIVE,"Бронь уже завершена",409)
+    if op not in {"stock.return","stock.consume","stock.cancel"}: links.active(s,b["project"])
     fields={}
     qty=0
     if op=="stock.approval":
         approval=p.get("status")
         require(approval in {"pending","confirmed","unavailable"} and not milli(b,"issued"),"Недопустимый статус",409)
+        require(approval!="confirmed" or b.get("document_state")!="declined","Есть отклонённые документы",409)
         fields=dict(approval=approval,status={"confirmed":"reserved","pending":"awaiting","unavailable":"cancelled"}[approval],
             assessment=short(p.get("assessment",""),100),private_note=short(p.get("note","")))
     elif op=="stock.cancel":
-        require(not milli(b,"issued"),"Сначала завершите выдачу",409)
+        require(not outstanding(b),"Сначала завершите выдачу",409)
         fields["status"]="cancelled"
     else:
         qty=number(p.get("qty",b["qty"]))
         locations=held(b)
         require(item["tracking"]!="serial" or qty%1000==0,"Учитывается целое число экземпляров")
         if op=="stock.issue":
-            require(b["approval"]=="confirmed","Нет обязательного согласования",409)
+            require(b["approval"]=="confirmed" and b.get("document_state")!="declined","Нет обязательного согласования",409)
             require(milli(b,"issued")+qty<=milli(b,"qty"),"Превышен резерв",409)
             t=now()
+            require(t<b["end"],"Срок брони истёк",409)
+            free,busy=availability(s,item,max(t,b["start"]),b["end"],[b["id"]])
+            require(qty+outstanding(b)<=free and not set(b.get("instances",[]))&busy,
+                    "Интервал занят, проверьте просроченные выдачи",409)
             if t<b["start"]:
                 free,busy=availability(s,item,t,b["start"],[b["id"]])
                 require(qty+outstanding(b)<=free and not set(b.get("instances",[]))&busy,"Ранняя выдача пересекается с другой бронью",409)
@@ -204,6 +224,8 @@ def change(s,a,op,p):
             draw(locations,qty,location(p.get("from_room",b["room"]),p.get("from_shelf",b["shelf"])),"from_room" in p)
             if op=="stock.consume":
                 require(item["tracking"]=="consumable","Списываются только расходники",409)
+                free,_=availability(s,item,"0000","9999",[b["id"]])
+                require(qty<=free,"Списание затрагивает другие резервы",409)
                 fields["consumed"]=display(milli(b,"consumed")+qty)
                 s.update(item,qty=display(milli(item,"qty")-qty))
             else:
@@ -212,6 +234,9 @@ def change(s,a,op,p):
                 shelf=p.get("shelf",item["shelf"])
                 s.update(item,locations=shift(item,room,shelf,qty))
                 fields["returned"]=display(milli(b,"returned")+qty)
+                if item["tracking"]=="serial": fields["instances"]=b["instances"][qty//1000:]
+            if outstanding({**b,**fields})==0 and milli(b,"issued")<milli(b,"qty"):
+                fields["status"]="reserved"
             if outstanding({**b,**fields})==0 and milli(b,"issued")==milli(b,"qty"):
                 fields["status"]="spent" if milli({**b,**fields},"consumed")==milli(b,"qty") else "returned"
         fields["held_locations"]={k:display(v) for k,v in locations.items() if v}
@@ -219,3 +244,22 @@ def change(s,a,op,p):
     log(s,a,item,op.split(".")[-1],qty,{"status":b["status"],"room":b["room"],"out":display(outstanding(b))},
         {"status":changed["status"],"room":changed["room"],"out":display(outstanding(changed))},booking=b["id"],event=b["project"])
     return changed
+
+
+def release(s,a,b,status):
+    require(not outstanding(b),"Есть незакрытая выдача. Верните или спишите остаток",409)
+    s.update(b,status=status,prior_status=b["status"])
+    log(s,a,s.get(b["item"]),"suspend" if status=="suspended" else "cancel",milli(b,"qty")-milli(b,"issued"),
+        b["status"],status,booking=b["id"],event=b["project"])
+
+
+def restore(s,a,b):
+    item=s.get(b["item"],"equipment")
+    qty=milli(b,"qty")-milli(b,"returned")-milli(b,"consumed")
+    free,occupied=availability(s,item,b["start"],b["end"])
+    require(qty<=free and not set(b["instances"])&occupied and set(b["instances"])<=set(item["instances"]),
+            "Бронь нельзя восстановить. Проверьте доступный остаток и экземпляры",409)
+    policy=cfg().categories[item["category"]].approval
+    require(policy==b["policy"],"Изменились правила согласования",409)
+    s.update(b,status=b["prior_status"],prior_status=None)
+    log(s,a,item,"restore",qty,b["status"],b["prior_status"],booking=b["id"],event=b["project"])

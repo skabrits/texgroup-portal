@@ -15,7 +15,9 @@ const personas = {
     finance: "Закупки",
     integrator: "Интеграции"
 };
+import { seriesPage } from "./annual.js";
 const pages = {
+    series: ["Ежегодные мероприятия","calendar",seriesPage],
     desk: [
         "Рабочий стол",
         "desk",
@@ -120,6 +122,7 @@ const navGroups = [
             "requests",
             "calendar",
             "events",
+            "series",
             "messages",
             "tasks",
             "timeline"
@@ -148,6 +151,7 @@ const navGroups = [
     ]
 ];
 const navAllowed = (id)=>({
+        series: can("series.create"),
         jobs: can("job.retry"),
         movements: can("stock.issue"),
         purchases: can("purchase.save"),
@@ -371,7 +375,8 @@ async function dashboard() {
     ].filter(Boolean).join(" · ") : "Утверждённые мероприятия и репетиции появятся в календаре.")), next ? link("Карточка", "events", next.id, "btn small") : link("Календарь", "calendar", "", "btn small"));
     const openRequests = reqs.filter((r)=>r.status === "submitted"), drafts = reqs.filter((r)=>r.status === "draft" && r.owner === session.me.id), pendingTasks = tasks.filter((t)=>![
             "done",
-            "closed"
+            "closed",
+            "archived"
         ].includes(t.status));
     const m = (name, number, caption, page, sym)=>h("a", {
             class: "metric",

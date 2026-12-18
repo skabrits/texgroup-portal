@@ -34,6 +34,10 @@ def upload(s,a,kind,ident,filename,data):
     from adapters import attachments
     parent=readable(s,a,ident,kind)
     require(a.allows_kind("files"),"Ключу недоступны вложения",403)
+    if kind in {"tasks","documents","requests"}:
+        from .links import active
+        active(s,parent["project"])
+        require(parent.get("current",True),"Документ заменён новой версией",409)
     if kind=="requests":
         a.operation("request.edit")
         require(parent["owner"]==a.id and parent["status"] in {"draft","revision","submitted"},"Версия заявки закрыта",403)

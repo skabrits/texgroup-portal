@@ -9,8 +9,9 @@ from .fields import directions, name, short, interval
 from .identity import challenge, credential_digest
 
 ACTIONS={
+ "series.create":"series","series.generate":"series","series.skip":"series","series.update":"series",
  "request.create":"requests","request.edit":"requests","request.submit":"requests","request.change":"requests","request.decide":"requests",
- "message.send":"messages","message.reply":"messages","room.save":"rooms","equipment.save":"equipment","calendar.block":"events",
+ "message.send":"messages","message.reply":"messages","room.save":"rooms","equipment.save":"equipment","calendar.block":"events","calendar.unblock":"events",
  "stock.reserve":"bookings","stock.approval":"bookings","stock.issue":"bookings","stock.return":"bookings","stock.consume":"bookings",
  "stock.move":"bookings","stock.cancel":"bookings","task.save":"tasks","task.comment":"tasks","document.save":"documents",
  "purchase.save":"purchases","purchase.receive":"purchases","purchase.correct":"purchases","compensation.create":"compensations",
@@ -18,7 +19,7 @@ ACTIONS={
  "source.save":"sources","source.activate":"sources","source.test":"sources","source.preview":"sources","source.sync":"sources",
  "external.convert":"external","external.note":"external","telegram.link":"profile","telegram.unlink":"profile",
  "token.create":"tokens","token.revoke":"tokens","job.retry":"jobs","job.resolve":"jobs","calendar.export":"events"}
-KINDS={"rooms","equipment","requests","events","bookings","tasks","documents","purchases","compensations","sources","external","messages","movements","files","jobs","tokens"}
+KINDS={"series","rooms","equipment","requests","events","bookings","tasks","documents","purchases","compensations","sources","external","messages","movements","files","jobs","tokens"}
 
 
 def token(s,a,p):
@@ -79,7 +80,17 @@ def execute(s,a,op,p):
         if not dirs and p.get("project"):
             dirs=s.get(p["project"],"requests")["directions"]
         require(a.scope_dirs(dirs or []),"Операция вне области направлений ключа",403)
-    if op=="request.decide": row=events.decide(s,a,p)
+        if op in {"event.archive","event.restore","event.delete"}:
+            event=readable(s,a,p["id"],"events")
+            require(all(a.scope_dirs(x["directions"]) for x in s.all("events",event["project"])),
+                    "Часть проекта выходит за область ключа",403)
+    if op in {"task.save","document.save","purchase.save","equipment.save","room.save","event.archive","event.restore","event.delete"} and p.get("id") and "version" in p:
+        from .fields import expect
+        expect(readable(s,a,p["id"],ACTIONS[op]),p)
+    if op.startswith("series."):
+        from .annual import command
+        row=command(s,a,op,p)
+    elif op=="request.decide": row=events.decide(s,a,p)
     elif op.startswith("request."): row=events.change_request(s,a,op,p)
     elif op.startswith("message."): row=events.message(s,a,{**p,"as_team":op=="message.reply"})
     elif op=="calendar.block":
@@ -87,8 +98,14 @@ def execute(s,a,op,p):
         dirs=directions(p.get("directions",[]))
         room=p.get("room") or ""
         if room: s.get(room,"rooms")
+        events.calendar_conflicts(s,{"setup_start":start,"teardown_end":end,"room":room,"directions":dirs})
         row=s.put("events",dict(start=start,end=end,setup_start=start,teardown_end=end,room=room,event_type="unavailable"),
             owner=a.id,directions=dirs,title=name(p.get("title","Команда занята")),status="confirmed")
+    elif op=="calendar.unblock":
+        blocked=readable(s,a,p.get("id",""),"events")
+        require(blocked.get("event_type")=="unavailable" and blocked["status"]=="confirmed","Этот интервал не заблокирован",409)
+        require(a.chief or blocked["owner"]==a.id,"Снять ограничение может создатель или глава",403)
+        row=s.update(blocked,status="cancelled")
     elif op=="calendar.export":
         from .writeback import queue
         row=queue(s,a,p)
@@ -107,9 +124,13 @@ def execute(s,a,op,p):
             links.append(readable(s,a,target)["id"])
         row=s.update(old,local_note=short(p.get("note","")),local_links=links)
     elif op=="external.convert":
+        a.operation("request.create")
+        require(a.allows_kind("requests"),"Требуется доступ к заявкам",403)
         old=readable(s,a,p.get("id",""),"external")
         require(old["entity"]=="calendar" and old["status"]=="active","Выберите календарное событие")
         src=s.get(old["source"],"sources")
+        require(not any(r.get("external_origin")==old["id"] and r["status"] not in {"rejected","skipped"} for r in s.all("requests")),
+                "По этому событию уже создана заявка",409)
         row=events.change_request(s,a,"request.create",{"title":old["title"],"start":old["start"],"end":old["end"],
             "room":p.get("room") or src.get("room"),"directions":p.get("directions") or src["directions"],"note":p.get("note","")})
         row=s.update(row,external_origin=old["id"])
@@ -147,6 +168,8 @@ def execute(s,a,op,p):
         require(job["status"]!="uncertain" or p.get("confirm") is True,"Сверьте внешнюю доставку и подтвердите повтор",409)
         s.run("UPDATE outbox SET status='queued',attempts=0,next_at=0,error='' WHERE id=?",(job["id"],))
         row={"id":job["id"],"status":"queued"}
+    if row.get("kind") in KINDS and a.scope:
+        require(a.scope_dirs(row["directions"]),"Результат вне области направлений ключа",403)
     if row.get("kind")=="tasks" and op in {"task.save","task.comment"}:
         s.snapshot(row,a.id)
     publish(s,a,op,row)

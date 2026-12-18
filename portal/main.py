@@ -16,7 +16,7 @@ from .access import can_read, readable, present, from_row
 from .config import cfg, demo, data_dir, enabled, secret, base_url, check_runtime
 from .db import transaction, Problem, require, digest, uid, now, pack, epoch
 
-app=FastAPI(title="Техгруппа физфака",version="1.0.0",docs_url=None,redoc_url=None,openapi_url="/api/v1/openapi.json",
+app=FastAPI(title="Техгруппа физфака",version="1.1.0",docs_url=None,redoc_url=None,openapi_url="/api/v1/openapi.json",
     description="Права владельца и области программного ключа проверяются для каждой команды. Все интервалы — ISO 8601 с часовым поясом.")
 STATIC=Path(__file__).with_name("static")
 app.mount("/static",StaticFiles(directory=STATIC),name="static")
@@ -237,6 +237,23 @@ async def inbound(ident:str,request:Request):
     with transaction() as s: return sources.incoming(s,ident,request.headers,raw)
 
 
+@app.get("/api/v1/events/{ident}/state",tags=["Автоматизация"])
+def event_state(ident:str,request:Request):
+    """Актуальные резервы и выдачи, открытые задачи, документы, закупки и версии к рассмотрению в пределах доступа."""
+    from .state import overview
+    with transaction() as s:
+        return overview(s,identity.actor(s,request),ident)
+
+
+@app.get("/api/v1/changes",tags=["Автоматизация"])
+def changes(request:Request,after:int=Query(0,ge=0),limit:int=Query(100,ge=1,le=500),kind:str="",project:str=""):
+    """Изменения в порядке фиксации. Продолжайте с next_cursor, в том числе после пустой страницы."""
+    from .changes import feed
+    require(not kind or kind in commands.KINDS-{"jobs","tokens"},"Неизвестный реестр")
+    with transaction() as s:
+        return feed(s,identity.actor(s,request),after,limit,kind,project)
+
+
 def retrieve_list(s,a,kind,project):
     require(kind in commands.KINDS,"Раздел не найден",404)
     require(a.allows_kind(kind),"Раздел вне области ключа",403)
@@ -287,12 +304,15 @@ def make_command(action):
             safe_key=bool(key and action not in {"token.create","telegram.link"})
             if safe_key:
                 require(len(key)<=120,"Слишком длинный ключ повтора")
-                reference=a.id+":"+a.channel+":"+key
-                fp=digest(pack([action,p]))
+                reference=a.id+":"+a.channel+":"+((a.scope["token_id"]+":") if a.scope else "")+key
+                fp=digest(json.dumps([action,p],ensure_ascii=False,sort_keys=True,separators=(",",":"),allow_nan=False))
                 old=s.one("SELECT result FROM receipts WHERE domain='api' AND reference=?",(reference,))
+                if not old and a.scope:
+                    # v1.0 used an owner-wide namespace. Avoid executing a previous write twice on upgrade.
+                    old=s.one("SELECT result FROM receipts WHERE domain='api' AND reference=?",(a.id+":api:"+key,))
                 if old:
                     entry=json.loads(old["result"])
-                    require(entry["hash"]==fp,"Ключ уже использован для иной команды",409)
+                    require(entry["hash"] in {fp,digest(pack([action,p]))},"Ключ уже использован для иной команды",409)
                     effective=entry["action"]
                     a.operation(effective)
                     require(a.allows_kind(commands.ACTIONS[effective]),"Ключ вне области",403)
@@ -300,7 +320,7 @@ def make_command(action):
                         return present(s,a,readable(s,a,entry["result_id"]))
                     return entry["body"]
             try: result=commands.execute(s,a,action,p)
-            except (KeyError,TypeError,AttributeError,ValueError) as exc:
+            except (KeyError,TypeError,AttributeError,ValueError,OverflowError) as exc:
                 raise Problem(422,"Некорректные поля команды ("+type(exc).__name__+")") from None
             if safe_key:
                 effective="message.reply" if action=="message.send" and result.get("as_team") else action

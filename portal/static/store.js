@@ -284,14 +284,15 @@ async function reserveEditor(initial = null) {
         project: field("Мероприятие", "select", "", {
             choices: {
                 "": "Без мероприятия",
-                ...Object.fromEntries(events.map((x)=>[
+                ...Object.fromEntries(events.filter(x=>x.event_type==="event" && x.status==="confirmed").map((x)=>[
                         x.project || x.id,
                         firstName(x)
                     ]))
             }
         }),
+        follow_event: field("Переносить бронь вместе с мероприятием", "check", false),
         task: field("Задача", "select", "", {
-            choices: choose(tasks, "Без задачи")
+            choices: choose(tasks.filter(t=>!["archived","done"].includes(t.status)), "Без задачи")
         }),
         start: field("Получение · " + session.zone, "dt", "", {
             required: true
@@ -371,7 +372,7 @@ export async function bookingsPage(id) {
             "issued",
             "awaiting"
         ].includes(r.status), out = Number(r.issued || 0) - Number(r.returned || 0) - Number(r.consumed || 0);
-        const btns = actions(active && Number(r.issued || 0) < Number(r.qty) && r.approval === "confirmed" && can("stock.issue", r) && stockAction(r, "issue", rooms, item), active && out > 0 && can("stock.return", r) && stockAction(r, "return", rooms, item), active && out > 0 && can("stock.move", r) && stockAction(r, "move", rooms, item), active && out > 0 && item.tracking === "consumable" && can("stock.consume", r) && stockAction(r, "consume", rooms, item), active && !r.issued && can("stock.approval", r) && stockAction(r, "approval", rooms, item), active && !r.issued && can("stock.cancel", r) && confirmAction("Отменить бронь", "Зарезервированное количество станет доступно для других заявок.", "stock.cancel", {
+        const btns = actions(active && Number(r.issued || 0) < Number(r.qty) && r.approval === "confirmed" && can("stock.issue", r) && stockAction(r, "issue", rooms, item), active && out > 0 && can("stock.return", r) && stockAction(r, "return", rooms, item), active && out > 0 && can("stock.move", r) && stockAction(r, "move", rooms, item), active && out > 0 && item.tracking === "consumable" && can("stock.consume", r) && stockAction(r, "consume", rooms, item), active && !r.issued && can("stock.approval", r) && stockAction(r, "approval", rooms, item), active && !out && can("stock.cancel", r) && confirmAction("Отменить бронь", "Зарезервированное количество станет доступно для других заявок.", "stock.cancel", {
             id: r.id
         }, "danger"));
         return [
@@ -381,6 +382,8 @@ export async function bookingsPage(id) {
                 "Оборудование": link(getName(items, r.item), "equipment", r.item),
                 "Статус": status(r.status),
                 "Согласование": mapped(labels.approvals, r.approval),
+                "Документы": r.document_state && r.document_state !== "none" ? status(r.document_state) : null,
+                "При переносе события": r.anchor_event ? (r.follow_event ? "Сдвинуть бронь" : "Сохранить даты") : null,
                 "Оценка выдачи": r.assessment,
                 "Комментарий ответственного": r.private_note,
                 "Время": interval(r),
@@ -508,7 +511,7 @@ export async function purchaseEditor(r = {}) {
         project: field("Мероприятие", "select", r.project || "", {
             choices: {
                 "": "Без мероприятия",
-                ...Object.fromEntries(events.map((x)=>[
+                ...Object.fromEntries(events.filter(x=>x.event_type==="event" && x.status==="confirmed").map((x)=>[
                         x.project || x.id,
                         firstName(x)
                     ]))
