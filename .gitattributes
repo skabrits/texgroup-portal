@@ -1,1 +1,2 @@
 *.ics -text whitespace=cr-at-eol
+ops/texgroup-install.py text eol=lf

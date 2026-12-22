@@ -1,0 +1,172 @@
+.gear-find, .gear-navigation, .gear-tools, .gear-pickup, .quick-checkout,
+.loan-row, .qr-print-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .65rem;
+}
+.gear-find, .gear-navigation, .gear-pickup, .loan-row, .qr-print-bar {
+  justify-content: space-between;
+}
+.gear-navigation, .gear-tools, .gear-pickup, .loan-panel {margin-bottom: 1rem}
+.desk-actions .btn {min-height: 44px}
+.gear-tools:has(.actions:empty) {display: none}
+.gear-navigation .back {margin: 0}
+.gear-find .standalone {
+  flex: 1 1 18rem;
+  font-size: 1rem;
+  min-height: 48px;
+  padding: .7rem .9rem;
+  border-radius: 10px;
+}
+.gear-find .btn {min-height: 48px}
+.gear-find + .gear-tools {margin-top: .65rem; gap: .25rem 1rem}
+.gear-tools > [role=status] {margin-left: auto; font-size: .85rem}
+.gear-filters summary {
+  color: var(--green);
+  font-size: .93rem;
+  font-weight: 650;
+  cursor: pointer;
+  padding: .6rem 0;
+}
+.gear-filters[open] {flex-basis: 100%}
+.gear-filters .filters {margin: .2rem 0}
+.gear-tools .check {font-size: .93rem; border: none; background: transparent}
+.gear-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(9rem, auto) auto;
+  gap: .75rem 1.25rem;
+  align-items: center;
+  padding: 1.1rem 1.25rem;
+  overflow-wrap: anywhere;
+}
+.gear-row + .gear-row, .loan-row + .loan-row {border-top: 1px solid var(--line)}
+.gear-name, .gear-count {display: grid; gap: .2rem}
+.gear-name a, .loan-row a {
+  color: var(--ink);
+  font-size: 1.03rem;
+  font-weight: 680;
+  line-height: 1.35;
+  text-decoration: none;
+}
+.gear-name a:hover, .loan-row a:hover {color: var(--teal); text-decoration: underline}
+.gear-count {font-size: .9rem}
+.gear-count .free {color: var(--green)}
+.gear-count .busy {color: #914923}
+.gear-place, .gear-row .muted, .loan-row .muted {font-size: .85rem; line-height: 1.45}
+.gear-place {color: var(--teal); font-weight: 540}
+.gear-pickup {
+  background: #e6f1ec;
+  border-color: #bdd9cd;
+  padding: 1rem 1.2rem;
+}
+.gear-pickup .muted {margin-top: .2rem}
+.quick-checkout {gap: .5rem}
+.quick-checkout .btn, .loan-row .btn, .gear-navigation .btn {min-height: 44px}
+.quick-checkout .btn.primary {
+  background: var(--green);
+  border-color: var(--green);
+  min-width: 6.25rem;
+}
+.quick-checkout .btn.primary:hover {background: #194936}
+.quick-checkout .loan-options {color: var(--green); border-color: #d4e3dc}
+.loan-row {overflow-wrap: anywhere; padding: .8rem 0}
+.loan-row:first-child {padding-top: 0}
+.loan-row:last-child {padding-bottom: 0}
+.loan-row .muted {margin-top: .15rem}
+.loan-row .btn:not(.subtle) {min-width: 6.25rem}
+.loan-panel .panel + .panel {margin-top: 1rem}
+.loan-panel .panel-body > .primary {margin-top: .25rem; min-height: 46px}
+.scan-hint {margin: 0 0 .85rem; line-height: 1.45}
+.scan-load {padding: .75rem; background: #f2f7f5; border-radius: 10px; margin-bottom: 1rem}
+.carried-list {list-style: none; margin: 0; padding: 0}
+.scan-load .carried-list {max-height: 16dvh; overflow-y: auto}
+.carried-list li {display: flex; gap: .8rem; justify-content: space-between; padding-top: .45rem; overflow-wrap: anywhere}
+.carried-list strong {white-space: nowrap}
+.dialog:has(.scan-load) video {max-height: 33dvh}
+.dialog:has(.scan-load) .qr-status {color: var(--green); font-weight: 600; line-height: 1.4}
+.dialog:has(.scan-load) .scan-error {color: #a32b2b}
+.dialog:has(.scan-load) .btn {min-height: 44px; flex: 1 1 auto}
+.qr-preview {
+  overflow: hidden;
+  border-radius: 12px;
+  background: var(--nav);
+  text-align: center;
+}
+.qr-preview video {width: 100%; max-height: 54dvh; display: block; object-fit: contain}
+.qr-preview[hidden], .btn[hidden] {display: none}
+.qr-status {color: var(--muted)}
+.qr-sheet {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(230px, 100%), 1fr));
+  gap: .6rem;
+  margin-top: 1rem;
+}
+.qr-label {
+  display: flex;
+  align-items: center;
+  gap: .3rem;
+  background: white;
+  color: black;
+  padding: .4rem;
+  border: 1px dashed #97a5aa;
+  overflow-wrap: anywhere;
+  font-size: .88rem;
+  break-inside: avoid;
+}
+.qr-label img {width: 44%; min-width: 44%; image-rendering: pixelated}
+.qr-label span, .qr-label b {display: block; margin-top: .25rem}
+.qr-label b {font: bold 1.1em monospace; letter-spacing: .08em}
+@media (max-width: 790px) {
+  .gear-row {grid-template-columns: 1fr auto; gap: .65rem; padding: 1rem}
+  .gear-name {grid-column: 1 / -1}
+  .gear-count {min-width: 0}
+  .gear-tools .filters select {flex: 1 1 11rem; font-size: 1rem; min-height: 44px}
+}
+@media (max-width: 575px) {
+  .desk-actions {width: 100%}
+  .desk-actions .btn {flex: 1 1 auto}
+  .gear-row {display: flex; flex-direction: column; align-items: stretch; gap: .65rem}
+  .gear-count {display: flex; flex-wrap: wrap; gap: .3rem .8rem; align-items: baseline}
+  .quick-checkout, .gear-find .actions, .loan-panel .panel-body > .primary {width: 100%}
+  .quick-checkout .btn, .gear-find .btn {flex: 1 1 auto}
+  .gear-tools > [role=status] {margin-left: 0}
+  .gear-tools .check {padding-inline: 0}
+  .gear-pickup {padding: .9rem}
+  .gear-navigation .btn {min-height: 42px}
+}
+@media print {
+  body.print-labels {background: white; overflow: visible !important}
+  body.print-labels > :not(.overlay), .print-labels .modal-head, .qr-print-bar {display: none}
+  .print-labels .overlay, .print-labels .dialog.wide, .print-labels .modal-body {
+    position: static;
+    display: block;
+    width: auto;
+    max-height: none;
+    padding: 0;
+    border: none;
+    background: white;
+    box-shadow: none;
+    overflow: visible;
+  }
+  .qr-sheet {display: block; margin: 0; font-size: 0}
+  .qr-label {
+    display: inline-flex;
+    vertical-align: top;
+    width: 60mm;
+    height: 32mm;
+    padding: 1mm;
+    gap: 1mm;
+    font-size: 8pt;
+  }
+  .qr-label img {width: 28mm; min-width: 28mm}
+  .qr-label strong, .qr-label span {
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    line-height: 1.15;
+    margin: 0;
+  }
+  .qr-label span {-webkit-line-clamp: 2}
+}

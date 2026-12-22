@@ -5,11 +5,11 @@ import os
 import time
 from datetime import datetime, timezone
 import httpx
-from . import sources
+from . import sources, telegram_api
 from .access import from_row, can_read
 from .config import cfg, demo, enabled, secret, base_url
 from .db import transaction, Problem, require, epoch, now, uid, pack
-from .identity import fresh_person, telegram_actor
+from .identity import fresh_person, telegram_actor, job_actor
 
 
 class Retry(Exception):
@@ -26,16 +26,14 @@ class Disabled(Exception):
 
 def tg(method,args,document=None):
     if demo() and not enabled("TELEGRAM_ENABLED"):
+        if method=="createChatInviteLink": return {"invite_link":"https://t.me/+demo","creates_join_request":True}
         n=int(uid()[:8],16)
         return {"message_id":n,"message_thread_id":n} if method!="getFile" else {"file_path":""}
     if not enabled("TELEGRAM_ENABLED") or not secret("BOT_TOKEN"):
         raise Disabled("Telegram выключен")
-    url="https://api.telegram.org/bot"+secret("BOT_TOKEN")+"/"+method
     try:
-        if document:
-            r=httpx.post(url,data=args,files={"document":document},timeout=15)
-        else: r=httpx.post(url,json=args,timeout=12)
-    except (httpx.ConnectError,httpx.ConnectTimeout,httpx.PoolTimeout):
+        r=telegram_api.post(secret("BOT_TOKEN"), method, args, document)
+    except (httpx.ConnectError,httpx.ConnectTimeout,httpx.PoolTimeout,httpx.ProxyError):
         raise Retry("Нет соединения с Telegram") from None
     except httpx.TransportError:
         raise Uncertain("Telegram мог принять запрос. Сверьте результат") from None
@@ -45,6 +43,15 @@ def tg(method,args,document=None):
     except ValueError: raise Uncertain("Неопределённый ответ Telegram") from None
     if not obj.get("ok"): raise Problem(422,"Bot API отклонил действие, код "+str(r.status_code))
     return obj["result"]
+
+
+def invite_link(chat):
+    invitation = tg("createChatInviteLink", {"chat_id": chat, "creates_join_request": True,
+                                            "expire_date": epoch() + 3600})
+    url = invitation.get("invite_link", "")
+    require(invitation.get("creates_join_request") is True and url.startswith("https://t.me/"),
+            "Telegram не подтвердил режим запроса на вступление", 502)
+    return url
 
 
 def project_for(s,target):
@@ -72,10 +79,56 @@ def remember(s,chat,result,root,d):
             (str(chat),str(result["message_id"]),root,d))
 
 
+def queue_buttons(request, actor=None):
+    actions = []
+    for decision, title in (("approve", "Одобрить"), ("revise", "На доработку")):
+        if actor and not (actor.trusted and "request." + decision in actor.actions()
+                          and set(request["directions"]) <= actor.directions("decisions", "request." + decision)):
+            continue
+        actions.append({"text": title, "callback_data": f"{decision}|{request['id']}|{request['version']}"})
+    open_request = {"text": "Открыть заявку", "url": base_url() + "/#/requests/" + request["id"]}
+    return {"inline_keyboard": ([actions] if actions else []) + [[open_request]]}
+
+
+def private_thread(s, root, message, person):
+    if not enabled("TELEGRAM_PRIVATE_TOPICS") or message["kind"] != "messages":
+        return None
+    ids = (root["id"], message["direction"], person["id"], person["telegram_id"])
+    row = s.one("""SELECT thread FROM telegram_private_topics
+                   WHERE project=? AND direction=? AND person=? AND chat=?""", ids)
+    if row:
+        return int(row["thread"])
+    key = "private-topic:" + ":".join(ids)
+    job = s.one("SELECT status FROM outbox WHERE dedupe=?", (key,))
+    if not job:
+        s.enqueue("dm.topic", key, message["id"], {"person": person["id"], "chat": person["telegram_id"]})
+    elif job["status"] not in {"running", "queued", "retry"}:
+        # Delivery in the ordinary private chat is still possible if topics are unavailable.
+        return None
+    return "defer"
+
+
+def save_private_thread(s, root, message, body, thread):
+    s.run("""INSERT INTO telegram_private_topics(project,direction,person,chat,thread) VALUES(?,?,?,?,?)
+             ON CONFLICT(project,direction,person,chat) DO NOTHING""",
+          (root["id"], message["direction"], body["person"], body["chat"], str(thread)))
+
+
+def notify_team(s, job, root, message, file):
+    for row in s.rows("SELECT id FROM principals WHERE telegram_id IS NOT NULL"):
+        person = row["id"]
+        if person in (root["owner"], message["owner"]) or not accessible_person(s, person, message):
+            continue
+        s.enqueue("notice.file" if file else "direct", "dm:"+job["id"]+":"+person, job["target"],
+                  {"person":person, "message":message["id"]})
+
+
 def deliver(s,j):
     kind=j["kind"]; body=json.loads(j["body"])
     target=s.get(j["target"],required=False)
-    from .telegram import routes_for
+    from .telegram import managed_chats, routes_for
+    if kind in {"member.join","member.remove","member.invite","member.unban"} and str(body["chat"]) not in managed_chats():
+        return
     if kind=="tg.raw": return tg(body["method"],body["args"])
     if kind=="dm.queue":
         a=telegram_actor(s,body["chat"],True)
@@ -83,6 +136,15 @@ def deliver(s,j):
         rows=[r for r in s.all("requests") if r["status"]=="submitted" and can_read(s,a,r)]
         text="\n".join(f"{r['title']} · v{r['version']} · {r['id']}" for r in rows[:30]) or "Очередь пуста"
         return tg("sendMessage",{"chat_id":body["chat"],"text":text[:4000]})
+    if kind=="member.invite":
+        from .telegram import chat_title
+        who = telegram_actor(s, body["tgid"], True)
+        chat = body["chat"]
+        if who.id != j["target"] or chat not in routes_for(who):
+            return
+        link = invite_link(chat)
+        return tg("sendMessage", {"chat_id": body["tgid"], "text": chat_title(chat) + " · ссылка на час",
+                   "reply_markup":{"inline_keyboard":[[{"text":"Запросить вступление", "url":link}]]}})
     if kind in {"member.remove","member.join","member.unban"}:
         try: allowed=body["chat"] in routes_for(telegram_actor(s,body["tgid"],True))
         except Problem as exc:
@@ -91,15 +153,19 @@ def deliver(s,j):
         args={"chat_id":body["chat"],"user_id":int(body["tgid"])}
         if kind=="member.join": return tg("approveChatJoinRequest" if allowed and body["allow"] else "declineChatJoinRequest",args)
         if kind=="member.unban": return tg("unbanChatMember",{**args,"only_if_banned":True})
-        if not allowed:
-            result=tg("banChatMember",args)
-            s.enqueue("member.unban","unban:"+j["id"],j["target"],body)
-            return result
+        if allowed:
+            return
+        member = tg("getChatMember", args)
+        if member.get("status") == "member" or (member.get("status") == "restricted" and member.get("is_member")):
+            # Telegram removes a current member in one call. Preserve an existing moderator ban.
+            return tg("unbanChatMember", args)
         return
     if kind=="file.delete":
         from adapters import attachments
         if not any(f["storage_key"]==body["key"] for f in s.all("files")): attachments.delete(body["key"])
         return
+    if kind=="dm.topic.delete":
+        return tg("deleteForumTopic", {"chat_id":body["chat"],"message_thread_id":int(body["thread"])})
     if kind=="message.delete":
         return tg("deleteMessage",{"chat_id":body["chat"],"message_id":int(body["message"])})
     if kind in {"event.archive","event.restore","event.delete"}:
@@ -132,26 +198,42 @@ def deliver(s,j):
     if kind=="queue":
         r=target
         if r["status"]!="submitted" or r["version"]!=body["version"]: return
+        root = project_for(s, r)
         conf=cfg().telegram
-        if not conf.queue_chat and not demo(): raise Disabled("Не настроена тема очереди")
-        args={"chat_id":conf.queue_chat or -1,"text":f"В очереди заявка · версия {r['version']}. Подробности доступны в портале.",
-              "reply_markup":{"inline_keyboard":[[{"text":label,"callback_data":f"{d}|{r['id']}|{r['version']}"}
-              for d,label in (("approve","Одобрить"),("revise","На доработку"))],[{"text":"Открыть заявку","url":base_url()+"/#/requests/"+r["id"]}]]}}
+        if root and (root.get("readers") or not conf.queue_chat):
+            for row in s.rows("SELECT id FROM principals WHERE telegram_id IS NOT NULL"):
+                if row["id"]!=root["owner"] and accessible_person(s, row["id"], r):
+                    s.enqueue("direct", "private-queue:"+j["id"]+":"+row["id"], r["id"],
+                              {"person":row["id"], "message":r["id"], "queue_version":r["version"]})
+            return
+        args={"chat_id":conf.queue_chat,"text":f"В очереди заявка · версия {r['version']}. Подробности доступны в портале.",
+              "reply_markup":queue_buttons(r)}
         if conf.queue_thread: args["message_thread_id"]=conf.queue_thread
         result=tg("sendMessage",args)
         remember(s,args["chat_id"],result,r["project"],"")
         return result
     if kind=="compensation":
-        from .access import from_row
-        who=from_row(fresh_person(s,body["actor"],True))
-        require(who.finance,"Право финансовой отправки отозвано",403)
-        conf=cfg().telegram; chat=conf.finance_chat
-        if not chat and not demo(): raise Disabled("Не настроен финансовый чат")
+        who=job_actor(s,body,"compensation.send")
+        require(can_read(s,who,target) and who.group_allows("files"),"Право финансовой отправки отозвано",403)
+        conf = cfg().telegram
+        if body.get("recipient_id"):
+            from .work import finance_recipient
+            recipient = finance_recipient(s, body["recipient_id"])
+            require(recipient and recipient.telegram_id == body["chat"] and can_read(s, recipient, target),
+                    "Проверьте права и привязку получателя", 403)
+            chat, thread = recipient.telegram_id, None
+        else:
+            chat, thread = conf.finance_chat, conf.finance_thread
+            require(chat and body.get("chat",chat) == chat and body.get("thread",thread) == thread,
+                    "Изменился финансовый чат. Сверьте получателя", 409)
         if body["part"]=="text":
-            args={"chat_id":chat or -2,"text":target["text"]}
-            if conf.finance_thread: args["message_thread_id"]=conf.finance_thread
+            args={"chat_id":chat,"text":target["text"]}
+            if thread: args["message_thread_id"]=thread
             return tg("sendMessage",args)
-        return send_file(s,chat or -2,conf.finance_thread,s.get(body["part"],"files"))
+        file=s.get(body["part"],"files")
+        if body.get("recipient_id"):
+            require(can_read(s,recipient,file), "У получателя нет доступа к этому чеку",403)
+        return send_file(s,chat,thread,file)
     if kind=="mattermost":
         from adapters import mattermost
         d=body["direction"]; conf=cfg().mattermost.get(d); root=project_for(s,target)
@@ -165,20 +247,48 @@ def deliver(s,j):
         except Exception: raise Uncertain("Сверьте доставку в Mattermost") from None
         if not thread: s.run("INSERT INTO receipts VALUES('mm-thread',?,?)",(ref,post))
         return
-    if kind=="notice" or kind=="notice.file" or kind=="direct":
+    if kind in {"direct", "notice", "notice.file", "dm.topic"}:
         msg=s.get(body["message"]) if kind=="notice.file" else target
         root=project_for(s,msg)
         if not root: return
         if body.get("annual_year") and msg["status"]!="draft": return
+        if (kind in {"notice","notice.file"} and msg.get("as_team") and body.get("person", root["owner"]) == root["owner"]
+               and cfg().notifications.direction_topics and (root.get("readers") or not cfg().telegram.routes.get(msg["direction"]))):
+            notify_team(s, j, root, msg, kind == "notice.file")
         person=accessible_person(s,body.get("person") or root["owner"],msg)
-        if not person or not person["telegram_id"]: return
+        if not person or not person["telegram_id"] or not from_row(person).human: return
         chat=person["telegram_id"]
-        if kind=="notice.file": result=send_file(s,chat,None,target)
+        if kind == "dm.topic":
+            if body["chat"] != chat or not enabled("TELEGRAM_PRIVATE_TOPICS"):
+                return
+            event = s.get(root.get("event", ""), "events", False)
+            if event and event["status"] != "confirmed":
+                return
+            title = cfg().directions[msg["direction"]].name + " · " + (event or root)["title"]
+            result = tg("createForumTopic", {"chat_id": chat, "name": title[:110]})
+            save_private_thread(s, root, msg, body, result["message_thread_id"])
+            return
+        if "queue_version" in body and (msg["status"] != "submitted" or msg["version"] != body["queue_version"]):
+            return
+        if kind=="notice.file" and not can_read(s,from_row(person),target):
+            return
+        thread = private_thread(s, root, msg, person)
+        if thread == "defer":
+            return "defer"
+        if kind=="notice.file":
+            result=send_file(s,chat,thread,target)
         else:
             text=msg["author"]+"\n"+msg["text"] if msg["kind"]=="messages" else "Заявка «"+msg["title"]+"» · "+msg["status"]+"\n"+msg.get("reason","")
             if body.get("annual_year"):
                 text=f"Подготовлен черновик на {body['annual_year']} год · {msg['title']}\n{base_url()}/#/requests/{msg['id']}"
-            result=tg("sendMessage",{"chat_id":chat,"text":text[:4050]})
+            args = {"chat_id":chat,"text":text[:4050]}
+            if thread:
+                args["message_thread_id"] = thread
+            elif msg["kind"] == "messages":
+                args["text"] = (root["title"] + " · " + cfg().directions[msg["direction"]].name + "\n" + text)[:4050]
+            if "queue_version" in body:
+                args["reply_markup"] = queue_buttons(msg, from_row(person))
+            result=tg("sendMessage",args)
         remember(s,chat,result,root["id"],msg.get("direction",""))
         return result
     if kind=="tg.download":
@@ -190,7 +300,7 @@ def deliver(s,j):
         require(entry.get("file_path") and entry.get("file_size",0)<=cfg().max_upload_mb*1024**2,"Файл Telegram недоступен или слишком велик")
         url="https://api.telegram.org/file/bot"+secret("BOT_TOKEN")+"/"+entry["file_path"]
         data=bytearray()
-        with httpx.stream("GET",url,timeout=15) as res:
+        with httpx.stream("GET",url,timeout=30,**telegram_api.transport()) as res:
             res.raise_for_status()
             for chunk in res.iter_bytes():
                 data.extend(chunk)
@@ -203,20 +313,22 @@ def deliver(s,j):
         if not root: return
         event=s.get(root.get("event",""),"events",False)
         if event and event["status"]!="confirmed": return
-        d=msg["direction"]
+        d=body.get("direction") or msg["direction"]
         if event and d not in {*event["directions"],"general"}: return
         route=cfg().telegram.routes.get(d)
         if root.get("readers") or not route:
             if kind!="topic.ensure":
-                for person in s.rows("SELECT id FROM principals WHERE telegram_id IS NOT NULL"):
-                    if person["id"]!=root["owner"] and accessible_person(s,person["id"],msg):
-                        newkind="notice.file" if kind=="topic.file" else "direct"
-                        s.enqueue(newkind,"dm:"+j["id"]+":"+person["id"],target["id"],{"person":person["id"],"message":msg["id"]})
+                notify_team(s, j, root, msg, kind == "topic.file")
             return
         mapped=s.one("SELECT * FROM topic_map WHERE project=? AND direction=?",(root["id"],d))
+        if mapped and mapped["chat"] != str(route):
+            raise Problem(409, "Чат направления изменился. Сверьте привязку темы")
         if kind=="topic.ensure":
             if not mapped:
-                result=tg("createForumTopic",{"chat_id":route,"name":(event or root)["title"][:100]})
+                title = (event or root)["title"]
+                if list(cfg().telegram.routes.values()).count(route) > 1:
+                    title = cfg().directions[d].name + " · " + title
+                result=tg("createForumTopic",{"chat_id":route,"name":title[:100]})
                 s.run("INSERT INTO topic_map VALUES(?,?,?,?)",(root["id"],d,str(route),str(result["message_thread_id"])))
             return
         if not mapped:
@@ -245,13 +357,15 @@ def completed(s,j):
 
 def resolved(s,j,external_id):
     body=json.loads(j["body"])
-    if j["kind"] in {"topic.ensure","topic","topic.file","direct","notice","notice.file","queue"}:
+    if j["kind"] in {"topic.ensure","topic","topic.file","direct","notice","notice.file","queue","dm.topic"}:
         require(str(external_id).isdigit() and int(external_id)>0,"Введите сверенный Telegram ID сообщения или темы")
         target=s.get(j["target"])
         if j["kind"] in {"topic.file","notice.file"}: target=s.get(body["message"])
         root=project_for(s,target)
-        d=target.get("direction","")
-        if j["kind"]=="topic.ensure":
+        d=body.get("direction") or target.get("direction","")
+        if j["kind"]=="dm.topic":
+            save_private_thread(s, root, target, body, external_id)
+        elif j["kind"]=="topic.ensure":
             s.run("INSERT INTO topic_map VALUES(?,?,?,?) ON CONFLICT(project,direction) DO NOTHING",
                 (root["id"],d,str(cfg().telegram.routes[d]),str(external_id)))
         else:
@@ -275,11 +389,14 @@ def once():
         s.run("UPDATE outbox SET status='running',lease=?,attempts=attempts+1 WHERE id=?",(epoch()+180,job["id"]))
     try:
         if job["kind"]=="source.sync":
-            with transaction(False) as s: initial=s.get(job["target"],"sources")
+            with transaction() as s:
+                initial=s.get(job["target"],"sources")
+                sources.check_job(s,initial,job)
             raw=sources.load_batch(initial,json.loads(job["body"]).get("full",False))
             with transaction() as s:
                 current=s.get(initial["id"],"sources")
                 if current["version"]!=initial["version"]: raise Retry("Конфигурация или курсор изменились")
+                sources.check_job(s,current,job)
                 counts=sources.apply(s,current,raw)
                 s.audit("source:"+current["id"],"source.import",current["id"],counts)
                 mark(s,job,"done")
@@ -307,7 +424,7 @@ def schedule():
         annual.schedule(s)
         for src in s.all("sources"):
             interval=src.get("interval_minutes",0)*60
-            if interval and epoch()-src.get("last_attempt",0)>=interval:
+            if interval and "source.scheduled" in sources.source_operations(src) and epoch()-src.get("last_attempt",0)>=interval:
                 if not s.one("SELECT id FROM outbox WHERE kind='source.sync' AND target=? AND status IN ('queued','retry','running')",(src["id"],)):
                     s.enqueue("source.sync","schedule:"+src["id"]+":"+str(epoch()//interval),src["id"],{})
         for ev in s.all("events"):
@@ -321,13 +438,15 @@ def schedule():
                     s.run("ROLLBACK TO SAVEPOINT purge")
                 finally:
                     s.run("RELEASE SAVEPOINT purge")
-        if enabled("TELEGRAM_ENABLED"):
-            from .telegram import routes_for
+        from .telegram import managed_chats, routes_for
+        if enabled("TELEGRAM_ENABLED") and (known := managed_chats()):
             for r in s.rows("SELECT id,telegram_id FROM principals WHERE telegram_id IS NOT NULL"):
                 try: allowed=routes_for(from_row(fresh_person(s,r["id"],True)))
-                except Problem: allowed=set()
-                known={str(v) for v in cfg().telegram.routes.values()} | {str(cfg().telegram.queue_chat),str(cfg().telegram.finance_chat)}
-                for chat in known-allowed-{"0"}:
+                except Problem as exc:
+                    if exc.status >= 500:
+                        continue
+                    allowed=set()
+                for chat in known-allowed:
                     key=f"remove:{chat}:{r['telegram_id']}:{epoch()//300}"
                     s.enqueue("member.remove",key,r["id"],{"chat":chat,"tgid":r["telegram_id"]})
     if cfg().mattermost:

@@ -1,5 +1,7 @@
 #!/bin/sh
 set -eu
+# An isolated acceptance database uses just the standard image role.
+if [ -z "${PORTAL_DB_USER:-}" ]; then exit 0; fi
 # initdb invokes this only when provisioning an empty volume.
 PORTAL_DB_PASSWORD=$(cat "$PORTAL_DB_PASSWORD_FILE")
 export PORTAL_DB_PASSWORD

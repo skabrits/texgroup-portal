@@ -1,13 +1,11 @@
 import json
-from dataclasses import dataclass, field
-from .config import cfg
+from dataclasses import dataclass
+from .permissions import (ACTION_KIND, ENDPOINT, READ, RESOURCE_KINDS, DECISIONS, FINANCE, INTEGRATE, LIFECYCLE, LIMIT, ORGANIZE,
+                          PERSONAL, SELF_SERVICE, STOCK, WORK)
+from .config import cfg, source_limits, source_operations
 from .db import require
 
 MEMBER_READ = {"rooms","equipment","requests","events","bookings","calendar","tasks","documents","messages","files","external","sources"}
-STOCK = {"equipment.save","room.save","stock.reserve","stock.cancel","stock.issue","stock.return","stock.consume","stock.move","stock.approval","calendar.block","calendar.unblock"}
-FINANCE = {"purchase.save","purchase.receive","purchase.correct","compensation.create","compensation.send"}
-INTEGRATE = {"source.save","source.sync","source.preview","source.test","source.code","source.activate","external.note","job.retry","job.resolve"}
-SENSITIVE = {"request.decide","message.reply"}
 
 
 @dataclass
@@ -52,43 +50,69 @@ class Actor:
     def integrations(self):
         return cfg().auth.integrations_group in self.groups
 
-    def directions(self, permission="read"):
-        if self.chief:
-            return set(cfg().directions)
+    def directions(self, permission="read", action=None):
         if not self.team:
             return set()
         result = set()
-        for key,d in cfg().directions.items():
-            if {d.members,d.leads} & self.groups:
-                if permission=="read" or getattr(d,permission) in self.groups:
-                    result.add(key)
+        for key, d in cfg().directions.items():
+            if not self.chief and not ({d.members, d.leads} & self.groups):
+                continue
+            if permission != "read" and not self.chief and getattr(d, permission) not in self.groups:
+                continue
+            if permission != "read" and LIMIT in self.groups:
+                actions = {action} if action else ({"message.reply"} if permission == "replies" else DECISIONS)
+                if not any(LIMIT + op + "/" + key in self.groups for op in actions):
+                    continue
+            result.add(key)
         return result
 
-    def operations(self):
-        ops = {"token.create","token.revoke","telegram.link","telegram.unlink"}
+    def actions(self):
+        ops = set(PERSONAL) if self.human else set()
         if self.chief or cfg().auth.organiser_group in self.groups:
-            ops |= {"request.create","request.edit","request.submit","request.change","message.send","external.convert","series.create","series.generate","series.update","series.skip"}
+            ops |= ORGANIZE
         if self.trusted:
-            ops |= {"task.save","task.comment","document.save","external.note"}
+            ops |= WORK
             if self.directions("replies"):
                 ops |= {"message.reply"}
             if self.directions("decisions"):
-                ops |= {"request.decide","calendar.export"}
+                ops |= DECISIONS
+            if self.directions("decisions", "calendar.export"):
+                ops.add("calendar.export")
             if self.chief:
-                ops |= {"event.archive","event.restore","event.delete"}
+                ops |= LIFECYCLE
         if self.stock: ops |= STOCK
+        if self.human and (self.trusted or self.stock) and self.allows_kind("equipment"):
+            ops |= SELF_SERVICE
+            if not self.allows_kind("rooms"):
+                ops -= {"stock.deliver", "stock.collect"}
         if self.finance: ops |= FINANCE
         if self.integrations: ops |= INTEGRATE
+        if LIMIT in self.groups:
+            ops = {op for op in ops if LIMIT + op in self.groups}
+        if self.human:
+            ops.update({"token.revoke", "telegram.unlink"})
+        else:
+            ops -= {"source.code", "source.activate", "job.retry", "job.resolve", "series.create", "series.update"}
         if self.scope is not None:
-            ops &= set(self.scope.get("operations", []))
+            permitted = set(self.scope.get("operations", []))
+            ops = {op for op in ops if ENDPOINT.get(op, op) in permitted}
             ops -= {"token.create","telegram.link","telegram.unlink","token.revoke"}
-        return ops
+        return {op for op in ops if self.allows_kind(ACTION_KIND[op])}
+
+    def operations(self):
+        return {ENDPOINT.get(op, op) for op in self.actions()}
+
+    def action(self, op):
+        require(op in self.actions(), "Недостаточно прав для этого действия", 403)
 
     def operation(self, op):
         require(op in self.operations(),"Недостаточно прав для этой операции",403)
 
+    def group_allows(self, kind):
+        return kind not in RESOURCE_KINDS or READ not in self.groups or READ + kind in self.groups
+
     def allows_kind(self, kind):
-        return self.scope is None or kind in self.scope.get("entities",[])
+        return self.group_allows(kind) and (self.scope is None or kind in self.scope.get("entities", []))
 
     def scope_dirs(self, dirs):
         if self.scope is None or not self.scope.get("directions"):
@@ -122,9 +146,11 @@ def domain_access(s, a, row, seen=None):
     if k=="rooms":
         return a.stock or a.team or (a.organizer and row.get("visible",False))
     if k=="equipment":
-        return a.stock or a.team or (a.organizer and row.get("visible",False))
+        return row.get("owner_id")==a.id or a.stock or a.team or (a.organizer and row.get("visible",False))
     if k=="external":
+        from .sources import ENTITY_KIND
         entity=row.get("entity")
+        if not a.group_allows(ENTITY_KIND.get(entity)): return False
         if entity not in src.get("entities",[]): return False
         if row.get("private") and not (a.team and bool(dirs & a.directions()) or owner):
             return False
@@ -164,11 +190,18 @@ def source_access(a, src):
     return a.team and (not src["directions"] or bool(a.directions() & set(src["directions"])))
 
 
+def equipment_owner(s, a, booking):
+    if booking.get("policy") != "owner" or not a.human:
+        return False
+    item = s.get(booking["item"], "equipment", False)
+    return bool(item and item.get("owner_id") == a.id)
+
+
 def can_read(s,a,row):
     shared = row["kind"] in {"rooms","equipment"} and not row["directions"]
     if not a.allows_kind(row["kind"]) or not (shared or a.scope_dirs(row.get("current_directions",row["directions"]))):
         return False
-    return domain_access(s,a,row)
+    return domain_access(s,a,row) or (row["kind"]=="bookings" and equipment_owner(s,a,row))
 
 
 def readable(s,a,key,kind=None):
@@ -177,8 +210,16 @@ def readable(s,a,key,kind=None):
     return row
 
 
+def task_directions_allowed(a, owner, directions):
+    return a.chief or (set(directions) <= a.directions() and (bool(directions) or owner == a.id))
+
+
 def present(s,a,row):
     result=dict(row)
+    if row["kind"] == "tasks":
+        result["can_move"] = (not row.get("source") and row["status"] != "archived"
+                              and "task.save" in a.operations()
+                              and task_directions_allowed(a, row["owner"], row["directions"]))
     if row["kind"]=="series":
         from .annual import expose
         expose(s,a,row,result)
@@ -186,26 +227,69 @@ def present(s,a,row):
         link=s.one("SELECT series_id,edition_year FROM annual_editions WHERE project=?",(row["project"],))
         if link and can_read(s,a,s.get(link["series_id"])):
             result.update(link)
-    if row["kind"]=="equipment" and not(a.stock or a.team):
-        for name in ("inventory","instances","positions","room","shelf","responsible","owner_name","private_note","locations","owner","current_room"):
-            result.pop(name,None)
+    if row["kind"]=="equipment":
+        from .stock import auto_enabled
+        policy = cfg().categories[row["category"]].approval
+        result["issue_policy"] = policy
+        result.setdefault("owner_type", "person" if policy == "owner" else "other")
+        result["my_equipment"] = policy == "owner" and a.human and row.get("owner_id") == a.id
+        result.pop("auto_approval", None)
+        for name in ("unit_state", "initial_responsible", "stored_by"):
+            result.pop(name, None)
+        if result["my_equipment"] or a.stock or a.team:
+            result["auto_approve"] = auto_enabled(row)
+        if not (a.stock or a.team):
+            result.pop("responsible_id", None)
+            for name in ("inventory","instances","busy_instances","positions","room","shelf","responsible","owner_name","owner_id","private_note","locations","owner","current_room","next_booking"):
+                result.pop(name,None)
+    if row["kind"]=="bookings" and row.get("policy")=="owner":
+        result["my_equipment"] = equipment_owner(s, a, row)
+        result["needs_consent"] = row["status"] in {"reserved","awaiting"} and (
+            not row.get("consent") or row["consent"]["status"] != "confirmed")
+        if result["my_equipment"] and not domain_access(s, a, row):
+            allowed = {"kind","title","id","version","start","end","status","approval","item","unit","qty",
+                       "my_equipment","policy","consent","needs_consent","issued","returned","consumed"}
+            return {k: v for k, v in result.items() if k in allowed}
+    if row["kind"]=="bookings" and row.get("self_service"):
+        from .stock import CARRIED, held
+        from .fields import display
+        result["carried"] = display(held(row).get(CARRIED, 0))
+        result.pop("room_events", None)
+        if a.allows_kind("events"):
+            result["placed_events"] = [key for key in set(row.get("room_events", {}).values())
+                if (ev := s.get(key, "events", False)) and ev["status"] != "deleted" and can_read(s, a, ev)]
+    if row["kind"]=="movements" and row.get("placed_event"):
+        event = s.get(row["placed_event"], "events", False)
+        if not event or not can_read(s, a, event):
+            result.pop("placed_event", None)
     if row["kind"]=="bookings" and not a.stock:
-        for name in ("holder","shelf","issue_room","held_locations","private_note"):
+        result.pop("responsible_by_place", None)
+        for name in ("holder","holder_name","shelf","issue_room","held_locations","private_note"):
             result.pop(name,None)
+        if not (row["owner"] == a.id and a.team and a.allows_kind("equipment")):
+            result.pop("pickup_place", None)
     if row["kind"]=="sources":
-        endpoint=cfg().sources.get(row["id"])
-        result["can_export"]=bool(endpoint and endpoint.writeback_calendar and row["adapter"]=="caldav")
+        allowed = source_operations(row)
+        result["can_export"] = "calendar.export" in allowed and row["adapter"]=="caldav"
+        if a.integrations:
+            result["operations"] = sorted(allowed)
+            result["operation_limits"] = sorted(source_limits(row["id"]))
+        else:
+            result.pop("operations", None)
         for name in ("cursor","config","code_path","secret_ref","hook_secret_ref","slot","url","readers"):
             if not a.integrations or name in {"code_path","cursor","config","secret_ref","hook_secret_ref"}:
                 result.pop(name,None)
     if row["kind"]=="files":
         result.pop("storage_key",None)
-    if row["kind"]=="requests":
+    if "files" in result and not a.allows_kind("files"):
+        result["files"] = []
+    if row["kind"]=="requests" and row["owner"] != a.id:
         result.pop("readers",None)
     if row["kind"]=="documents": result.pop("generated_text",None)
     if row.get("source"):
         result["external"]=True
     if row["kind"]=="external":
+        result["allowed"] = sorted(a.operations() & source_operations(s.get(row["source"], "sources")))
         result["local_links"]=[i for i in row.get("local_links",[]) if (linked:=s.get(i,required=False)) and can_read(s,a,linked)]
         result["mapped_links"]={k:i for k,i in row.get("mapped_links",{}).items() if (linked:=s.get(i,required=False)) and can_read(s,a,linked)}
         result["files"]=[i for i in row.get("files",[]) if (linked:=s.get(i,"files",False)) and can_read(s,a,linked)]

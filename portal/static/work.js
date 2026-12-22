@@ -1,8 +1,10 @@
+import { taskStatus, normalizeStatus, overdue, taskBoard } from "./board.js";
 import { annualControl } from "./annual.js";
+import { collectButton } from "./checkout.js";
 import { richText } from "./markdown.js";
 import {
-    session, labels, h, act, actions, asyncButton, url, link, nav, firstName, getName, opts, mapped, directions,
-    ds, can, status, isExternal, exBadge, sectionHead, panel, empty, dl, table, itemRow, back, when, dayKey,
+    session, labels, h, act, actions, asyncButton, url, link, nav, icon, firstName, getName, opts, mapped, directions,
+    ds, can, canAction, creationHint, status, isExternal, exBadge, sectionHead, panel, empty, dl, table, itemRow, back, when, dayKey,
     interval, localToISO, notice, api, records, record, command, modal, formDialog, field, grid, readFields, repeater, confirmAction, refresh, filters, segment, upload, associatedFiles, attachmentLinks, invalidate
 } from "./ui.js";
 const isoShift = (day, n)=>{
@@ -53,9 +55,10 @@ const returnTo = (page)=>(result)=>{
         refresh();
     };
 export async function requestEditor(row = null, mode = "create", prefill = {}) {
-    const [rawRooms, rawItems] = await Promise.all([
+    const [rawRooms, rawItems, people] = await Promise.all([
         records("rooms", true),
-        records("equipment", true)
+        records("equipment", true),
+        mode === "create" ? api("/api/v1/people/readers") : []
     ]);
     const rooms = rawRooms.filter((x)=>!isExternal(x)), items = rawItems.filter((x)=>!isExternal(x));
     const r = {
@@ -64,9 +67,12 @@ export async function requestEditor(row = null, mode = "create", prefill = {}) {
     };
     if (mode === "rehearsal") {
         r.title = "Репетиция · " + (r.title || "");
-        r.start = r.end = r.setup_start = r.teardown_end = null;
+        r.start = prefill.slot?.start || null;
+        r.end = prefill.slot?.end || null;
+        r.setup_start = r.teardown_end = null;
         r.equipment = [];
     }
+    const draft = mode === "create" || (mode === "edit" && row?.status === "draft");
     const f = {
         title: field("Название", "text", r.title, {
             required: true,
@@ -83,16 +89,16 @@ export async function requestEditor(row = null, mode = "create", prefill = {}) {
                 "": "Выберите помещение",
                 ...opts(rooms)
             },
-            required: true
+            required: !draft
         }),
         directions: field("Направления", "many", r.directions || [], {
             choices: directions()
         }),
         start: field("Начало · " + session.zone, "dt", r.start, {
-            required: true
+            required: !draft
         }),
         end: field("Окончание", "dt", r.end, {
-            required: true
+            required: !draft
         }),
         setup_start: field("Начало монтажа", "dt", r.setup_start),
         teardown_end: field("Окончание демонтажа", "dt", r.teardown_end),
@@ -100,6 +106,12 @@ export async function requestEditor(row = null, mode = "create", prefill = {}) {
             wide: true
         })
     };
+    if (mode === "create") {
+        f.readers = field("Ограничить доступ к заявке", "many", [], {
+            choices: opts(people), wide: true,
+            hint: "По умолчанию заявку видят участники выбранных направлений. Выберите читателей, чтобы ограничить список. Глава сохраняет доступ. Обсуждение пойдёт в личные сообщения."
+        });
+    }
     const eq = repeater("Запрашиваемое оборудование", "Добавить позицию", r.equipment || [], (v)=>({
             item: field("Оборудование", "select", v.item || "", {
                 choices: {
@@ -138,15 +150,15 @@ export async function requestEditor(row = null, mode = "create", prefill = {}) {
         }, "Утверждённое расписание действует до решения по этому запросу."),
         grid(Object.values(f)),
         eq.el,
-        h("label", {
+        can("request.edit") && session.me.resources.includes("files") && h("label", {
             class: "field"
         }, h("span", {}, "Файлы ТЗ"), attach)
     ], async (key)=>{
         const data = readFields(f);
-        if (!data.directions.length) throw Error("Выберите хотя бы одно направление");
-        if (!data.start || !data.end || data.end <= data.start) throw Error("Окончание должно быть позже начала");
-        if (data.setup_start && data.setup_start > data.start) throw Error("Монтаж должен начинаться до мероприятия");
-        if (data.teardown_end && data.teardown_end < data.end) throw Error("Демонтаж должен завершаться после мероприятия");
+        if (!draft && !data.directions.length) throw Error("Выберите хотя бы одно направление");
+        if (data.start && data.end && data.end <= data.start) throw Error("Окончание должно быть позже начала");
+        if (data.start && data.setup_start && data.setup_start > data.start) throw Error("Монтаж должен начинаться до мероприятия");
+        if (data.end && data.teardown_end && data.teardown_end < data.end) throw Error("Демонтаж должен завершаться после мероприятия");
         if (!committed) {
             const changes = mode === "change" || mode === "rehearsal";
             committed = await command(changes ? "request.change" : "request." + mode, {
@@ -178,7 +190,7 @@ export async function requestEditor(row = null, mode = "create", prefill = {}) {
         }
         invalidate();
         return committed;
-    }, mode === "create" ? "Сохранить черновик" : "Сохранить предложение", {
+    }, draft ? "Сохранить черновик" : "Сохранить предложение", {
         wide: true,
         after: returnTo("requests")
     });
@@ -227,10 +239,12 @@ export async function requestsPage(id) {
                 ds(r.directions) || "—",
                 when(r.start),
                 r.version
-            ]), "Заявок по этому фильтру нет"));
+            ]), all.length ? "Заявок по этому фильтру нет" : "Доступных заявок пока нет"));
     });
     return [
-        sectionHead("Заявки", "Подготовка, согласование и изменения мероприятий.", can("request.create") && asyncButton("Новая заявка", ()=>requestEditor(), "primary", "plus")),
+        sectionHead("Заявки", creationHint("request.create", "Создавать черновики", "Организатор") ||
+            (can("request.submit") ? "Сохраните черновик и нажмите «Отправить заявку» в его карточке." : "Вы можете создавать черновики. Для отправки нужно право «Подавать заявки»."),
+            can("request.create") && asyncButton("Новая заявка", ()=>requestEditor(), "primary", "plus")),
         f,
         h("div", {
             class: "panel"
@@ -238,6 +252,7 @@ export async function requestsPage(id) {
     ];
 }
 function decision(r, key, label, variant) {
+    if (session.me.decisions && !r.directions.every(d => session.me.decisions[key]?.includes(d))) return null;
     return act(label, ()=>{
         const reason = field(key === "approve" ? "Комментарий к решению" : "Причина или вопрос", "textlong", "", {
             required: key !== "approve"
@@ -303,7 +318,7 @@ async function requestDetail(id) {
         associatedFiles("requests", id),
         records("events", true),
         records("requests", true),
-        records("people", true)
+        session.me.registries.team ? records("people", true) : []
     ]);
     const data = reqData(r);
     const currentEvent = events.find((e)=>same(e.id, r.event) && e.status === "confirmed");
@@ -319,7 +334,7 @@ async function requestDetail(id) {
     ].includes(r.status) && can("request.submit", r) && own && confirmAction("Отправить заявку", "Версия " + r.version + " поступит в очередь на согласование.", "request.submit", {
         id: r.id,
         version: r.version
-    }), submitted && decides && decision(r, "approve", "Одобрить", "accent"), submitted && decides && decision(r, "revise", "На доработку", ""), submitted && decides && decision(r, "clarify", "Запросить уточнение", ""), submitted && decides && decision(r, "reject", "Отклонить", "danger"), r.status === "approved" && currentEvent && can("request.change", r) && own && asyncButton("Предложить изменение", ()=>requestEditor(r, "change", currentEvent ? reqData(currentEvent) : {}), "primary", "edit"), r.status === "approved" && currentEvent && can("request.change", r) && own && asyncButton("Запросить репетицию", ()=>requestEditor(r, "rehearsal", currentEvent ? reqData(currentEvent) : {})));
+    }), submitted && decides && decision(r, "approve", "Одобрить", "accent"), submitted && decides && decision(r, "revise", "На доработку", ""), submitted && decides && decision(r, "clarify", "Запросить уточнение", ""), submitted && decides && decision(r, "reject", "Отклонить", "danger"), r.status === "approved" && currentEvent && canAction("request.change") && own && asyncButton("Предложить изменение", ()=>requestEditor(r, "change", currentEvent ? reqData(currentEvent) : {}), "primary", "edit"), r.status === "approved" && currentEvent && canAction("request.rehearsal") && own && asyncButton("Запросить репетицию", ()=>requestEditor(r, "rehearsal", currentEvent ? reqData(currentEvent) : {})));
     const hist = await api("/api/v1/requests/" + encodeURIComponent(id) + "/history").catch((e)=>{
         if (e.status === 403) return [];
         throw e;
@@ -379,7 +394,7 @@ async function requestDetail(id) {
         compare,
         h("div", {
             class: "detail-grid" + (compare ? " sectiongap" : "")
-        }, h("div", {}, details, eq, panel("Вложения", files.length ? attachmentLinks(files) : empty("Нет вложений"), editable && own && upload("requests", id))), h("div", {}, panel("История версий", h("div", {
+        }, h("div", {}, details, eq, panel("Вложения", files.length ? attachmentLinks(files) : empty("Нет вложений"), editable && own && can("request.edit", r) && upload("requests", id))), h("div", {}, panel("История версий", h("div", {
             class: "history"
         }, history.length ? history : empty("История появится после сохранения"))))),
         h("div", {
@@ -450,7 +465,7 @@ async function chatFor(r) {
                 let sent = null, attached = 0;
                 formDialog("Сообщение · " + mapped(directions(), selected), [
                     text.el,
-                    h("label", {
+                    session.me.resources.includes("files") && h("label", {
                         class: "field"
                     }, h("span", {}, "Файлы"), file)
                 ], async (key)=>{
@@ -551,6 +566,10 @@ export async function eventsPage(id, archive = false) {
             formDialog("Экспорт мероприятия в CalDAV", dest.el,
               key => command("calendar.export", {id:r.id, source_id:dest.read()}, key), "Подтвердить экспорт");
           }, "", "calendar");
+        const createTask = can("task.save") && r.project && r.event_type === "event" &&
+            r.status === "confirmed" && !isExternal(r) &&
+            asyncButton("Новая задача", () => taskEditor({project:r.project,
+                directions:(r.directions || []).filter(d => session.me.directions.includes(d))}), "", "plus");
         const inEvent = x => related(x,"event",project) && (!(x.event_id || x.anchor_event) || (x.event_id || x.anchor_event)===id);
         const relatedRows = [
             ...events.filter(e=>e.project && e.project===project && e.id!==id && !["cancelled","deleted"].includes(e.status)).map(e=>itemRow(e,"events",interval(e))),
@@ -559,7 +578,7 @@ export async function eventsPage(id, archive = false) {
             ...docs.filter(inEvent).map(x => itemRow(x,"documents")),
             ...purchases.filter(x=>x.project===project).map(x=>itemRow(x,"purchases"))
         ];
-        const buttons = actions(annualControl(r),exportButton, r.event_type==="unavailable" && r.status==="confirmed" && (r.owner===session.me.id || can("event.archive")) && can("calendar.unblock") && confirmAction("Снять недоступность","Интервал снова станет доступным для согласования.","calendar.unblock",{id:r.id}), r.event_type === "event" && r.status==="confirmed" && can("event.archive", r) && confirmAction("В архив", "Брони будут сняты, открытые задачи приостановлены, а предложения изменений закрыты. Остальные годы серии сохранятся.", "event.archive", {
+        const buttons = actions(annualControl(r),exportButton, r.event_type==="unavailable" && r.status==="confirmed" && (r.owner===session.me.id || can("event.archive")) && can("calendar.unblock") && confirmAction("Снять недоступность","Интервал снова станет доступным для согласования.","calendar.unblock",{id:r.id}), r.event_type === "event" && r.status==="confirmed" && can("event.archive", r) && confirmAction("В архив", "Неиспользованные резервы освободятся. Выданное останется на учёте до возврата. Открытые задачи будут приостановлены, предложения изменений закроются.", "event.archive", {
             id: r.id
         }), archived && r.event_type === "event" && can("event.restore", r) && confirmAction("Восстановить", "Мероприятие будет возвращено в работу.", "event.restore", {
             id: r.id
@@ -568,8 +587,13 @@ export async function eventsPage(id, archive = false) {
         }, "danger"));
         return [
             back(archived ? "Архив" : "Мероприятия", archived ? "archive" : "events"),
-            sectionHead(firstName(r), interval(r), buttons),
+            sectionHead(firstName(r), interval(r), actions(createTask, buttons)),
             !archived && concerns.length>0 && h("div",{class:"alert info"},concerns.join(" ")),
+            state.delivered?.length > 0 && panel("Доставлено на мероприятие", state.delivered.map(entry =>
+                h("div", {class:"loan-row"}, h("div", {}, link(entry.title, "equipment", entry.item),
+                    h("div", {class:"muted"}, getName(rooms,entry.room) + " · " + entry.qty + " " + entry.unit),
+                    entry.responsible && h("div", {class:"gear-place"}, "Ответственный · " + entry.responsible)),
+                    collectButton(entry)))),
             h("div", {
                 class: "detail-grid"
             }, panel("Мероприятие", dl({
@@ -594,7 +618,12 @@ export async function eventsPage(id, archive = false) {
             "cancelled"
         ].includes(x.status));
     return [
-        sectionHead(archive ? "Архив мероприятий" : "Мероприятия", archive ? "Закрытые мероприятия и восстановление." : "Утверждённые мероприятия и репетиции."),
+        sectionHead(archive ? "Архив мероприятий" : "Мероприятия",
+            archive ? "Закрытые мероприятия и восстановление." : [
+                "Мероприятие появится в календаре после одобрения заявки. ",
+                creationHint("request.create", "Создавать черновики", "Организатор")
+            ],
+            !archive && can("request.create") && asyncButton("Заявка на мероприятие", () => requestEditor(), "primary", "plus")),
         h("div", {
             class: "panel"
         }, vals.length ? h("div", {
@@ -722,6 +751,18 @@ export async function calendarPage() {
     function slot(day, rows) {
         const start = localToISO(day + "T10:00"), end = localToISO(day + "T11:00");
         const active = rows.sort((a, b)=>new Date(a.start) - new Date(b.start));
+        const owned = events.filter(e => e.owner === session.me.id && e.event_type === "event" && e.status === "confirmed");
+        const chooseEvent = () => {
+            const target = field("Мероприятие", "select", owned[0].id, {
+                choices: Object.fromEntries(owned.map(e => [e.id, firstName(e) + " · " + when(e.start, "day")]))
+            });
+            modal("Репетиция", h("div", {class:"form"}, target.el,
+                asyncButton("Выбрать время и зал", async () => {
+                    const event = owned.find(e => e.id === target.read());
+                    const root = await record("requests", event.project);
+                    return requestEditor(root, "rehearsal", {...event, slot:{start,end}});
+                }, "primary")));
+        };
         modal(when(start, "long"), h("div", {}, active.length ? h("div", {
             class: "rows"
         }, active.map((r)=>h("div", {
@@ -733,7 +774,8 @@ export async function calendarPage() {
             }, interval(r) + " · " + getName(rooms, r.room)))))) : empty("На этот день записей нет"), can("request.create") && asyncButton("Подать заявку на этот день", ()=>requestEditor(null, "create", {
                 start,
                 end
-            }), "primary", "plus")));
+            }), "primary", "plus"), owned.length > 0 && canAction("request.rehearsal") &&
+                act("Запросить репетицию", chooseEvent, "", "calendar")));
     }
     function draw() {
         const visible = rows.filter((r)=>!disabled.has(String(r.source || "local")));
@@ -747,7 +789,7 @@ export async function calendarPage() {
                     class: "grow"
                 }, h("strong", {}, r.title || "Занято"), h("div", {
                     class: "row-meta"
-                }, interval(r))), act("Подробнее", ()=>calendarItem(r, rooms, sources, events), "small")))) : empty("В календаре нет записей"), can("request.create") && act("Выбрать слот", ()=>slot(start, list), "small", "plus")));
+                }, interval(r))), act("Подробнее", ()=>calendarItem(r, rooms, sources, events), "small")))) : empty("В календаре нет записей"), (can("request.create") || canAction("request.rehearsal")) && act("Выбрать слот", ()=>slot(start, list), "small", "plus")));
             return;
         }
         const days = Array.from({
@@ -806,22 +848,9 @@ function blockCalendar(rooms) {
     };
     formDialog("Добавить недоступность", grid(Object.values(f)), (key)=>command("calendar.block", readFields(f), key), "Добавить");
 }
-const taskStatus = {
-    todo: "К выполнению",
-    doing: "В работе",
-    blocked: "Заблокирована",
-    done: "Завершено"
-};
-const normalizeStatus = (s)=>[
-        "in_progress",
-        "active",
-        "doing"
-    ].includes(s) ? "doing" : s === "blocked" ? "blocked" : [
-        "done",
-        "closed"
-    ].includes(s) ? "done" : "todo";
 const taskState = {
-    view: "list",
+    view: "board",
+    filters: {},
     zoom: 14,
     day: null
 };
@@ -940,7 +969,7 @@ async function taskDetail(id) {
             }, key), "Добавить");
     };
     return [
-        back("Все задачи", "tasks"),
+        back("Все задачи", taskState.view === "board" ? "board" : "tasks"),
         sectionHead(firstName(r), ds(r.directions), can("task.save", r) && asyncButton("Изменить задачу", ()=>taskEditor(r), "primary", "edit")),
         h("div", {
             class: "detail-grid"
@@ -981,116 +1010,101 @@ async function taskDetail(id) {
             ])) : empty("Изменений пока нет"))))
     ];
 }
-function taskTicket(t) {
-    return h("a", {
-        class: "ticket",
-        href: url("tasks", t.id)
-    }, h("div", {
-        class: "ticket-top"
-    }, h("span", {
-        class: "tiny"
-    }, ds(t.directions) || "Общая задача"), isExternal(t) && exBadge()), h("strong", {}, firstName(t)), h("div", {
-        class: "card-foot"
-    }, h("span", {
-        class: "tiny"
-    }, t.end || t.deadline ? when(t.end || t.deadline) : "Без дедлайна"), t.priority === "high" && h("span", {
-        class: "pill amber"
-    }, "Высокий приоритет")));
-}
-export async function tasksPage(id) {
+export async function tasksPage(id, view = "list") {
+    if (taskState.user !== session.me.id) {
+        taskState.user = session.me.id;
+        taskState.filters = {};
+    }
     if (id) return taskDetail(id);
+    taskState.view = view;
     const [tasks, events, people] = await Promise.all([
-        records("tasks"),
-        records("events", true),
-        records("people", true)
+        records("tasks"), records("events", true), records("people", true)
     ]);
-    const output = h("div", {}), states = Object.fromEntries([
-        ...new Set(tasks.map((t)=>t.status).filter(Boolean))
-    ].map((k)=>[
-            k,
-            mapped(labels.statuses, k)
-        ]));
-    const filterDefs = {
-        q: {
-            label: "Поиск по названию и описанию"
-        },
-        s: {
-            label: "Статус",
-            options: {
-                "": "Все статусы",
-                ...states
-            }
-        },
-        d: {
-            label: "Направление",
-            options: {
-                "": "Все направления",
-                ...directions()
-            }
-        },
-        a: {
-            label: "Исполнитель",
-            options: {
-                "": "Все исполнители",
-                ...Object.fromEntries([
-                    ...new Set(tasks.flatMap((x)=>x.assignees || []))
-                ].map((a)=>[
-                        a,
-                        getName(people, a)
-                    ]))
-            }
-        },
-        event: {
-            label: "Мероприятие",
-            options: {
-                "": "Все мероприятия",
-                ...Object.fromEntries(events.map((ev)=>[
-                        ev.project || ev.id,
-                        firstName(ev)
-                    ]))
-            }
+    const output = h("div", {});
+    const pending = new Set();
+    const message = h("div", {role:"alert", class:"task-error"});
+    const assignees = [...new Set(tasks.flatMap(task => task.assignees || []))];
+    const definitions = {
+        q: {label:"Поиск по названию и описанию"},
+        s: {label:"Статус", options:{"":"Все статусы", ...taskStatus,
+            ...Object.fromEntries(tasks.filter(t => t.status && !taskStatus[t.status])
+                .map(t => [t.status, mapped(labels.statuses, t.status)]))}},
+        d: {label:"Направление", options:{"":"Все направления", ...directions()}},
+        a: {label:"Исполнитель", options:{"":"Все исполнители",
+            ...Object.fromEntries(assignees.map(person => [person, getName(people, person)]))}},
+        event: {label:"Мероприятие", options:{"":"Все мероприятия",
+            ...Object.fromEntries(events.filter(e => e.event_type === "event")
+                .map(e => [e.project || e.id, firstName(e)]))}}
+    };
+    const mine = field("Мои задачи", "check", taskState.filters.mine);
+    const late = field("Просрочены", "check", taskState.filters.late);
+    for (const [key, def] of Object.entries(definitions)) def.value = taskState.filters[key];
+    const controls = filters(definitions, draw);
+    mine.control.addEventListener("change", draw);
+    late.control.addEventListener("change", draw);
+    function draw() {
+        const {q, s, d, a, event} = controls.values;
+        taskState.filters = {...controls.values, mine:mine.read(), late:late.read()};
+        const term = q.toLowerCase().trim();
+        const rows = tasks.filter(t => (s ? t.status === s : t.status !== "archived")
+            && (!d || t.directions?.includes(d)) && (!a || t.assignees?.includes(a))
+            && (!event || same(t.project,event))
+            && (!mine.read() || t.assignees?.includes(session.me.id)) && (!late.read() || overdue(t))
+            && (firstName(t) + " " + (t.description || "")).toLowerCase().includes(term));
+        const scroll = output.querySelector(".board")?.scrollLeft || 0;
+        const filtered = Object.values(taskState.filters).some(Boolean);
+        const note = rows.length ? null : h("div", {class:"task-empty"},
+            filtered ? "По выбранным условиям задач нет." : "Задач пока нет.",
+            !filtered && can("task.save") && " Начните с кнопки «Новая задача».");
+        output.replaceChildren();
+        if (note) output.append(note);
+        if (view === "board" && s !== "archived") {
+            const board = taskBoard(rows, people, events, move, pending);
+            output.append(board);
+            board.scrollLeft = scroll;
+        } else if (rows.length) {
+            output.append(h("div", {class:"panel"}, table(
+                ["Задача", "Статус", "Направления", "Исполнители", "Приоритет", "Дедлайн"],
+                rows.map(t => [
+                    link(firstName(t), "tasks", t.id), status(t.status), ds(t.directions) || "—",
+                    (t.assignees || []).map(id => getName(people,id)).join(", ") || "—",
+                    mapped(labels.priority,t.priority),
+                    t.end || t.deadline ? h("span", {class:overdue(t) ? "overdue" : ""}, when(t.end || t.deadline)) : "—"
+                ]))));
         }
-    };
-    const draw = ({ q, s, d, a, event })=>{
-        const rows = tasks.filter((t)=>(s ? t.status === s : t.status !== "archived") && (!d || t.directions?.includes(d)) && (!a || t.assignees?.includes(a)) && (!event || same(t.project, event)) && (firstName(t) + " " + (t.description || "")).toLowerCase().includes(q.toLowerCase()));
-        if (taskState.view === "board") output.replaceChildren(h("div", {
-            class: "board"
-        }, Object.entries(taskStatus).map(([k, title])=>{
-            const group = rows.filter((t)=>normalizeStatus(t.status) === k);
-            return h("section", {
-                class: "column"
-            }, h("h3", {}, title, h("span", {}, group.length)), group.map(taskTicket));
-        })));
-        else output.replaceChildren(h("div", {
-            class: "panel"
-        }, table([
-            "Задача",
-            "Статус",
-            "Направления",
-            "Приоритет",
-            "Дедлайн"
-        ], rows.map((t)=>[
-                link(firstName(t), "tasks", t.id),
-                status(t.status),
-                ds(t.directions) || "—",
-                mapped(labels.priority, t.priority),
-                t.end || t.deadline ? when(t.end || t.deadline) : "Без дедлайна"
-            ]), "Задач по этому фильтру нет")));
-    };
-    const f = drawFilters(filterDefs, draw);
+    }
+    async function move(task, status) {
+        if (pending.has(task.id) || status === normalizeStatus(task.status)) return;
+        pending.add(task.id);
+        message.replaceChildren();
+        draw();
+        try {
+            const updated = await command("task.save", {id:task.id, version:task.version, status});
+            Object.assign(task, updated);
+            notice(firstName(task) + " · " + taskStatus[status], "task");
+        } catch (err) {
+            message.replaceChildren(h("span", {}, err.message), act("Обновить доску", refresh, "small", "refresh"));
+        } finally {
+            pending.delete(task.id);
+            if (output.isConnected) draw();
+        }
+    }
+    draw();
     return [
-        sectionHead("Задачи", "Работа команды, исполнители и сроки.", can("task.save") && asyncButton("Новая задача", ()=>taskEditor(), "primary", "plus")),
-        h("div", {
-            class: "calendar-bar"
-        }, segment({
-            list: "Список",
-            board: "Доска"
-        }, taskState.view, (v)=>{
-            taskState.view = v;
-            refresh();
-        }), link("Открыть таймлайн", "timeline", "", "btn subtle")),
-        f,
-        output
+        sectionHead("Задачи", can("task.save") ? (view === "board"
+            ? "Перетащите карточку или выберите статус в ней." : "Откройте задачу, чтобы изменить её или оставить комментарий.") :
+            "Для изменения задач нужно право «Вести задачи» и доступ к направлению.",
+            can("task.save") && asyncButton("Новая задача", () => taskEditor(), "primary", "plus")),
+        h("div", {class:"task-tabs"},
+            h("nav", {class:"view-switch", "aria-label":"Представление задач"},
+                link("Канбан", "board", "", view === "board" ? "here" : ""),
+                link("Список", "tasks", "", view === "list" ? "here" : ""),
+                link("Таймлайн", "timeline")),
+            actions(mine.el, late.el, act("Сбросить фильтры", () => {
+                taskState.filters = {};
+                refresh();
+            }, "small subtle"))),
+        controls.el, message, output
     ];
 }
 export async function timelinePage() {
@@ -1212,7 +1226,7 @@ export async function timelinePage() {
         }, undated.map((t)=>itemRow(t, "tasks", ds(t.directions)))) : empty("Все выбранные задачи имеют срок"))));
     });
     return [
-        sectionHead("Таймлайн", "Мероприятия, репетиции и сроки задач."),
+        sectionHead("Таймлайн", "Мероприятия, репетиции и сроки задач.", link("Открыть канбан","board","","btn")),
         h("div", {
             class: "calendar-bar"
         }, h("div", {

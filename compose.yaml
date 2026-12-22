@@ -1,25 +1,27 @@
-name: ${COMPOSE_PROJECT_NAME:-techgroup}
+name: ${COMPOSE_PROJECT_NAME:-texgroup}
 
 x-portal: &portal
-  image: ${PORTAL_IMAGE:-techgroup-portal:local}
+  image: ${PORTAL_IMAGE:-skabrits/texgroup-portal:1.8.0}
   init: true
   read_only: true
   cap_drop: [ALL]
   security_opt: ["no-new-privileges:true"]
   tmpfs: ["/tmp:size=128m,mode=1777"]
   environment: &portal-env
+    PORTAL_IAM: "${PORTAL_IAM:-1}"
+    IAM_ADMIN_UUID: ${IAM_ADMIN_UUID:-}
     APP_MODE: ${APP_MODE:-production}
-    PUBLIC_URL: ${PUBLIC_URL:-https://techgroup.example.org}
+    PUBLIC_URL: ${PUBLIC_URL:-https://texgroup.duckdns.org}
     PORTAL_CONFIG: /app/config/portal.yaml
     DATA_DIR: /data
     POSTGRES_HOST: db
     POSTGRES_PORT: "5432"
-    POSTGRES_DB: ${PORTAL_DB:-techgroup}
-    POSTGRES_USER: ${PORTAL_DB_USER:-techgroup_app}
+    POSTGRES_DB: ${PORTAL_DB:-texgroup}
+    POSTGRES_USER: ${PORTAL_DB_USER:-texgroup_app}
     POSTGRES_PASSWORD_FILE: /run/secrets/portal_db_password
     APP_SECRET_FILE: /run/secrets/app_secret
-    OIDC_ISSUER: ${OIDC_ISSUER:-https://a.skabrits.duckdns.org/application/o/techgroup/}
-    OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-techgroup}
+    OIDC_ISSUER: ${OIDC_ISSUER:-https://a.texgroup.duckdns.org/application/o/texgroup/}
+    OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-texgroup}
     OIDC_CLIENT_SECRET_FILE: /run/secrets/oidc_client_secret
     AUTHENTIK_API_TOKEN_FILE: /run/secrets/authentik_api_token
     BOT_NAME: ${BOT_NAME:-}
@@ -39,20 +41,19 @@ x-portal: &portal
 
 services:
   db:
-    image: ${POSTGRES_IMAGE:-postgres:16}
+    image: ${POSTGRES_IMAGE:-skabrits/texgroup-postgres:16-1.2.0}
     restart: unless-stopped
     environment:
-      POSTGRES_DB: ${PORTAL_DB:-techgroup}
+      POSTGRES_DB: ${PORTAL_DB:-texgroup}
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD_FILE: /run/secrets/postgres_admin_password
-      PORTAL_DB_USER: ${PORTAL_DB_USER:-techgroup_app}
+      PORTAL_DB_USER: ${PORTAL_DB_USER:-texgroup_app}
       PORTAL_DB_PASSWORD_FILE: /run/secrets/portal_db_password
       POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256"
     secrets: [postgres_admin_password, portal_db_password]
     networks: [backend]
     volumes:
       - pg-data:/var/lib/postgresql/data
-      - ./ops/init-postgres.sh:/docker-entrypoint-initdb.d/20-portal-role.sh:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
       interval: 5s
@@ -62,7 +63,6 @@ services:
 
   migrate:
     <<: *portal
-    pull_policy: never
     restart: "no"
     depends_on:
       db: {condition: service_healthy}
@@ -76,13 +76,10 @@ services:
 
   web:
     <<: *portal
-    build:
-      context: .
-      dockerfile: Dockerfile
     restart: unless-stopped
     depends_on:
       migrate: {condition: service_completed_successfully}
-    ports: ["${BIND_IP:-127.0.0.1}:${PORTAL_PORT:-8000}:8000"]
+    ports: ["${BIND_IP:-192.168.253.73}:${PORTAL_PORT:-8080}:8000"]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3).close()"]
       interval: 10s
@@ -92,7 +89,6 @@ services:
 
   worker:
     <<: *portal
-    pull_policy: never
     restart: unless-stopped
     depends_on:
       migrate: {condition: service_completed_successfully}
@@ -104,9 +100,9 @@ networks:
 
 volumes:
   pg-data:
-    name: ${PORTAL_PG_VOLUME:-${COMPOSE_PROJECT_NAME:-techgroup}_pg}
+    name: ${PORTAL_PG_VOLUME:-${COMPOSE_PROJECT_NAME:-texgroup}_pg}
   portal-data:
-    name: ${PORTAL_FILES_VOLUME:-${COMPOSE_PROJECT_NAME:-techgroup}_files}
+    name: ${PORTAL_FILES_VOLUME:-${COMPOSE_PROJECT_NAME:-texgroup}_files}
 
 secrets:
   postgres_admin_password: {file: "${SECRETS_DIR:-./secrets}/postgres_admin_password"}

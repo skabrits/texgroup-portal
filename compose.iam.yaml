@@ -1,0 +1,39 @@
+services:
+  iam:
+    image: ${IAM_IMAGE:-skabrits/texgroup-iam:1.7.2}
+    user: "${IAM_UID_GID:?Set IAM_UID_GID to the owner of IAM_STATE_PATH}"
+    init: true
+    read_only: true
+    restart: unless-stopped
+    stop_grace_period: 5m
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:size=32m,mode=1777"]
+    environment:
+      APP_MODE: production
+      POSTGRES_HOST: db
+      POSTGRES_DB: ${PORTAL_DB:-texgroup}
+      POSTGRES_USER: ${PORTAL_DB_USER:-texgroup_app}
+      POSTGRES_PASSWORD_FILE: /run/secrets/portal_db_password
+      IAM_ADMIN_UUID: ${IAM_ADMIN_UUID:-}
+      PORTAL_CONFIG: /app/config/portal.yaml
+    secrets: [portal_db_password]
+    volumes:
+      - type: bind
+        source: ${IAM_STATE_PATH:?IAM_STATE_PATH is required}
+        target: /state
+        bind: {create_host_path: false}
+      - ${PORTAL_CONFIG_HOST:-./config/portal.yaml}:/app/config/portal.yaml:ro
+    networks: [backend, vault]
+    depends_on:
+      db: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "python", "-IB", "/app/iam/agent.py", "health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 90s
+networks:
+  vault:
+    external: true
+    name: ${VAULT_NETWORK:-vault_proxy}

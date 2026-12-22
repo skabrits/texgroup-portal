@@ -60,5 +60,5 @@ def sync_docs(s, project):
         fields = {"document_state":state}
         if b["policy"]!="none" and (state=="declined" or b.get("document_state")=="confirmed" and state=="pending"):
             require(not outstanding(b),"Сначала закройте выдачу по согласованным документам",409)
-            fields.update(approval="pending",status="awaiting")
+            fields.update(approval="pending",status="awaiting",consent=None)
         s.update(b,**fields)

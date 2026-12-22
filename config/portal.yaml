@@ -16,8 +16,7 @@ directions:
   stream: {name: Трансляция, members: tg-stream, leads: tg-stream-lead, replies: tg-stream-reply, decisions: tg-stream-decide}
   general: {name: Общие вопросы главе, members: tg-chief, leads: tg-chief, replies: tg-chief, decisions: tg-chief}
 services:
-  - {name: Vaultwarden, url: 'https://vault.example.org', icon: key, order: 10, groups: [tg-team]}
-  - {name: Fusion, url: 'https://fusion.example.org', icon: box, order: 20, groups: [tg-team]}
+  - {name: Vaultwarden, url: 'https://v.texgroup.duckdns.org', icon: key, order: 10, groups: [tg-team, 'portal:member']}
 categories:
   personal: {name: Личное, approval: owner}
   free: {name: Оборудование техгруппы, approval: none}
@@ -27,7 +26,7 @@ categories:
 rooms:
   - {id: hall, title: Большой зал, visible: true}
   - {id: studio, title: Студия, visible: true}
-  - {id: store, title: Аппаратная, visible: false}
+  - {id: store, title: Аппаратная, visible: false, warehouse: true}
 telegram:
   queue_chat: 0
   queue_thread: 0

@@ -1,6 +1,6 @@
 import {
     session, labels, h, act, actions, asyncButton, url, link, nav, icon, firstName, getName, opts, mapped,
-    directions, ds, can, status, isExternal, exBadge, sectionHead, panel, empty, dl, table, itemRow, back, when,
+    directions, ds, can, canAction, status, isExternal, exBadge, sectionHead, panel, empty, dl, table, itemRow, back, when,
     interval, notice, api, records, record, command, modal, formDialog, field, grid, readFields, confirmAction, refresh, filters, upload, associatedFiles, attachmentLinks, invalidate, safeLink, lineList
 } from "./ui.js";
 const vis = {
@@ -36,10 +36,19 @@ const actionNames = {
     "stock.reserve": "Резерв",
     "stock.cancel": "Отмена брони",
     "stock.issue": "Выдача",
+    "stock.take": "Взять на себя",
+    "stock.deliver": "Перенести всё своё в помещение",
+    "stock.collect": "Забрать оборудование из помещения",
+    "stock.give_back": "Вернуть взятое",
+    "stock.ask": "Запросить личную вещь",
+    "stock.withdraw": "Отменить свой запрос",
     "stock.return": "Возврат",
     "stock.consume": "Списание",
     "stock.move": "Перемещение",
     "stock.approval": "Внешнее согласование",
+    "stock.consent": "Согласие на выдачу своих вещей",
+    "equipment.autoapprove": "Автосогласование своих вещей",
+    "calendar.export": "Публикация в CalDAV",
     "task.save": "Задачи",
     "task.comment": "Комментарии к задачам",
     "document.save": "Документы",
@@ -102,23 +111,23 @@ export async function docsPage(id) {
             associatedFiles("documents", id)
         ]);
         const edit = ()=>{
+            const choices = {draft:"Черновик", sent:"Отправлен", confirmed:"Подтверждён", declined:"Отклонён"};
+            const allowed = Object.fromEntries(Object.entries(choices).filter(([k]) =>
+                canAction(k === "draft" ? "document.save" : "document." + k)));
             const f = {
                 text: field("Текст документа", "textlong", r.text, {
                     required: true,
                     wide: true
                 }),
-                status: field("Состояние", "select", r.status, {
-                    choices: {
-                        draft: "Черновик",
-                        sent: "Отправлен",
-                        confirmed: "Подтверждён",
-                        declined: "Отклонён"
-                    }
+                status: field("Состояние", "select", allowed[r.status] ? r.status : "", {
+                    choices: {"":"Выберите состояние", ...allowed}, required:true
                 })
             };
+            f.text.control.readOnly = !canAction("document.save");
             formDialog("Редактировать документ", grid(Object.values(f)), (key)=>command("document.save", {
                     id: r.id, version: r.version,
-                    ...readFields(f)
+                    status:f.status.read(),
+                    ...(canAction("document.save") ? {text:f.text.read()} : {})
                 }, key), "Сохранить", {
                 wide: true
             });
@@ -133,7 +142,7 @@ export async function docsPage(id) {
                 class: "detail-grid"
             }, h("div", {}, panel("Текст документа", h("p", {
                 class: "multiline"
-            }, r.text || "Текст отсутствует")), panel("Приложения", files.length ? attachmentLinks(files) : empty("Приложений пока нет"), r.current !== false && !r.archived && can("document.save", r) && upload("documents", id))), h("div", {}, panel("Данные документа", dl({
+            }, r.text || "Текст отсутствует")), panel("Приложения", files.length ? attachmentLinks(files) : empty("Приложений пока нет"), r.current !== false && !r.archived && canAction("document.save") && upload("documents", id))), h("div", {}, panel("Данные документа", dl({
                 "Статус": status(r.status),
                 "Версия данных": r.data_version,
                 "Прежний статус": r.prior_status && status(r.prior_status),
@@ -232,6 +241,11 @@ async function sourceEditor(r = {}) {
             hint: "0 — только вручную."
         })
     };
+    const limits = r.operation_limits || session.me.config.new_source_operations;
+    const capabilities = Object.fromEntries(limits.map(op => [op, session.me.config.source_operations[op]]));
+    f.operations = field("Разрешённые операции", "many", r.operations || limits, {
+        choices: capabilities, wide: true, hint: "Доступ ограничивают также настройки сервера и права группы."
+    });
     const content = field("Данные iCalendar для автономного импорта", "textlong", "", {
         hint: "Можно вставить содержимое .ics вместо сетевой подписки.",
         wide: true
@@ -314,7 +328,8 @@ export async function sourcesPage(id) {
             records("rooms", true),
             records("external", true)
         ]);
-        const buttons = actions(can("source.save", r) && asyncButton("Настройки", ()=>sourceEditor(r), "", "settings"), can("source.test", r) && sourceAction(r, "test", "Проверить подключение"), can("source.preview", r) && sourceAction(r, "preview", "Пробный импорт"), can("source.sync", r) && sourceAction(r, "sync", "Обновить сейчас"));
+        const allowed = op => can(op, r) && r.operations?.includes(op);
+        const buttons = actions(can("source.save", r) && asyncButton("Настройки", ()=>sourceEditor(r), "", "settings"), allowed("source.test") && sourceAction(r, "test", "Проверить подключение"), allowed("source.preview") && sourceAction(r, "preview", "Пробный импорт"), allowed("source.sync") && sourceAction(r, "sync", "Обновить сейчас"));
         const rv = ex.filter((x)=>String(x.source) === String(r.id));
         return [
             back("Источники данных", "sources"),
@@ -329,13 +344,14 @@ export async function sourcesPage(id) {
                 "Сущности": (r.entities || []).map((e)=>mapped(labels.entities, e)).join(", "),
                 "Адрес": r.url,
                 "Слот": r.slot,
+                "Операции": r.operations && (r.operations.map(op => session.me.config.source_operations[op]).join(", ") || "Отключены"),
                 "Период обновления": r.interval_minutes ? r.interval_minutes + " мин" : "Вручную"
-            })), r.adapter === "python" && can("source.code", r) && panel("Python-адаптер", h("div", {}, dl({
+            })), r.adapter === "python" && (allowed("source.code") || allowed("source.activate")) && panel("Python-адаптер", h("div", {}, dl({
                 "Активная версия": r.active_code || "Не выбрана",
                 "Загруженная версия": r.pending_code || "Нет"
             }), h("div", {
                 class: "sectiongap"
-            }, actions(uploadCode(r), r.pending_code && can("source.activate", r) && confirmAction("Активировать версию", "Следующее обновление выполнится с загруженным файлом.", "source.activate", {
+            }, actions(allowed("source.code") && uploadCode(r), r.pending_code && allowed("source.activate") && confirmAction("Активировать версию", "Следующее обновление выполнится с загруженным файлом.", "source.activate", {
                 id: r.id
             }))))), panel("Доступные внешние записи", rv.length ? h("div", {
                 class: "rows"
@@ -511,7 +527,7 @@ function tokenDialog() {
             wide: true
         }),
         entities: field("Доступные сущности", "many", [], {
-            choices: localLabels,
+            choices: Object.fromEntries(Object.entries(localLabels).filter(([kind]) => session.me.resources.includes(kind))),
             wide: true
         }),
         directions: field("Ограничить направлениями", "many", [], {
@@ -546,20 +562,40 @@ function tokenDialog() {
         }
     });
 }
+function telegramPanel(me) {
+    if (!me.telegram_enabled && !me.telegram_id) return null;
+    const join = (chat)=>asyncButton("Вступить · " + chat.title, async ()=>{
+        const invite = await api("/api/v1/telegram/chats/" + encodeURIComponent(chat.id) + "/invite", {method: "POST"});
+        const url = safeLink(invite.url);
+        if (!url) throw Error("Telegram вернул некорректную ссылку.");
+        modal(chat.title, h("div", {},
+            h("p", {}, "Откройте ссылку с привязанного аккаунта и отправьте запрос на вступление. Бот проверит права. Ссылка действует час."),
+            actions(h("a", {class:"btn primary", href:url, target:"_blank", rel:"noopener noreferrer"}, "Открыть в Telegram"),
+                navigator.clipboard && window.isSecureContext && asyncButton("Скопировать ссылку", ()=>copyText(url), "", "link"))));
+    }, "", "link");
+    if (me.telegram_id) {
+        const chats = me.telegram_chats || [];
+        return panel("Telegram", h("div", {},
+            h("p", {}, "Привязан аккаунт " + me.telegram_id + "."),
+            chats.length ? actions(...chats.map(join)) : h("p", {}, "Уведомления и переписка приходят в личный чат с ботом."),
+            h("div", {class:"sectiongap"},
+                confirmAction("Отвязать Telegram", "Связанный аккаунт потеряет доступ к операциям портала.", "telegram.unlink", {}, "danger"))));
+    }
+    if (!can("telegram.link")) return null;
+    const connect = asyncButton("Привязать Telegram", async ()=>{
+        const result = await command("telegram.link", {});
+        const target = safeLink(result.url);
+        if (!target) throw Error("Проверьте настройки Telegram.");
+        const content = h("div", {}, h("p", {},
+            "Нажмите «Запустить» в Telegram и подтвердите привязку. Ссылка действует пять минут."),
+            h("a", {class:"btn primary", href:target, target:"_blank", rel:"noopener noreferrer"}, "Открыть бота"));
+        modal("Привязка Telegram", content, false, refresh);
+    }, "primary", "link");
+    return panel("Telegram", h("div", {}, h("p", {}, "Получайте уведомления и отвечайте на сообщения в Telegram."), connect));
+}
+
 export async function profilePage() {
     const tokens = await records("tokens", true), me = session.me;
-    const telegram = asyncButton("Привязать Telegram", async ()=>{
-        const result = await command("telegram.link", {}), target = safeLink(result.url || result.link || result.deep_link || "");
-        const content = h("div", {}, h("p", {}, "Откройте бота и подтвердите привязку тем аккаунтом Telegram, которым будете пользоваться."), result.code && h("pre", {
-            class: "code"
-        }, result.code), (result.url || result.link || result.deep_link) && target && h("a", {
-            class: "btn primary",
-            href: target,
-            target: "_blank",
-            rel: "noopener noreferrer"
-        }, "Открыть бота"));
-        modal("Привязка Telegram", content);
-    }, "primary", "link");
     const logOut = asyncButton("Выйти", async ()=>{
         await api("/auth/logout", {
             method: "POST"
@@ -574,11 +610,9 @@ export async function profilePage() {
             "Имя": me.name,
             "ID": me.id,
             "Направления": ds(me.directions) || "—",
-            "Группы Authentik": (me.groups || []).join(", ") || "—",
+            [me.portal_roles ? "Роли портала" : "Группы Authentik"]: (me.portal_roles || me.groups || []).join(", ") || "—",
             "Часовой пояс": session.zone
-        })), panel("Telegram", h("div", {}, h("p", {}, me.telegram_id ? "Привязан аккаунт " + me.telegram_id : "Аккаунт ещё не привязан."), h("div", {
-            class: "sectiongap"
-        }, me.telegram_id ? confirmAction("Отвязать Telegram", "Связанный аккаунт потеряет доступ к операциям портала.", "telegram.unlink", {}, "danger") : telegram)))),
+        })), telegramPanel(me)),
         h("div", {
             class: "sectiongap"
         }, panel("Именованные API-ключи", table([
@@ -612,6 +646,7 @@ export async function jobsPage() {
             "Последняя ошибка",
             "Повтор"
         ], jobs.map((j)=>{
+            const allowed = j.kind !== "compensation" || can("compensation.send");
             const s = j.state || j.status, amb = [
                 "uncertain",
                 "ambiguous",
@@ -622,7 +657,7 @@ export async function jobsPage() {
                 status(s),
                 j.attempts ?? 0,
                 j.error || j.last_error || "—",
-                actions(amb && can("job.resolve") && act("Доставка подтверждена", ()=>{
+                actions(allowed && amb && can("job.resolve") && act("Доставка подтверждена", ()=>{
                     const external = field("ID созданной темы или сообщения", "text", "", {
                         hint: "Укажите идентификатор, если операция создала удалённый объект."
                     });
@@ -635,7 +670,7 @@ export async function jobsPage() {
                                 external_id: external.read()
                             } : {}
                         }, key), "Зафиксировать");
-                }, "small"), can("job.retry") && (amb || [
+                }, "small"), allowed && can("job.retry") && (amb || [
                     "failed",
                     "error",
                     "dead",

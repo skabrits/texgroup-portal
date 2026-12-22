@@ -4,11 +4,11 @@
 
 По умолчанию `FILES_BACKEND=local`. Тело вложения сохраняется в `DATA_DIR/files/<sha256>`. Имя, владельца, чек и связи с диалогом хранит PostgreSQL. Совпадающие байты нескольких вложений занимают один объект. После проверки прав портал отдаёт вложение через свой маршрут скачивания.
 
-Для WebDAV создайте в Nextcloud отдельную учётную запись, папку `techgroup-blobs` и пароль приложения. Для папки требуются чтение, создание и удаление файлов. Не включайте публичное распространение папки. Укажите значения в `runtime/integrations.env`.
+Для WebDAV создайте в Nextcloud отдельную учётную запись, папку `texgroup-blobs` и пароль приложения. Для папки требуются чтение, создание и удаление файлов. Не включайте публичное распространение папки. Укажите значения в `runtime/integrations.env`.
 
 ```dotenv
 FILES_BACKEND=webdav
-WEBDAV_URL=https://cloud.example.org/remote.php/dav/files/portal-files/techgroup-blobs
+WEBDAV_URL=https://cloud.example.org/remote.php/dav/files/portal-files/texgroup-blobs
 WEBDAV_USER=portal-files
 WEBDAV_PASSWORD_FILE=/run/secrets/webdav_password
 ```

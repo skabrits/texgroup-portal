@@ -11,7 +11,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from adapters import demo as demo_adapter, calendar_feed
 from .access import readable, source_access
-from .config import cfg, data_dir, demo, enabled, ROOT, secret
+from .config import cfg, data_dir, demo, enabled, ROOT, secret, source_limits, source_operations
 from .db import require, uid, now, epoch, pack, Problem
 from .fields import directions, name, short, stamp
 
@@ -58,6 +58,26 @@ def declared(s):
                 key=key,owner=entry.owner,title=entry.title or key,directions=entry.directions)
 
 
+def permit(src, op):
+    require(op in source_operations(src), "Операция отключена для этого источника", 403)
+
+
+def check_job(s, src, job):
+    body = json.loads(job["body"])
+    if job["dedupe"].startswith("hook:"):
+        op = "hook.sync"
+    elif job["dedupe"].startswith("schedule:"):
+        op = "source.scheduled"
+        require(src.get("interval_minutes"), "Расписание отключено", 403)
+    else:
+        op = "source.sync"
+    permit(src, op)
+    if body.get("actor"):
+        from .identity import job_actor
+        actor = job_actor(s, body, op)
+        readable(s, actor, src["id"], "sources")
+
+
 def save(s,a,p):
     row=readable(s,a,p["id"],"sources") if p.get("id") else {}
     v={**row,**p}
@@ -88,7 +108,12 @@ def save(s,a,p):
     if entry:
         require(set(entities)<=set(entry.entities) and (not entry.directions or set(dirs)<=set(entry.directions) and dirs),
             "Превышена область разрешений источника",403)
-    values=dict(adapter=adapter,entities=entities,visibility=visibility,room=room,impact=impact,url=url,
+    limits = source_limits(key)
+    selected = p.get("operations", sorted(limits.intersection(row.get("operations", limits))))
+    require(isinstance(selected, list) and all(isinstance(op, str) and op in limits for op in selected),
+            "Операция вне разрешений источника", 403)
+    require(not interval or "source.scheduled" in selected, "Включите обновление по расписанию либо укажите 0 минут")
+    values=dict(adapter=adapter,entities=entities,operations=sorted(set(selected)),visibility=visibility,room=room,impact=impact,url=url,
         interval_minutes=interval,slot=slot,cursor=None,
         config=v.get("config",{}),last_success=row.get("last_success"),last_error="",active_code=row.get("active_code",""),pending_code=row.get("pending_code",""))
     require(isinstance(values["config"],dict) and len(pack(values["config"]).encode())<=262144
@@ -255,11 +280,12 @@ def apply(s,src,raw,preview=False):
 def command(s,a,op,p):
     if op=="source.save": return save(s,a,p)
     src=readable(s,a,p.get("id",""),"sources")
+    permit(src, op)
     if op=="source.activate":
         require(src["adapter"]=="python" and src.get("slot") and src.get("pending_code"),"Требуются файл и выделенный слот")
         return s.update(src,active_code=src["pending_code"],pending_code="",cursor=None)
     if op=="source.sync":
-        s.enqueue("source.sync","manual:"+uid(),src["id"],{"full":bool(p.get("full"))})
+        s.enqueue("source.sync","manual:"+uid(),src["id"],{"full":bool(p.get("full")),"actor":a.id,"token_id":(a.scope or {}).get("token_id")})
         return {"id":src["id"],"status":"queued"}
     try:
         raw=load_batch(src,True)
@@ -300,10 +326,13 @@ def incoming(s,source,headers,body):
     except ValueError: raise Problem(422,"Некорректный JSON") from None
     require(isinstance(obj,dict),"Некорректный пакет")
     if obj=={"action":"sync"}:
+        permit(src,"hook.sync")
         s.enqueue("source.sync","hook:"+key,source,{})
     else:
         require(obj.get("action")=="import" and set(obj)=={"action","batch"},"Неизвестная операция вебхука")
-        apply(s,src,obj["batch"])
+        permit(src,"hook.import")
+        counts = apply(s,src,obj["batch"])
+        s.audit("source:"+source,"source.import",source,counts)
     s.run("INSERT INTO receipts VALUES('hook',?,?)",(key,fp))
     s.audit("source:"+source,"hook.accept",source,{"delivery":delivery})
     return {"accepted":True}

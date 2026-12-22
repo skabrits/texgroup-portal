@@ -1,43 +1,49 @@
 from datetime import datetime
 from . import stock, links
-from .access import can_read, readable, source_access
+from .access import can_read, readable, source_access, from_row
 from .config import cfg
 from .db import require, uid, now, epoch, pack
 from .fields import directions, expect, interval, name, short, stamp
 
 
-def proposal(s,a,p,old=None):
+def proposal(s,a,p,old=None,*,draft=False):
     v={**(old or {}),**p}
     if old:
         def shifted(key,anchor):
             dt=lambda value: datetime.fromisoformat(stamp(value))
             return (dt(v[anchor])+(dt(old[key])-dt(old[anchor]))).isoformat()
-        if "start" in p and "end" not in p: v["end"]=shifted("end","start")
-        if "start" in p and "setup_start" not in p and old.get("setup_start"):
+        if p.get("start") and old.get("start") and old.get("end") and "end" not in p:
+            v["end"]=shifted("end","start")
+        if p.get("start") and old.get("start") and "setup_start" not in p and old.get("setup_start"):
             v["setup_start"]=shifted("setup_start","start")
-        if ("end" in p or "start" in p) and "teardown_end" not in p and old.get("teardown_end"):
+        if v.get("end") and old.get("end") and "teardown_end" not in p and old.get("teardown_end"):
             v["teardown_end"]=shifted("teardown_end","end")
     title=name(v.get("title"))
-    start,end=interval(v.get("start"),v.get("end"))
+    start=stamp(v["start"]) if v.get("start") else None
+    end=stamp(v["end"]) if v.get("end") else None
+    require(draft or start and end, "Перед отправкой укажите время начала и окончания")
+    require(not start or not end or start < end, "Конец должен быть позже начала")
     setup=stamp(v["setup_start"]) if v.get("setup_start") else start
     teardown=stamp(v["teardown_end"]) if v.get("teardown_end") else end
-    require(setup<=start and end<=teardown,"Монтаж и демонтаж должны охватывать событие")
+    require((not start or setup<=start) and (not end or end<=teardown),"Монтаж и демонтаж должны охватывать событие")
     dirs=directions(v.get("directions",[]))
-    require(dirs,"Выберите направление")
-    room=readable(s,a,v.get("room",""),"rooms")
-    items=[]
-    ids=set()
+    require(draft or dirs,"Выберите направление")
+    require(draft or v.get("room"), "Перед отправкой выберите помещение")
+    room=readable(s,a,v["room"],"rooms")["id"] if v.get("room") else ""
+    items={}
     for line in v.get("equipment",[]):
         k=line.get("item")
-        require(k not in ids,"Оборудование указано дважды")
-        ids.add(k)
         item=readable(s,a,k,"equipment")
         qty=stock.number(line.get("qty",1))
         require(item["tracking"]!="serial" or qty%1000==0,"Укажите целое число экземпляров")
-        items.append({"item":k,"qty":stock.display(qty),"note":short(line.get("note",""))})
+        note=short(line.get("note",""))
+        if k in items:
+            qty += stock.milli(items[k], "qty")
+            note = short("\n".join(filter(None,[items[k]["note"],note])))
+        items[k]={"item":k,"qty":stock.display(qty),"note":note}
     return dict(title=title,directions=dirs,start=start,end=end,setup_start=setup,teardown_end=teardown,
-        room=room["id"],description=short(v.get("description","")),contacts=short(v.get("contacts",""),1000),
-        note=short(v.get("note","")),equipment=items)
+        room=room,description=short(v.get("description","")),contacts=short(v.get("contacts",""),1000),
+        note=short(v.get("note","")),equipment=list(items.values()))
 
 
 def data_fields(v):
@@ -51,10 +57,14 @@ def announce(s,row):
 
 def change_request(s,a,op,p):
     if op=="request.create":
-        v=proposal(s,a,p)
+        v=proposal(s,a,p,draft=True)
         key=uid()
         readers=p.get("readers",[])
-        require(isinstance(readers,list) and len(readers)<=200 and all(isinstance(i,str) and s.one("SELECT id FROM principals WHERE id=?",(i,)) for i in readers),"Некорректный список допущенных сотрудников")
+        require(isinstance(readers,list) and all(isinstance(i,str) for i in readers),
+                "Некорректный список допущенных сотрудников")
+        for ident in readers:
+            person=s.one("SELECT * FROM principals WHERE id=? AND active=1", (ident,))
+            require(person and from_row(person).team and from_row(person).human, "Выберите участника техгруппы")
         row=s.put("requests",{**data_fields(v),"readers":readers,"change_type":"initial","event":"","base_version":0},
             title=v["title"],directions=v["directions"],owner=a.id,project=key,key=key,status="draft")
     else:
@@ -81,9 +91,10 @@ def change_request(s,a,op,p):
             require(old["status"] in {"draft","revision","submitted"},"Заявка уже рассмотрена",409)
             if op=="request.submit":
                 require(old["status"]!="submitted","Заявка уже отправлена",409)
+                proposal(s,a,old)
                 row=s.update(old,status="submitted")
             else:
-                v=proposal(s,a,p,old)
+                v=proposal(s,a,p,old,draft=old["status"]=="draft")
                 row=s.update(old,**v)
             links.sync_files(s,row)
             if row["status"]=="submitted": announce(s,row)
@@ -181,7 +192,7 @@ def commit_proposal(s,a,r):
         require(event["status"]=="confirmed","Событие закрыто",409)
         if changing:
             require(event["version"]==r["base_version"],"Утверждённая версия уже изменилась. Создайте новую заявку",409)
-            require(set(event["directions"])<=a.directions("decisions") and a.scope_dirs(event["directions"]),
+            require(set(event["directions"])<=a.directions("decisions", "request.approve") and a.scope_dirs(event["directions"]),
                     "Нет права изменять исходные направления события",403)
     warnings=calendar_conflicts(s,r,event["id"] if changing else "",root.get("external_origin") if change!="rehearsal" else None)
     v={k:r[k] for k in ("start","end","setup_start","teardown_end","room","equipment","note","contacts","description")}
@@ -201,6 +212,7 @@ def commit_proposal(s,a,r):
         ev=s.put("events",{**v,"event_type":"rehearsal" if change=="rehearsal" else "event"},
             owner=root["owner"],project=root["id"],title=r["title"],directions=r["directions"],status="confirmed")
     needed={line["item"]:line for line in r["equipment"]}
+    replaced = {}
     if changing:
         bookings=s.all("bookings",root["id"])
         active_items={x["item"] for x in bookings if x.get("event_id")==ev["id"] and x["status"] in stock.ACTIVE}
@@ -213,9 +225,10 @@ def commit_proposal(s,a,r):
                         dt=datetime.fromisoformat
                         return (dt(ev[field])+(dt(b[key])-dt(event[field]))).isoformat()
                     start,end=interval(move("start","setup_start"),move("end","teardown_end"))
-                    status="reserved" if b["policy"]=="none" else "awaiting"
-                    shifted.append(s.update(b,start=start,end=end,status="rescheduling",prior_status=status,
-                        directions=ev["directions"],approval="confirmed" if status=="reserved" else "pending"))
+                    decision = stock.booking_approval(s, s.get(b["item"],"equipment"), b["policy"], b)
+                    prior = decision.pop("status")
+                    shifted.append(s.update(b,start=start,end=end,status="rescheduling",prior_status=prior,
+                        directions=ev["directions"], **decision))
             if b.get("event_id")!=ev["id"]: continue
             line=needed.get(b["item"])
             if b["status"] not in stock.ACTIVE:
@@ -226,20 +239,27 @@ def commit_proposal(s,a,r):
                 continue
             same=bool(line and line["qty"]==b["qty"] and b["start"]==ev["setup_start"] and b["end"]==ev["teardown_end"])
             if not same:
+                if line:
+                    replaced[b["item"]] = b
                 stock.release(s,a,b,"cancelled")
                 continue
             patch=dict(request_id=r["id"],directions=r["directions"],note=line["note"])
             if b["policy"]!="none" and any(event[k]!=ev[k] for k in ("start","end","room","contacts","title","equipment","directions")):
                 require(not stock.outstanding(b),"Сначала завершите выдачу по прежнему согласованию",409)
-                patch.update(approval="pending",status="awaiting")
+                patch.update(stock.booking_approval(s, s.get(b["item"],"equipment"), b["policy"], b))
             s.update(b,**patch)
             del needed[b["item"]]
         for b in shifted: stock.restore(s,a,b)
     for line in needed.values():
-        b=stock.reserve(s,a,{**line,"start":r["setup_start"],"end":r["teardown_end"]},root=root,request_id=r["id"])
+        b=stock.reserve(s,a,{**line,"start":r["setup_start"],"end":r["teardown_end"]},
+                        root=root,request_id=r["id"],previous=replaced.get(line["item"]))
         s.update(b,event_id=ev["id"],directions=r["directions"])
     templates(s,a,r,{"initial":"approval","rehearsal":"rehearsal","change":"change"}[change],ev,event if changing else None)
     links.sync_docs(s,root["id"])
+    if change != "rehearsal" and not root.get("readers") and cfg().notifications.direction_topics:
+        for direction in ev["directions"]:
+            if cfg().telegram.routes.get(direction):
+                s.enqueue("topic.ensure", f"topic:{root['id']}:{direction}", ev["id"], {"direction": direction})
     return ev
 
 
@@ -247,7 +267,7 @@ def decide(s,a,p):
     r=readable(s,a,p.get("id",""),"requests")
     decision=p.get("decision")
     require(decision in {"approve","reject","revise","clarify"},"Неизвестное решение")
-    require(a.trusted and set(r["directions"])<=a.directions("decisions"),"Нет права решения по всем направлениям заявки",403)
+    require(a.trusted and set(r["directions"])<=a.directions("decisions", "request." + decision),"Нет права решения по всем направлениям заявки",403)
     expect(r,p)
     require(r["status"]=="submitted","Заявка уже рассмотрена",409)
     reason=short(p.get("reason",""))
@@ -305,7 +325,7 @@ def lifecycle(s,a,op,p):
         require(ev["status"]=="confirmed","Уже в архиве",409)
         for b in bookings:
             if b["status"] in stock.ACTIVE:
-                stock.release(s,a,b,"suspended")
+                stock.release_unissued(s,a,b,"suspended")
         result=s.update(ev,status="archived",archived_at=epoch())
         for rehearsal in group:
             if rehearsal["id"]!=ev["id"] and rehearsal["status"]=="confirmed":
@@ -356,6 +376,9 @@ def lifecycle(s,a,op,p):
         for msg in s.rows("SELECT * FROM bot_messages WHERE target=?",(root["id"],)):
             s.enqueue("message.delete","tgdel:"+msg["chat"]+":"+msg["message"],ev["id"],{"chat":msg["chat"],"message":msg["message"]})
         s.run("DELETE FROM bot_messages WHERE target=?",(root["id"],))
+        for topic in s.rows("SELECT chat,thread FROM telegram_private_topics WHERE project=?", (root["id"],)):
+            s.enqueue("dm.topic.delete", f"dm-delete:{topic['chat']}:{topic['thread']}", ev["id"], topic)
+        s.run("DELETE FROM telegram_private_topics WHERE project=?", (root["id"],))
     for topic in s.rows("SELECT * FROM topic_map WHERE project=?",(root["id"],)):
         s.enqueue(op,op+":"+ev["id"]+":"+str(result["version"])+":"+topic["direction"],ev["id"],topic)
     return result
@@ -384,7 +407,7 @@ def calendar(s,a,start,end,layers=None):
             start=e.get("setup_start",e["start"]),end=e.get("teardown_end",e["end"]),room=e["room"],source="",all_day=False,
             project=e["project"] if permitted else "",private=not permitted))
     for e in s.all("external"):
-        if e.get("entity")!="calendar" or e["status"]!="active" or not a.allows_kind("external") or not a.scope_dirs(e["directions"]): continue
+        if e.get("entity")!="calendar" or e["status"]!="active" or not a.group_allows("events") or not a.allows_kind("external") or not a.scope_dirs(e["directions"]): continue
         src=s.get(e["source"],"sources")
         if (e["id"],e["start"],e["end"],src.get("room")) in converted: continue
         if layers is not None and src["id"] not in layers: continue

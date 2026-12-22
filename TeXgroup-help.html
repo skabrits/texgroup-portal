@@ -1,0 +1,3034 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';script-src 'unsafe-inline';img-src data:;">
+<title>TeXgroup · Обучение и справочник</title>
+<style>:root {
+  --ink:#172b35;
+  --muted:#526773;
+  --line:#d7e0e1;
+  --paper:#f3f6f5;
+  --white:#fff;
+  --lime:#d8f46e;
+  --green:#265d4b;
+  --teal:#267977;
+  --red:#923d3b;
+  --nav:#182b35;
+  --navtext:#d2e0e1;
+  --r:14px;
+  --shadow:0 5px 18px #233b450b;
+  color-scheme:light;
+  font-family:Inter,"Segoe UI",system-ui,sans-serif;
+  color:var(--ink);
+  background:var(--paper);
+  font-size:16px
+}
+
+* {
+  box-sizing:border-box
+}
+
+body {
+  margin:0
+}
+
+button,input,select,textarea {
+  font:inherit
+}
+
+a {
+  color:#115d60;
+  text-underline-offset:3px
+}
+
+a,button {
+  touch-action:manipulation
+}
+
+button {
+  cursor:pointer
+}
+
+button:disabled {
+  cursor:wait;
+  opacity:.56
+}
+
+button:focus-visible,a:focus-visible,summary:focus-visible {
+  outline:3px solid #21838a;
+  outline-offset:3px
+}
+
+input:focus,select:focus,textarea:focus {
+  outline:2px solid #287b78;
+  outline-offset:1px
+}
+
+svg {
+  flex:none
+}
+
+h1,h2,h3,p {
+  margin:0
+}
+
+h1,h2,h3 {
+  letter-spacing:-.035em;
+  line-height:1.18
+}
+
+h1 {
+  font-size:clamp(1.9rem,3.5vw,2.8rem);
+  font-weight:715
+}
+
+h2 {
+  font-size:1.26rem
+}
+
+h3 {
+  font-size:1.04rem;
+  letter-spacing:-.015em
+}
+
+p {
+  line-height:1.5
+}
+
+time,.numeric {
+  font-variant-numeric:tabular-nums
+}
+
+.boot,.noscript {
+  padding:3rem
+}
+
+.skip {
+  position:fixed;
+  top:-4rem;
+  left:.75rem;
+  z-index:25;
+  background:white;
+  padding:.6rem
+}
+
+.skip:focus {
+  top:.5rem
+}
+
+.layout {
+  min-height:100vh;
+  display:grid;
+  grid-template-columns:234px minmax(0,1fr)
+}
+
+.rail {
+  background:var(--nav);
+  color:var(--navtext);
+  height:100dvh;
+  position:sticky;
+  top:0;
+  display:flex;
+  flex-direction:column;
+  z-index:5
+}
+
+.brand {
+  display:flex;
+  gap:12px;
+  align-items:center;
+  color:#fbfcfa;
+  padding:26px 21px 24px;
+  text-decoration:none
+}
+
+.brand strong {
+  display:block;
+  font-size:1.32rem;
+  line-height:1.16;
+  letter-spacing:-.045em
+}
+
+.brand small {
+  display:block;
+  font-size:.75rem;
+  margin-top:4px;
+  color:#c2d0d2
+}
+
+.mark {
+  background:var(--lime);
+  color:var(--nav);
+  border-radius:10px;
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  gap:3px;
+  width:42px;
+  height:42px;
+  flex:none
+}
+
+.mark i {
+  display:block;
+  width:3px;
+  background:currentColor;
+  border-radius:1px
+}
+
+.mark i:nth-child(1) {
+  height:11px
+}
+
+.mark i:nth-child(2) {
+  height:22px
+}
+
+.mark i:nth-child(3) {
+  height:15px
+}
+
+.mark i:nth-child(4) {
+  height:8px
+}
+
+.nav-scroller {
+  overflow:auto;
+  padding:0 12px 20px;
+  scrollbar-width:thin;
+  scrollbar-color:#526772 transparent
+}
+
+.nav-label {
+  font-size:.73rem;
+  color:#adc1c4;
+  letter-spacing:.07em;
+  text-transform:uppercase;
+  font-weight:650;
+  padding:17px 12px 7px
+}
+
+.nav-link {
+  display:flex;
+  align-items:center;
+  gap:11px;
+  padding:9px 12px;
+  border-radius:8px;
+  color:var(--navtext);
+  text-decoration:none;
+  font-size:.93rem;
+  min-height:38px
+}
+
+.nav-link:hover {
+  background:#2b404a;
+  color:white
+}
+
+.nav-link.active {
+  color:#1c3436;
+  background:var(--lime);
+  font-weight:675
+}
+
+.nav-link .ico {
+  width:18px;
+  height:18px
+}
+
+.rail-footer {
+  margin-top:auto;
+  border-top:1px solid #3a4d56;
+  padding:10px 12px
+}
+
+.rail-profile {
+  display:flex;
+  align-items:center;
+  gap:10px;
+  color:white;
+  text-decoration:none;
+  border-radius:8px;
+  padding:6px
+}
+
+.rail-profile:hover {
+  background:#2b404a
+}
+
+.rail-profile>div {
+  min-width:0
+}
+
+.rail-profile strong,.rail-profile small {
+  display:block;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap
+}
+
+.rail-profile strong {
+  font-size:.9rem
+}
+
+.rail-profile small {
+  font-size:.76rem;
+  color:#b8cbcc;
+  margin-top:2px
+}
+
+.avatar {
+  background:#38545c;
+  color:#e2efde;
+  border:1px solid #547078;
+  display:inline-grid;
+  place-items:center;
+  border-radius:50%;
+  font-size:.85rem;
+  font-weight:700;
+  min-width:35px;
+  height:35px
+}
+
+.frame {
+  min-width:0
+}
+
+.topbar {
+  height:60px;
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  border-bottom:1px solid var(--line);
+  padding:0 clamp(1rem,3vw,3.25rem);
+  background:#fbfcfb
+}
+
+.crumb,.top-tools,.stack-inline {
+  display:flex;
+  gap:.65rem;
+  align-items:center;
+  flex-wrap:wrap
+}
+
+.crumb {
+  color:var(--muted);
+  font-size:.86rem
+}
+
+.crumb b {
+  color:var(--ink);
+  font-weight:650
+}
+
+.crumb span:nth-child(2) {
+  color:#89999b
+}
+
+.clock {
+  color:var(--muted);
+  font-size:.83rem;
+  display:inline-flex;
+  align-items:center;
+  gap:.4rem
+}
+
+.clock .ico {
+  width:16px;
+  height:16px
+}
+
+.menu-toggle {
+  display:none!important
+}
+
+.ico {
+  width:20px;
+  height:20px;
+  vertical-align:middle
+}
+
+.main {
+  padding:clamp(1.3rem,3vw,3rem) clamp(1rem,3vw,3.25rem) 3rem;
+  max-width:1680px;
+  margin:0 auto;
+  min-width:0
+}
+
+.page-head,.panel-head,.toolbar,.card-line,.modal-head,.split,.ticket-top {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:1rem
+}
+
+.page-head {
+  align-items:flex-end;
+  margin:0 0 1.55rem
+}
+
+.page-head .sub {
+  margin-top:.4rem
+}
+
+.sub,.muted {
+  color:var(--muted);
+  font-size:.93rem
+}
+
+.tiny {
+  font-size:.78rem;
+  color:var(--muted)
+}
+
+.overline {
+  color:var(--green);
+  font-size:.74rem;
+  font-weight:720;
+  letter-spacing:.085em;
+  text-transform:uppercase;
+  margin-bottom:.55rem
+}
+
+.btn {
+  border:1px solid #bfcdd0;
+  background:white;
+  color:var(--ink);
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  gap:.44rem;
+  border-radius:8px;
+  min-height:37px;
+  padding:.44rem .8rem;
+  font-size:.9rem;
+  font-weight:620;
+  line-height:1.25;
+  text-decoration:none;
+  text-align:center
+}
+
+.btn:hover {
+  background:#edf2f0
+}
+
+.btn.primary {
+  background:var(--ink);
+  border-color:var(--ink);
+  color:white
+}
+
+.btn.primary:hover {
+  background:#2c4753
+}
+
+.btn.accent {
+  background:var(--lime);
+  border-color:#c4d860;
+  color:#1e3634
+}
+
+.btn.accent:hover {
+  background:#cee75e
+}
+
+.btn.danger {
+  color:#8e3030;
+  border-color:#d6a6a5
+}
+
+.btn.subtle,.btn.icon {
+  background:transparent;
+  border-color:transparent
+}
+
+.btn.subtle {
+  color:#226465
+}
+
+.btn.icon {
+  padding:.4rem;
+  min-width:34px
+}
+
+.btn .ico {
+  width:16px;
+  height:16px
+}
+
+.btn.icon:hover,.btn.subtle:hover {
+  background:#e6eeec
+}
+
+.btn.small {
+  font-size:.81rem;
+  min-height:30px;
+  padding:.32rem .58rem
+}
+
+.actions,.pill-set,.filters,.card-foot {
+  display:flex;
+  flex-wrap:wrap;
+  gap:.5rem;
+  align-items:center
+}
+
+.panel {
+  background:var(--white);
+  border:1px solid var(--line);
+  border-radius:var(--r);
+  box-shadow:var(--shadow);
+  min-width:0
+}
+
+.panel+.panel,.sectiongap {
+  margin-top:1rem
+}
+
+.panel-head {
+  padding:1rem 1.15rem;
+  border-bottom:1px solid var(--line);
+  min-height:57px
+}
+
+.panel-body {
+  padding:1.12rem
+}
+
+.panel-body>:first-child {
+  margin-top:0
+}
+
+.panel-body>:last-child {
+  margin-bottom:0
+}
+
+.panel-body>.rows {
+  margin:-1.12rem
+}
+
+.panel-body .empty {
+  padding:1.5rem .5rem
+}
+
+.overview-grid,.detail-grid {
+  display:grid;
+  grid-template-columns:minmax(0,1.55fr) minmax(230px,1fr);
+  gap:1rem;
+  align-items:start
+}
+
+.overview-grid>.panel,.detail-grid>.panel {
+  margin:0
+}
+
+.metrics {
+  display:grid;
+  grid-template-columns:repeat(4,minmax(0,1fr));
+  gap:.75rem;
+  margin:1rem 0 1.35rem
+}
+
+.metric {
+  display:block;
+  border:1px solid var(--line);
+  border-radius:12px;
+  background:#fff;
+  padding:.95rem 1rem;
+  color:inherit;
+  text-decoration:none;
+  box-shadow:var(--shadow)
+}
+
+.metric:hover {
+  border-color:#95ada6
+}
+
+.metric-head {
+  display:flex;
+  align-items:center;
+  gap:.5rem;
+  font-size:.87rem;
+  font-weight:600;
+  color:#47606a
+}
+
+.metric-head .ico {
+  width:17px;
+  height:17px
+}
+
+.metric-value {
+  font-size:2rem;
+  font-weight:700;
+  letter-spacing:-.06em;
+  line-height:1.15;
+  margin-top:.5rem
+}
+
+.metric-label {
+  font-size:.77rem;
+  color:var(--muted);
+  margin-top:.15rem
+}
+
+.role-setup {
+  display:flex;
+  align-items:center;
+  flex-wrap:wrap;
+  gap:1rem;
+  margin-bottom:1rem;
+  padding:1.15rem 1.35rem;
+  border-radius:var(--r);
+  background:#e3efea;
+  color:var(--green)
+}
+
+.role-setup>div {flex:1 1 25rem}
+.role-setup p {margin-top:.35rem;font-size:.93rem;line-height:1.45}
+
+.agenda-banner {
+  display:grid;
+  grid-template-columns:auto 1fr auto;
+  align-items:center;
+  gap:1.1rem;
+  background:#213b44;
+  color:white;
+  border-radius:var(--r);
+  padding:1.27rem 1.45rem;
+  overflow:hidden
+}
+
+.day-tile {
+  min-width:57px;
+  text-align:center;
+  border-right:1px solid #587077;
+  padding-right:1.18rem
+}
+
+.day-tile strong,.day-tile small {
+  display:block
+}
+
+.day-tile strong {
+  color:var(--lime);
+  font-size:2rem;
+  line-height:1;
+  letter-spacing:-.06em
+}
+
+.day-tile small {
+  font-size:.77rem;
+  color:#d8e6df;
+  margin-top:.32rem
+}
+
+.agenda-banner .overline {
+  color:#c6df9a;
+  margin-bottom:.3rem
+}
+
+.agenda-banner h2 {
+  font-size:1.35rem
+}
+
+.agenda-banner p {
+  color:#d3e0de;
+  font-size:.88rem;
+  margin-top:.25rem
+}
+
+.agenda-banner .btn {
+  background:transparent;
+  color:white;
+  border-color:#809397
+}
+
+.rows {
+  display:flex;
+  flex-direction:column
+}
+
+.row {
+  padding:.88rem 1.12rem;
+  border-bottom:1px solid #e5eae9;
+  display:flex;
+  align-items:center;
+  gap:.85rem;
+  text-decoration:none;
+  color:var(--ink);
+  min-width:0
+}
+
+.row:last-child {
+  border-bottom:0
+}
+
+.row[href]:hover,.ticket:hover {
+  background:#f5f8f5
+}
+
+.row .grow {
+  min-width:0;
+  flex:1
+}
+
+.row-title {
+  font-weight:670;
+  overflow-wrap:anywhere
+}
+
+.row-meta {
+  font-size:.82rem;
+  color:var(--muted);
+  margin-top:.22rem
+}
+
+.row .chev {
+  color:#8da1a0
+}
+
+.row .chev .ico {
+  width:16px
+}
+
+.panel-foot {
+  padding:.65rem 1rem;
+  border-top:1px solid var(--line)
+}
+
+.empty {
+  text-align:center;
+  color:var(--muted);
+  padding:2.2rem 1rem;
+  font-size:.94rem
+}
+
+.empty .ico {
+  display:block;
+  margin:0 auto .5rem;
+  color:#728b8b
+}
+
+.empty strong {
+  color:#3d565c;
+  display:block;
+  font-weight:650
+}
+
+.empty p {
+  margin-top:.3rem;
+  font-size:.85rem
+}
+
+.pill {
+  display:inline-flex;
+  align-items:center;
+  border-radius:20px;
+  padding:.19rem .55rem;
+  font-size:.76rem;
+  font-weight:650;
+  line-height:1.4;
+  background:#e9edec;
+  color:#45585e;
+  white-space:nowrap
+}
+
+.pill.green {
+  background:#e2efdc;
+  color:#385d33
+}
+
+.pill.amber {
+  background:#f5eacb;
+  color:#76531c
+}
+
+.pill.blue {
+  background:#deecef;
+  color:#295a6b
+}
+
+.pill.red {
+  background:#f5e3e1;
+  color:#873c3b
+}
+
+.pill.external {
+  background:#e9e5f1;
+  color:#655385
+}
+
+.filters {
+  margin-bottom:1.05rem
+}
+
+.filters input,.filters select,.form input:not([type=checkbox]),.form select,.form textarea,.standalone {
+  border:1px solid #bfcdd0;
+  border-radius:7px;
+  min-height:38px;
+  padding:.43rem .65rem;
+  color:var(--ink);
+  background:#fff;
+  max-width:100%;
+  min-width:0
+}
+
+.filters input[type=search] {
+  min-width:180px;
+  flex:1;
+  max-width:380px
+}
+
+.filters select,.form select {
+  padding-right:1.85rem;
+  appearance:none;
+  background:#fff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='m1 1 5 5 5-5' stroke='%23435258' fill='none' stroke-width='1.5'/%3E%3C/svg%3E") right .6rem center/12px no-repeat
+}
+
+.segments {
+  display:inline-flex;
+  padding:3px;
+  border:1px solid var(--line);
+  border-radius:9px;
+  gap:2px;
+  background:#e9eeec
+}
+
+.segments button {
+  border:0;
+  background:transparent;
+  border-radius:6px;
+  padding:.38rem .65rem;
+  color:var(--muted);
+  font-weight:630;
+  font-size:.84rem
+}
+
+.segments button.selected {
+  background:white;
+  color:var(--ink);
+  box-shadow:0 1px 4px #20343024
+}
+
+.table-scroll {
+  overflow:auto;
+  border-radius:var(--r);
+  max-width:100%
+}
+
+.data-table {
+  border-collapse:collapse;
+  width:100%;
+  font-size:.9rem;
+  text-align:left
+}
+
+.data-table th {
+  font-size:.76rem;
+  letter-spacing:.025em;
+  color:#50656a;
+  background:#f7f9f8;
+  white-space:nowrap
+}
+
+.data-table th,.data-table td {
+  padding:.77rem 1rem;
+  border-bottom:1px solid var(--line);
+  vertical-align:top
+}
+
+.data-table td a {
+  font-weight:640;
+  color:var(--ink)
+}
+
+.data-table tr:last-child td {
+  border-bottom:0
+}
+
+.data-table tbody tr:hover {
+  background:#f9fbf8
+}
+
+.detail-list {
+  display:grid;
+  grid-template-columns:minmax(95px,.8fr) minmax(0,1.7fr);
+  gap:.68rem 1rem;
+  margin:0;
+  font-size:.91rem
+}
+
+.detail-list dt {
+  color:var(--muted)
+}
+
+.detail-list dd {
+  margin:0;
+  white-space:pre-wrap;
+  overflow-wrap:anywhere
+}
+
+.multiline {
+  white-space:pre-wrap;
+  overflow-wrap:anywhere;
+  line-height:1.52
+}
+
+.grid-cards {
+  display:grid;
+  grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr));
+  gap:.8rem
+}
+
+.service,.ticket {
+  border:1px solid var(--line);
+  border-radius:11px;
+  padding:1rem;
+  display:block;
+  text-decoration:none;
+  color:inherit;
+  background:white;
+  min-width:0
+}
+
+.service:hover {
+  border-color:#8ca89e
+}
+
+.service .ico {
+  color:#397369
+}
+
+.service strong {
+  margin-left:.5rem
+}
+
+.ticket .card-foot {
+  margin-top:.55rem
+}
+
+.ticket .ticket-top {
+  margin-bottom:.55rem
+}
+
+.ticket+.ticket {
+  margin-top:.5rem
+}
+
+.section-title {
+  margin:1.4rem 0 .8rem
+}
+
+.back {
+  display:inline-flex;
+  align-items:center;
+  gap:.3rem;
+  font-size:.86rem;
+  margin-bottom:.85rem;
+  text-decoration:none;
+  color:#416567
+}
+
+.back .ico {
+  height:16px;
+  width:16px
+}
+
+.overlay {
+  position:fixed;
+  inset:0;
+  background:#14283075;
+  z-index:12;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  padding:.9rem
+}
+
+.dialog {
+  border:1px solid #a9bab8;
+  background:var(--paper);
+  border-radius:15px;
+  width:min(680px,100%);
+  max-height:92dvh;
+  display:flex;
+  flex-direction:column;
+  box-shadow:0 24px 96px #152e3a40
+}
+
+.dialog.wide {
+  width:min(860px,100%)
+}
+
+.modal-head {
+  padding:1rem 1.2rem;
+  border-bottom:1px solid var(--line);
+  background:white;
+  border-radius:15px 15px 0 0
+}
+
+.modal-body {
+  overflow:auto;
+  padding:1.15rem
+}
+
+.form {
+  display:grid;
+  gap:.94rem
+}
+
+.form-grid {
+  display:grid;
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:.8rem
+}
+
+.field {
+  min-width:0;
+  display:flex;
+  flex-direction:column;
+  gap:.34rem
+}
+
+.field>span,.field>legend,.field-title {
+  font-size:.86rem;
+  font-weight:660
+}
+
+.field.wide,.form-grid>.wide {
+  grid-column:1/-1
+}
+
+.field input,.field textarea,.field select {
+  width:100%
+}
+
+.field textarea {
+  resize:vertical;
+  min-height:70px
+}
+
+.field small,.field-hint {
+  font-size:.78rem;
+  color:var(--muted)
+}
+
+.checks {
+  display:flex;
+  gap:.4rem;
+  flex-wrap:wrap
+}
+
+.check {
+  display:inline-flex;
+  align-items:center;
+  gap:.38rem;
+  border:1px solid #ccd7d6;
+  border-radius:7px;
+  padding:.38rem .55rem;
+  background:white;
+  font-size:.88rem;
+  font-weight:500
+}
+
+.check input[type=checkbox] {
+  width:1rem;
+  height:1rem;
+  accent-color:#42786e;
+  margin:0
+}
+
+.form-foot {
+  display:flex;
+  justify-content:flex-end;
+  gap:.6rem;
+  padding-top:.8rem;
+  border-top:1px solid var(--line)
+}
+
+.form-error,.alert {
+  padding:.7rem .85rem;
+  border-radius:7px;
+  background:#f8e8e4;
+  color:#7b3932;
+  font-size:.9rem;
+  white-space:pre-line
+}
+
+.alert.info {
+  color:#31565d;
+  background:#deebeb
+}
+
+.alert.warn {
+  color:#795819;
+  background:#f5ebd1
+}
+
+.form-error:empty {
+  display:none
+}
+
+.repeater {
+  display:grid;
+  gap:.45rem
+}
+
+.repeat-row {
+  border:1px solid var(--line);
+  border-radius:8px;
+  padding:.65rem;
+  display:grid;
+  grid-template-columns:repeat(auto-fit,minmax(105px,1fr));
+  gap:.5rem;
+  align-items:end;
+  background:white
+}
+
+.repeat-row>.btn {
+  justify-self:end
+}
+
+.form-section {
+  margin-bottom:.4rem;
+  color:#496168
+}
+
+.date-switch {
+  display:flex;
+  gap:.35rem;
+  align-items:center
+}
+
+.date-switch strong {
+  margin:0 .3rem;
+  font-size:.95rem
+}
+
+.calendar-bar {
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:.7rem;
+  justify-content:space-between;
+  margin-bottom:1rem
+}
+
+.calendar {
+  display:grid;
+  grid-template-columns:repeat(7,minmax(0,1fr))
+}
+
+.weekday {
+  font-size:.78rem;
+  text-transform:uppercase;
+  letter-spacing:.05em;
+  color:#52696e;
+  border-bottom:1px solid var(--line);
+  padding:.6rem
+}
+
+.cal-day {
+  min-height:105px;
+  border-right:1px solid var(--line);
+  border-bottom:1px solid var(--line);
+  padding:.34rem;
+  min-width:0
+}
+
+.cal-day:nth-child(7n) {
+  border-right:0
+}
+
+.cal-day.other {
+  background:#f6f8f7
+}
+
+.day-number {
+  border:0;
+  background:transparent;
+  color:#374f55;
+  padding:.22rem .35rem;
+  font-size:.85rem;
+  border-radius:6px;
+  font-weight:650
+}
+
+.day-number.today {
+  background:var(--lime);
+  color:#27433b
+}
+
+.day-number:hover {
+  background:#dbe5dd
+}
+
+.cal-chip {
+  display:block;
+  width:100%;
+  margin-top:.24rem;
+  border:0;
+  border-left:3px solid #4b8477;
+  border-radius:4px;
+  padding:.22rem .31rem;
+  background:#e4f0e9;
+  color:#294b45;
+  text-align:left;
+  font-size:.74rem;
+  font-weight:650;
+  white-space:nowrap;
+  overflow:hidden;
+  text-overflow:ellipsis
+}
+
+.cal-chip.external {
+  background:#eee9f7;
+  border-color:#8a76aa;
+  color:#5c477b
+}
+
+.cal-scope {
+  display:flex;
+  gap:.45rem;
+  align-items:center;
+  flex-wrap:wrap;
+  margin:.6rem 0
+}
+
+.board {
+  display:grid;
+  grid-template-columns:repeat(4,minmax(185px,1fr));
+  gap:.75rem;
+  overflow-x:auto
+}
+
+.column {
+  min-height:125px;
+  border:1px solid var(--line);
+  border-radius:11px;
+  background:#eaf0ed;
+  padding:.68rem
+}
+
+.column h3 {
+  display:flex;
+  justify-content:space-between;
+  align-items:center;
+  font-size:.91rem;
+  margin:.12rem 0 .67rem
+}
+
+.column h3 span {
+  color:#637675
+}
+
+.timeline {
+  overflow:auto
+}
+
+.axis,.time-row {
+  display:grid;
+  grid-template-columns: minmax(145px,24%) minmax(320px,1fr)
+}
+
+.time-label {
+  border-right:1px solid var(--line);
+  padding:.65rem .85rem;
+  min-width:0;
+  overflow-wrap:anywhere
+}
+
+.time-label a {
+  color:var(--ink);
+  text-decoration:none;
+  font-weight:620;
+  font-size:.89rem
+}
+
+.axis .time-label,.axis-marks {
+  color:var(--muted);
+  font-size:.75rem
+}
+
+.axis-marks {
+  display:flex;
+  justify-content:space-between;
+  padding:.6rem
+}
+
+.track {
+  position:relative;
+  min-height:37px;
+  background:repeating-linear-gradient(90deg,transparent,transparent calc(14.2857% - 1px),#e1e9e6 calc(14.2857% - 1px),#e1e9e6 14.2857%)
+}
+
+.time-row {
+  border-top:1px solid var(--line)
+}
+
+.bar {
+  position:absolute;
+  top:35%;
+  height:11px;
+  border:0;
+  border-radius:3px;
+  background:#81afa0
+}
+
+.bar.task {
+  background:#dfc383
+}
+
+.bar.point {
+  height:12px;
+  width:12px!important;
+  border-radius:2px;
+  transform:rotate(45deg)
+}
+
+.messages {
+  display:grid;
+  gap:.7rem
+}
+
+.bubble {
+  padding:.75rem .85rem;
+  border:1px solid #dbe4e1;
+  border-radius:9px
+}
+
+.bubble-head {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:.5rem;
+  margin-bottom:.35rem;
+  font-size:.8rem;
+  color:var(--muted)
+}
+
+.bubble-head strong {
+  color:#304f54
+}
+
+.attachment-list {
+  display:grid;
+  gap:.4rem;
+  margin:.5rem 0
+}
+
+.compact-list {
+  margin:.5rem 0;
+  padding-left:1.25rem;
+  color:#354e54
+}
+
+.compact-list li {
+  padding:.16rem 0
+}
+
+.history {
+  border-left:2px solid #d1dfda;
+  margin-left:.4rem;
+  padding-left:.95rem
+}
+
+.history article {
+  padding:.05rem 0 .9rem
+}
+
+.history article:last-child {
+  padding-bottom:0
+}
+
+.history strong {
+  font-size:.9rem
+}
+
+.history details {
+  margin-top:.25rem
+}
+
+.history summary,summary {
+  cursor:pointer;
+  color:#285f61
+}
+
+.code {
+  white-space:pre-wrap;
+  overflow-wrap:anywhere;
+  background:#e9eeed;
+  border-radius:6px;
+  padding:.65rem;
+  font: .84rem/1.5 ui-monospace,monospace
+}
+
+.history pre {
+  max-height:240px;
+  overflow:auto
+}
+
+.login-shell {
+  min-height:100dvh;
+  display:grid;
+  grid-template-columns:minmax(280px,.94fr) minmax(320px,1.06fr)
+}
+
+.login-brand {
+  background:var(--nav);
+  color:white;
+  display:flex;
+  flex-direction:column;
+  justify-content:space-between;
+  overflow:hidden;
+  padding:clamp(1.5rem,4.5vw,4.8rem)
+}
+
+.login-brand .brand {
+  padding:0
+}
+
+.login-brand h1 {
+  font-size:clamp(2.4rem,5.2vw,5.1rem);
+  letter-spacing:-.065em
+}
+
+.login-brand p {
+  color:#c5d5d4;
+  margin-top:1rem;
+  max-width:370px;
+  font-size:1rem
+}
+
+.console {
+  height:118px;
+  display:flex;
+  align-items:flex-end;
+  gap:clamp(3px,1vw,8px);
+  padding-bottom:1rem;
+  border-bottom:1px solid #547078;
+  margin:1.5rem 0
+}
+
+.console i {
+  background:#b5d277;
+  display:block;
+  width:9px;
+  max-height:100%;
+  border-radius:1px
+}
+
+.login-main {
+  align-self:center;
+  justify-self:center;
+  width:min(460px, calc(100% - 2.4rem));
+  padding:2rem 0
+}
+
+.login-main h2 {
+  font-size:2.05rem;
+  margin-bottom:.65rem
+}
+
+.login-main>p {
+  color:var(--muted);
+  margin-bottom:1.3rem
+}
+
+.demo-grid {
+  display:grid;
+  grid-template-columns:1fr 1fr;
+  gap:.45rem
+}
+
+.login-main details {
+  margin-top:1.5rem
+}
+
+.login-main details summary {
+  font-weight:650
+}
+
+.login-main details p {
+  font-size:.87rem;
+  color:var(--muted);
+  margin:.7rem 0
+}
+
+.login-footer {
+  font-size:.82rem;
+  color:#c9d4cc
+}
+
+.login-footer .swatch {
+  display:inline-block;
+  margin-right:.5rem;
+  background:var(--lime);
+  width:8px;
+  height:8px;
+  border-radius:50%
+}
+
+#notices {
+  position:fixed;
+  pointer-events:none;
+  bottom:1rem;
+  right:1rem;
+  z-index:32;
+  max-width:min(420px,calc(100% - 2rem))
+}
+
+.notice {
+  background:#203b3c;
+  color:white;
+  border-radius:9px;
+  padding:.72rem 1rem;
+  margin-top:.35rem;
+  box-shadow:0 4px 16px #1c30273d;
+  font-size:.88rem
+}
+
+.scrim {
+  display:none
+}
+
+.nowrap {
+  white-space:nowrap
+}
+
+.sr {
+  position:absolute!important;
+  width:1px;
+  height:1px;
+  padding:0;
+  margin:-1px;
+  overflow:hidden;
+  clip:rect(0,0,0,0);
+  white-space:nowrap;
+  border:0
+}
+
+.card-line .btn {
+  flex:none
+}
+
+.grow {
+  flex:1
+}
+
+@media(max-width:1050px) {
+  .layout {
+    grid-template-columns:208px minmax(0,1fr)
+  }
+
+  .brand {
+    padding:21px 15px
+  }
+
+  .main {
+    padding-left:1.15rem;
+    padding-right:1.15rem
+  }
+
+  .metrics {
+    gap:.45rem
+  }
+
+  .metric {
+    padding:.75rem
+  }
+
+  .overview-grid,.detail-grid {
+    grid-template-columns:minmax(0,1.3fr) minmax(210px,1fr)
+  }
+
+}
+
+@media(max-width:790px) {
+  .layout {
+    display:block
+  }
+
+  .rail {
+    position:fixed;
+    left:0;
+    top:0;
+    width:236px;
+    transform:translateX(-102%);
+    transition:transform .18s ease
+  }
+
+  .rail.open {
+    transform:none
+  }
+
+  .scrim.open {
+    display:block;
+    position:fixed;
+    inset:0;
+    z-index:4;
+    background:#11282f66;
+    border:0
+  }
+
+  .menu-toggle {
+    display:inline-flex!important
+  }
+
+  .crumb>span:first-child,.crumb>span:nth-child(2) {
+    display:none
+  }
+
+  .topbar {
+    height:50px
+  }
+
+  .overview-grid,.detail-grid {
+    grid-template-columns:1fr
+  }
+
+  .overview-grid>.panel+.panel,.detail-grid>.panel+.panel {
+    margin-top:0
+  }
+
+  .main {
+    padding-top:1.2rem
+  }
+
+  .login-shell {
+    grid-template-columns:1fr
+  }
+
+  .login-brand {
+    padding:1.4rem;
+    gap:1.3rem
+  }
+
+  .login-brand h1 {
+    font-size:2.35rem
+  }
+
+  .console,.login-footer {
+    display:none
+  }
+
+  .login-brand p {
+    margin-top:.4rem
+  }
+
+  .login-main {
+    padding:1.5rem 0
+  }
+
+  .board {
+    grid-template-columns:repeat(4,minmax(190px,1fr))
+  }
+
+}
+
+@media(max-width:575px) {
+  .metrics {
+    grid-template-columns:repeat(2,minmax(0,1fr))
+  }
+
+  .agenda-banner {
+    padding:1rem;
+    grid-template-columns:auto 1fr;
+    gap:.75rem
+  }
+
+  .agenda-banner>.btn {
+    grid-column:2;
+    justify-self:start
+  }
+
+  .agenda-banner h2 {
+    font-size:1.13rem
+  }
+
+  .page-head {
+    flex-wrap:wrap;
+    align-items:flex-start;
+    gap:.75rem;
+    margin-bottom:1rem
+  }
+
+  .panel-head {
+    padding:.8rem
+  }
+
+  .panel-body {
+    padding:.8rem
+  }
+
+  .panel-body>.rows {
+    margin:-.8rem
+  }
+
+  .row {
+    padding:.75rem .8rem;
+    gap:.5rem
+  }
+
+  .data-table th,.data-table td {
+    padding:.6rem .7rem
+  }
+
+  .form-grid {
+    grid-template-columns:1fr
+  }
+
+  .dialog {
+    max-height:95dvh
+  }
+
+  .modal-body,.modal-head {
+    padding:.8rem
+  }
+
+  .cal-day {
+    min-height:62px;
+    padding:.12rem
+  }
+
+  .weekday {
+    font-size:.73rem;
+    padding:.35rem .2rem
+  }
+
+  .cal-chip {
+    font-size:.69rem;
+    padding:.09rem .13rem;
+    border-left-width:2px
+  }
+
+  .cal-chip time {
+    display:none
+  }
+
+  .date-switch strong {
+    font-size:.86rem
+  }
+
+  .calendar-bar {
+    gap:.45rem
+  }
+
+  .filters input[type=search] {
+    max-width:none;
+    min-width:150px
+  }
+
+  .detail-list {
+    grid-template-columns:minmax(82px,.78fr) minmax(0,1.3fr);
+    gap:.55rem
+  }
+
+  .desktop-only {
+    display:none
+  }
+
+  .clock {
+    font-size:.77rem
+  }
+
+  .topbar {
+    padding:0 .65rem
+  }
+
+  .main {
+    padding-left:.72rem;
+    padding-right:.72rem
+  }
+
+  .panel+.panel {
+    margin-top:.75rem
+  }
+
+  .standalone {
+    width:100%
+  }
+
+}
+
+@media(prefers-reduced-motion:reduce) {
+  *,*:before,*:after {
+    transition:none!important;
+    scroll-behavior:auto!important
+  }
+
+}
+
+.rich-text {
+  line-height:1.55;
+  overflow-wrap:anywhere
+}
+
+.rich-text p {
+  margin:.45rem 0
+}
+
+.rich-text p:first-child {
+  margin-top:0
+}
+
+.rich-text blockquote {
+  margin:.55rem 0;
+  padding-left:.8rem;
+  border-left:3px solid #a8bdb6;
+  color:#3d585b
+}
+
+.rich-text ul,.rich-text ol {
+  margin:.45rem 0;
+  padding-left:1.4rem
+}
+
+.rich-text code {
+  font-family:ui-monospace,monospace;
+  background:#e8eeec;
+  padding:.03rem .2rem;
+  border-radius:3px
+}
+
+.rich-text pre code {
+  padding:0;
+  background:transparent
+}
+
+.rich-text h3,.rich-text h4,.rich-text h5 {
+  margin:.75rem 0 .35rem
+}
+
+.rich-text table {
+  white-space:normal
+}
+
+.axis-marks { position:relative; min-height:34px; }
+.axis-marks span { position:absolute; top:.55rem; transform:translateX(-12%); white-space:nowrap; }
+
+/* Quick help and role-specific walkthroughs */
+.desk-help,.tour-links,.task-tabs,.wiki-tabs,.wiki-meta,.wiki-crumbs {
+  display:flex;
+  align-items:center;
+  flex-wrap:wrap;
+  gap:.6rem 1rem;
+  font-size:.91rem
+}
+.desk-help {margin:-.3rem 0 1.35rem}
+.desk-help a,.tour-links a {font-weight:600;text-underline-offset:3px}
+.tour-links {margin:1.2rem 0}
+.lesson-grid {
+  display:grid;
+  grid-template-columns:repeat(auto-fit,minmax(min(100%,315px),1fr));
+  gap:1rem;
+  margin:1rem 0
+}
+.lesson-grid>a,.wiki-children>a {
+  display:flex;
+  align-items:center;
+  background:white;
+  border:1px solid var(--line);
+  border-radius:12px;
+  padding:1.25rem 1rem;
+  gap:.9rem;
+  color:var(--ink);
+  text-decoration:none
+}
+.lesson-grid>a:hover,.wiki-children>a:hover {border-color:#78a59c;background:#fafffe}
+.lesson-grid .ico:first-child {
+  background:#e4f2ee;
+  color:var(--green);
+  padding:.6rem;
+  width:2.7rem;
+  height:2.7rem;
+  border-radius:.75rem
+}
+.lesson-grid .ico,.wiki-children .ico {flex:none}
+.lesson-grid .ico:last-child,.wiki-children .ico:last-child {margin-left:auto;color:var(--teal)}
+.lesson-grid small,.wiki-results small {display:block;color:var(--muted);margin-top:.4rem;line-height:1.4}
+.other-lessons summary,.wiki-nav summary,.wiki-outline summary {cursor:pointer;font-weight:600}
+.other-lessons {margin-top:1.5rem}
+.practice {
+  max-width:48rem;
+  border:1px solid var(--line);
+  border-radius:var(--r);
+  overflow:hidden;
+  background:white
+}
+.practice-head,.practice-progress {display:flex;align-items:center;gap:.8rem}
+.practice-head {background:var(--ink);color:white;padding:1.3rem;font-weight:600}
+.practice-head .ico {color:var(--lime)}
+.practice-body {padding:clamp(1rem,4vw,2rem)}
+.practice-body h2 {margin:1.2rem 0 .6rem;font-size:1.4rem}
+.practice-body p {line-height:1.65;margin-bottom:1.4rem}
+.practice-progress {font-size:.86rem;color:var(--muted)}
+.practice-progress progress {flex:1;min-width:0;accent-color:var(--teal)}
+.practice-tasks {max-width:72rem}
+.practice-tasks .board .column {min-height:12rem}
+.practice-fields {display:flex;flex-wrap:wrap;gap:.9rem 1.3rem;margin:0 0 1.45rem}
+.practice-fields label {display:flex;align-items:center;gap:.6rem;font-size:.94rem}
+.practice-fields label:has(.standalone) {display:grid;flex-basis:100%}
+.practice-fields .standalone {width:100%;min-width:0}
+.practice-fields [type=checkbox] {accent-color:var(--teal);width:1.1rem;height:1.1rem}
+
+/* Task tracker */
+.task-tabs,.wiki-tabs,.wiki-meta {justify-content:space-between;margin-bottom:1rem}
+.view-switch,.wiki-tabs nav {display:flex;gap:.3rem;flex-wrap:wrap}
+.view-switch a,.wiki-tabs a {
+  display:inline-block;
+  padding:.56rem .8rem;
+  border-radius:.52rem;
+  text-decoration:none;
+  font-weight:600;
+  color:var(--muted)
+}
+.view-switch a:hover,.wiki-tabs a:hover {background:#e9eeee}
+.view-switch .here,.wiki-tabs .here {color:var(--green);background:#d8eae3}
+.task-tabs .actions {gap:1rem}
+.task-empty {color:var(--muted);margin:.5rem 0 1rem}
+.task-error:not(:empty) {margin:.8rem 0;color:var(--red)}
+.task-error .btn {margin-left:.6rem}
+.board {grid-template-columns:repeat(4,minmax(215px,1fr));padding-bottom:1rem;scroll-snap-type:x proximity}
+.board .column {
+  --lane:#76899a;
+  min-height: min(40vh,320px);
+  background:#e9eeef;
+  padding:.55rem;
+  border:1px solid transparent;
+  scroll-snap-align:start
+}
+.board .column h3 {justify-content:flex-start;gap:.5rem;padding:.3rem .2rem .1rem}
+.board .column h3::before {
+  content:"";
+  background:var(--lane);
+  border-radius:50%;
+  width:.63rem;
+  height:.63rem
+}
+.board .column h3 span {margin-left:auto;font-variant-numeric:tabular-nums}
+.board .lane-doing {--lane:#3579b5;background:#e6eef6}
+.board .lane-blocked {--lane:#bc6342;background:#f4ebe6}
+.board .lane-done {--lane:#44866a;background:#e4efea}
+.board .column.drop-target {border:1px dashed var(--lane);box-shadow:inset 0 0 0 2px white}
+.empty-lane {color:var(--muted);font-size:.83rem;text-align:center;padding:1.25rem .25rem}
+.ticket {overflow-wrap:anywhere;padding:.87rem;box-shadow:var(--shadow)}
+.ticket[draggable=true] {cursor:grab}
+.ticket.moving {opacity:.55}
+.ticket .ticket-title {
+  display:block;
+  font-size:1rem;
+  font-weight:660;
+  color:var(--ink);
+  text-decoration:none;
+  line-height:1.4;
+  margin-bottom:.35rem
+}
+.ticket .ticket-title:hover {color:var(--teal);text-decoration:underline}
+.ticket .card-foot {font-size:.8rem;gap:.35rem}
+.ticket .ico {height:1rem;width:1rem;flex:none}
+.ticket .priority {color:#675d50;font-weight:600}
+.ticket .priority.high {color:#995017}
+.overdue,.ticket .priority.urgent {color:var(--red);font-weight:600}
+.ticket-owner {display:flex;gap:.35rem;align-items:center;font-size:.83rem;color:var(--muted);margin:.7rem 0 .25rem}
+.ticket select {
+  padding:.4rem .48rem;
+  width:100%;
+  margin-top:.45rem;
+  color:var(--ink);
+  border-radius:.45rem;
+  background:#f6f9f8;
+  border:1px solid var(--line);
+  font-size:.84rem;
+  cursor:pointer
+}
+
+/* Handbook */
+.wiki-layout {
+  display:grid;
+  grid-template-columns:minmax(13rem,18rem) minmax(0,1fr);
+  align-items:start;
+  gap:clamp(1rem,2vw,2rem)
+}
+.wiki-nav {
+  position:sticky;
+  top:.85rem;
+  overflow:auto;
+  max-height:calc(100dvh - 2rem);
+  padding:.6rem .3rem;
+  font-size:.9rem
+}
+.wiki-nav>.standalone {width:100%;margin:.8rem 0}
+.wiki-nav .leaf {padding-left:1rem}
+.wiki-nav .subtree {padding-left:.45rem;border-left:1px solid var(--line);margin-left:.45rem}
+.wiki-tree a,.wiki-results a {
+  text-decoration:none;
+  color:var(--ink);
+  padding:.45rem;
+  display:block;
+  line-height:1.4;
+  border-radius:.38rem;
+  overflow-wrap:anywhere
+}
+.wiki-tree summary {display:flex;align-items:center}
+.wiki-tree summary::-webkit-details-marker {display:none}
+.wiki-tree summary::before {
+  content:"";
+  width:.36rem;
+  height:.36rem;
+  margin:0 .5rem 0 .12rem;
+  flex:none;
+  border-right:2px solid var(--muted);
+  border-bottom:2px solid var(--muted);
+  transform:rotate(-45deg)
+}
+.wiki-tree details[open]>summary::before {transform:rotate(45deg)}
+.wiki-tree summary a {flex:1}
+.wiki-tree a:hover,.wiki-results a:hover {background:#e5eceb}
+.wiki-tree [aria-current=page] {background:#d8eae3;color:var(--green);font-weight:650}
+.wiki-article {
+  min-width:0;
+  background:white;
+  padding:clamp(1.2rem,3.4vw,3.4rem);
+  border-radius:var(--r);
+  border:1px solid var(--line);
+  overflow-wrap:anywhere
+}
+.wiki-article h1 {font-size:clamp(1.55rem,2.7vw,2.25rem);line-height:1.18}
+.wiki-crumbs {font-size:.82rem;gap:.35rem;margin-bottom:1.15rem;color:var(--muted)}
+.wiki-crumbs .ico {width:.8rem;height:.9rem}
+.wiki-meta {margin:1rem 0 1.35rem;padding-bottom:1rem;border-bottom:1px solid var(--line);font-size:.82rem;color:var(--muted)}
+.wiki-outline {margin:1rem 0;padding:.85rem 1rem;background:#f1f6f4;border-radius:.6rem;font-size:.9rem}
+.wiki-outline .btn {display:block;text-align:left}
+.wiki-article .rich-text,.wiki-preview .rich-text {max-width:76ch;line-height:1.65;overflow-wrap:anywhere}
+.wiki-article .rich-text h3,.wiki-preview .rich-text h3 {font-size:1.25rem;margin:1.65rem 0 .65rem;scroll-margin-top:1rem}
+.wiki-article .rich-text :is(h4,h5) {font-size:1.05rem}
+.wiki-article .rich-text li,.wiki-preview li {margin:.45rem 0}
+.wiki-article .rich-text a {text-underline-offset:.2rem}
+.wiki-article .rich-text pre,.wiki-preview pre {white-space:pre;overflow:auto;max-width:100%}
+.wiki-children {margin-top:1.8rem}
+.wiki-children h2 {margin-bottom:.8rem}
+.wiki-children>a {font-weight:600;padding:.8rem 1rem;margin-top:.5rem}
+.wiki-editor {display:grid;gap:1rem;grid-template-columns:minmax(0,1fr)}
+.wiki-editor .field textarea {min-height:34dvh;font:inherit;line-height:1.55}
+.wiki-editor [hidden] {display:none}
+.wiki-preview:not(:empty) {padding:1rem;background:white;border:1px solid var(--line);border-radius:.75rem}
+.wiki-versions {display:flex;flex-wrap:wrap;gap:.6rem;margin-bottom:1rem;align-items:center;font-size:.9rem}
+.wiki-versions .btn {overflow-wrap:anywhere}
+.wiki-log .wiki-preview .btn {margin-top:1rem}
+
+@media (max-width:840px) {
+  .wiki-layout {display:block}
+  .wiki-nav {position:static;padding:.87rem .5rem;margin-bottom:.7rem;max-height:65dvh}
+  .board {grid-template-columns:repeat(4,minmax(min(76vw,280px),1fr))}
+  .ticket select {font-size:1rem;min-height:44px}
+  .task-tabs .actions {gap:.65rem}
+}
+@media (max-width:620px) {
+  .top-tools .clock {display:none}
+  .top-tools {gap:.12rem;flex-wrap:nowrap}
+  .topbar>.stack-inline {flex-wrap:nowrap;min-width:0}
+  .crumb {overflow:hidden}
+  .crumb b {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .wiki-tabs nav {font-size:.82rem;gap:0}
+  .wiki-tabs nav a {padding:.6rem .38rem}
+  .wiki-nav input {font-size:1rem}
+  .wiki-article {padding:1rem}
+  .wiki-versions .btn {white-space:normal;text-align:left}
+}
+
+#top {background:var(--nav);color:white}
+#top>nav,#content,.offline-footer {width:min(1260px,94%);margin:auto}
+#top>nav {display:flex;align-items:center;gap:.3rem;padding:1rem 0;flex-wrap:wrap}
+#top a {padding:.58rem .85rem;border-radius:.65rem;color:#e6eeee;text-decoration:none;font-weight:550;font-size:.95rem}
+#top .logo {font-weight:760;color:var(--lime);font-size:1.15rem;letter-spacing:-.03em;margin-right:auto;padding-inline-start:0}
+#top .chosen:not(.logo),#top a:hover:not(.logo) {background:#34515b;color:white}
+#content {padding:2rem 0 1.2rem}
+.offline-footer {border-top:1px solid var(--line);color:var(--muted);font-size:.9rem;line-height:1.65;padding:1rem 0;display:flex;flex-wrap:wrap;gap:.4rem 1.25rem}
+.offline-footer span {margin-right:auto}
+#content .wiki-tabs {display:none}
+#content .wiki-article>h1 {margin-bottom:1rem}
+#content .wiki-nav {top:1rem}
+@media (max-width:700px) {
+    #top .logo {flex-basis:100%;padding:.3rem .38rem .5rem}
+    #top a {font-size:.83rem;padding:.6rem .4rem}
+    #content {padding-top:1.2rem}
+    #top>nav {gap:0;padding:.5rem 0}
+}
+</style></head>
+<body>
+<header id="top"><nav aria-label="Справочник">
+<a class="logo" href="#/tour">TeXgroup · Справочник</a>
+<a href="#/tour">Обучение</a>
+<a href="#/guide">Пользователям</a>
+<a href="#/dev">Разработчикам</a>
+</nav></header>
+<main id="content">
+<p>Откройте файл в браузере с поддержкой JavaScript.</p>
+<p>Для версии 1.7.2 откройте <a href="https://texgroup.duckdns.org/#/tasks">Задачи</a> → Доска → Новая задача.</p>
+</main>
+<footer class="offline-footer">
+<span>Справочник 1.8.0 · Для правки страниц войдите в обновлённый портал.</span>
+<a href="#/guide/tasks">Как найти доску в 1.7.2</a>
+<a href="#/dev/upgrade">Обновление сервера</a>
+<a href="#/dev/coverage">Карта приёмки</a>
+</footer>
+<script>
+"use strict";
+const marked=(()=>{
+/**
+ * marked v17.0.5 - a markdown parser
+ * Copyright (c) 2018-2026, MarkedJS. (MIT License)
+ * Copyright (c) 2011-2018, Christopher Jeffrey. (MIT License)
+ * https://github.com/markedjs/marked
+ */
+
+/**
+ * DO NOT EDIT THIS FILE
+ * The code in this file is generated from files in ./src/
+ */
+
+function M(){return{async:!1,breaks:!1,extensions:null,gfm:!0,hooks:null,pedantic:!1,renderer:null,silent:!1,tokenizer:null,walkTokens:null}}var T=M();function G(u){T=u}var _={exec:()=>null};function k(u,e=""){let t=typeof u=="string"?u:u.source,n={replace:(r,i)=>{let s=typeof i=="string"?i:i.source;return s=s.replace(m.caret,"$1"),t=t.replace(r,s),n},getRegex:()=>new RegExp(t,e)};return n}var be=(()=>{try{return!!new RegExp("(?<=1)(?<!1)")}catch{return!1}})(),m={codeRemoveIndent:/^(?: {1,4}| {0,3}\t)/gm,outputLinkReplace:/\\([\[\]])/g,indentCodeCompensation:/^(\s+)(?:```)/,beginningSpace:/^\s+/,endingHash:/#$/,startingSpaceChar:/^ /,endingSpaceChar:/ $/,nonSpaceChar:/[^ ]/,newLineCharGlobal:/\n/g,tabCharGlobal:/\t/g,multipleSpaceGlobal:/\s+/g,blankLine:/^[ \t]*$/,doubleBlankLine:/\n[ \t]*\n[ \t]*$/,blockquoteStart:/^ {0,3}>/,blockquoteSetextReplace:/\n {0,3}((?:=+|-+) *)(?=\n|$)/g,blockquoteSetextReplace2:/^ {0,3}>[ \t]?/gm,listReplaceNesting:/^ {1,4}(?=( {4})*[^ ])/g,listIsTask:/^\[[ xX]\] +\S/,listReplaceTask:/^\[[ xX]\] +/,listTaskCheckbox:/\[[ xX]\]/,anyLine:/\n.*\n/,hrefBrackets:/^<(.*)>$/,tableDelimiter:/[:|]/,tableAlignChars:/^\||\| *$/g,tableRowBlankLine:/\n[ \t]*$/,tableAlignRight:/^ *-+: *$/,tableAlignCenter:/^ *:-+: *$/,tableAlignLeft:/^ *:-+ *$/,startATag:/^<a /i,endATag:/^<\/a>/i,startPreScriptTag:/^<(pre|code|kbd|script)(\s|>)/i,endPreScriptTag:/^<\/(pre|code|kbd|script)(\s|>)/i,startAngleBracket:/^</,endAngleBracket:/>$/,pedanticHrefTitle:/^([^'"]*[^\s])\s+(['"])(.*)\2/,unicodeAlphaNumeric:/[\p{L}\p{N}]/u,escapeTest:/[&<>"']/,escapeReplace:/[&<>"']/g,escapeTestNoEncode:/[<>"']|&(?!(#\d{1,7}|#[Xx][a-fA-F0-9]{1,6}|\w+);)/,escapeReplaceNoEncode:/[<>"']|&(?!(#\d{1,7}|#[Xx][a-fA-F0-9]{1,6}|\w+);)/g,caret:/(^|[^\[])\^/g,percentDecode:/%25/g,findPipe:/\|/g,splitPipe:/ \|/,slashPipe:/\\\|/g,carriageReturn:/\r\n|\r/g,spaceLine:/^ +$/gm,notSpaceStart:/^\S*/,endingNewline:/\n$/,listItemRegex:u=>new RegExp(`^( {0,3}${u})((?:[	 ][^\\n]*)?(?:\\n|$))`),nextBulletRegex:u=>new RegExp(`^ {0,${Math.min(3,u-1)}}(?:[*+-]|\\d{1,9}[.)])((?:[ 	][^\\n]*)?(?:\\n|$))`),hrRegex:u=>new RegExp(`^ {0,${Math.min(3,u-1)}}((?:- *){3,}|(?:_ *){3,}|(?:\\* *){3,})(?:\\n+|$)`),fencesBeginRegex:u=>new RegExp(`^ {0,${Math.min(3,u-1)}}(?:\`\`\`|~~~)`),headingBeginRegex:u=>new RegExp(`^ {0,${Math.min(3,u-1)}}#`),htmlBeginRegex:u=>new RegExp(`^ {0,${Math.min(3,u-1)}}<(?:[a-z].*>|!--)`,"i"),blockquoteBeginRegex:u=>new RegExp(`^ {0,${Math.min(3,u-1)}}>`)},Re=/^(?:[ \t]*(?:\n|$))+/,Te=/^((?: {4}| {0,3}\t)[^\n]+(?:\n(?:[ \t]*(?:\n|$))*)?)+/,Oe=/^ {0,3}(`{3,}(?=[^`\n]*(?:\n|$))|~{3,})([^\n]*)(?:\n|$)(?:|([\s\S]*?)(?:\n|$))(?: {0,3}\1[~`]* *(?=\n|$)|$)/,C=/^ {0,3}((?:-[\t ]*){3,}|(?:_[ \t]*){3,}|(?:\*[ \t]*){3,})(?:\n+|$)/,we=/^ {0,3}(#{1,6})(?=\s|$)(.*)(?:\n+|$)/,Q=/ {0,3}(?:[*+-]|\d{1,9}[.)])/,se=/^(?!bull |blockCode|fences|blockquote|heading|html|table)((?:.|\n(?!\s*?\n|bull |blockCode|fences|blockquote|heading|html|table))+?)\n {0,3}(=+|-+) *(?:\n+|$)/,ie=k(se).replace(/bull/g,Q).replace(/blockCode/g,/(?: {4}| {0,3}\t)/).replace(/fences/g,/ {0,3}(?:`{3,}|~{3,})/).replace(/blockquote/g,/ {0,3}>/).replace(/heading/g,/ {0,3}#{1,6}/).replace(/html/g,/ {0,3}<[^\n>]+>\n/).replace(/\|table/g,"").getRegex(),ye=k(se).replace(/bull/g,Q).replace(/blockCode/g,/(?: {4}| {0,3}\t)/).replace(/fences/g,/ {0,3}(?:`{3,}|~{3,})/).replace(/blockquote/g,/ {0,3}>/).replace(/heading/g,/ {0,3}#{1,6}/).replace(/html/g,/ {0,3}<[^\n>]+>\n/).replace(/table/g,/ {0,3}\|?(?:[:\- ]*\|)+[\:\- ]*\n/).getRegex(),j=/^([^\n]+(?:\n(?!hr|heading|lheading|blockquote|fences|list|html|table| +\n)[^\n]+)*)/,Pe=/^[^\n]+/,F=/(?!\s*\])(?:\\[\s\S]|[^\[\]\\])+/,Se=k(/^ {0,3}\[(label)\]: *(?:\n[ \t]*)?([^<\s][^\s]*|<.*?>)(?:(?: +(?:\n[ \t]*)?| *\n[ \t]*)(title))? *(?:\n+|$)/).replace("label",F).replace("title",/(?:"(?:\\"?|[^"\\])*"|'[^'\n]*(?:\n[^'\n]+)*\n?'|\([^()]*\))/).getRegex(),$e=k(/^(bull)([ \t][^\n]+?)?(?:\n|$)/).replace(/bull/g,Q).getRegex(),v="address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|meta|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul",U=/<!--(?:-?>|[\s\S]*?(?:-->|$))/,_e=k("^ {0,3}(?:<(script|pre|style|textarea)[\\s>][\\s\\S]*?(?:</\\1>[^\\n]*\\n+|$)|comment[^\\n]*(\\n+|$)|<\\?[\\s\\S]*?(?:\\?>\\n*|$)|<![A-Z][\\s\\S]*?(?:>\\n*|$)|<!\\[CDATA\\[[\\s\\S]*?(?:\\]\\]>\\n*|$)|</?(tag)(?: +|\\n|/?>)[\\s\\S]*?(?:(?:\\n[ 	]*)+\\n|$)|<(?!script|pre|style|textarea)([a-z][\\w-]*)(?:attribute)*? */?>(?=[ \\t]*(?:\\n|$))[\\s\\S]*?(?:(?:\\n[ 	]*)+\\n|$)|</(?!script|pre|style|textarea)[a-z][\\w-]*\\s*>(?=[ \\t]*(?:\\n|$))[\\s\\S]*?(?:(?:\\n[ 	]*)+\\n|$))","i").replace("comment",U).replace("tag",v).replace("attribute",/ +[a-zA-Z:_][\w.:-]*(?: *= *"[^"\n]*"| *= *'[^'\n]*'| *= *[^\s"'=<>`]+)?/).getRegex(),oe=k(j).replace("hr",C).replace("heading"," {0,3}#{1,6}(?:\\s|$)").replace("|lheading","").replace("|table","").replace("blockquote"," {0,3}>").replace("fences"," {0,3}(?:`{3,}(?=[^`\\n]*\\n)|~{3,})[^\\n]*\\n").replace("list"," {0,3}(?:[*+-]|1[.)])[ \\t]").replace("html","</?(?:tag)(?: +|\\n|/?>)|<(?:script|pre|style|textarea|!--)").replace("tag",v).getRegex(),Le=k(/^( {0,3}> ?(paragraph|[^\n]*)(?:\n|$))+/).replace("paragraph",oe).getRegex(),K={blockquote:Le,code:Te,def:Se,fences:Oe,heading:we,hr:C,html:_e,lheading:ie,list:$e,newline:Re,paragraph:oe,table:_,text:Pe},ne=k("^ *([^\\n ].*)\\n {0,3}((?:\\| *)?:?-+:? *(?:\\| *:?-+:? *)*(?:\\| *)?)(?:\\n((?:(?! *\\n|hr|heading|blockquote|code|fences|list|html).*(?:\\n|$))*)\\n*|$)").replace("hr",C).replace("heading"," {0,3}#{1,6}(?:\\s|$)").replace("blockquote"," {0,3}>").replace("code","(?: {4}| {0,3}	)[^\\n]").replace("fences"," {0,3}(?:`{3,}(?=[^`\\n]*\\n)|~{3,})[^\\n]*\\n").replace("list"," {0,3}(?:[*+-]|1[.)])[ \\t]").replace("html","</?(?:tag)(?: +|\\n|/?>)|<(?:script|pre|style|textarea|!--)").replace("tag",v).getRegex(),Me={...K,lheading:ye,table:ne,paragraph:k(j).replace("hr",C).replace("heading"," {0,3}#{1,6}(?:\\s|$)").replace("|lheading","").replace("table",ne).replace("blockquote"," {0,3}>").replace("fences"," {0,3}(?:`{3,}(?=[^`\\n]*\\n)|~{3,})[^\\n]*\\n").replace("list"," {0,3}(?:[*+-]|1[.)])[ \\t]").replace("html","</?(?:tag)(?: +|\\n|/?>)|<(?:script|pre|style|textarea|!--)").replace("tag",v).getRegex()},ze={...K,html:k(`^ *(?:comment *(?:\\n|\\s*$)|<(tag)[\\s\\S]+?</\\1> *(?:\\n{2,}|\\s*$)|<tag(?:"[^"]*"|'[^']*'|\\s[^'"/>\\s]*)*?/?> *(?:\\n{2,}|\\s*$))`).replace("comment",U).replace(/tag/g,"(?!(?:a|em|strong|small|s|cite|q|dfn|abbr|data|time|code|var|samp|kbd|sub|sup|i|b|u|mark|ruby|rt|rp|bdi|bdo|span|br|wbr|ins|del|img)\\b)\\w+(?!:|[^\\w\\s@]*@)\\b").getRegex(),def:/^ *\[([^\]]+)\]: *<?([^\s>]+)>?(?: +(["(][^\n]+[")]))? *(?:\n+|$)/,heading:/^(#{1,6})(.*)(?:\n+|$)/,fences:_,lheading:/^(.+?)\n {0,3}(=+|-+) *(?:\n+|$)/,paragraph:k(j).replace("hr",C).replace("heading",` *#{1,6} *[^
+]`).replace("lheading",ie).replace("|table","").replace("blockquote"," {0,3}>").replace("|fences","").replace("|list","").replace("|html","").replace("|tag","").getRegex()},Ee=/^\\([!"#$%&'()*+,\-./:;<=>?@\[\]\\^_`{|}~])/,Ie=/^(`+)([^`]|[^`][\s\S]*?[^`])\1(?!`)/,ae=/^( {2,}|\\)\n(?!\s*$)/,Ae=/^(`+|[^`])(?:(?= {2,}\n)|[\s\S]*?(?:(?=[\\<!\[`*_]|\b_|$)|[^ ](?= {2,}\n)))/,z=/[\p{P}\p{S}]/u,H=/[\s\p{P}\p{S}]/u,W=/[^\s\p{P}\p{S}]/u,Ce=k(/^((?![*_])punctSpace)/,"u").replace(/punctSpace/g,H).getRegex(),le=/(?!~)[\p{P}\p{S}]/u,Be=/(?!~)[\s\p{P}\p{S}]/u,De=/(?:[^\s\p{P}\p{S}]|~)/u,qe=k(/link|precode-code|html/,"g").replace("link",/\[(?:[^\[\]`]|(?<a>`+)[^`]+\k<a>(?!`))*?\]\((?:\\[\s\S]|[^\\\(\)]|\((?:\\[\s\S]|[^\\\(\)])*\))*\)/).replace("precode-",be?"(?<!`)()":"(^^|[^`])").replace("code",/(?<b>`+)[^`]+\k<b>(?!`)/).replace("html",/<(?! )[^<>]*?>/).getRegex(),ue=/^(?:\*+(?:((?!\*)punct)|([^\s*]))?)|^_+(?:((?!_)punct)|([^\s_]))?/,ve=k(ue,"u").replace(/punct/g,z).getRegex(),He=k(ue,"u").replace(/punct/g,le).getRegex(),pe="^[^_*]*?__[^_*]*?\\*[^_*]*?(?=__)|[^*]+(?=[^*])|(?!\\*)punct(\\*+)(?=[\\s]|$)|notPunctSpace(\\*+)(?!\\*)(?=punctSpace|$)|(?!\\*)punctSpace(\\*+)(?=notPunctSpace)|[\\s](\\*+)(?!\\*)(?=punct)|(?!\\*)punct(\\*+)(?!\\*)(?=punct)|notPunctSpace(\\*+)(?=notPunctSpace)",Ze=k(pe,"gu").replace(/notPunctSpace/g,W).replace(/punctSpace/g,H).replace(/punct/g,z).getRegex(),Ge=k(pe,"gu").replace(/notPunctSpace/g,De).replace(/punctSpace/g,Be).replace(/punct/g,le).getRegex(),Ne=k("^[^_*]*?\\*\\*[^_*]*?_[^_*]*?(?=\\*\\*)|[^_]+(?=[^_])|(?!_)punct(_+)(?=[\\s]|$)|notPunctSpace(_+)(?!_)(?=punctSpace|$)|(?!_)punctSpace(_+)(?=notPunctSpace)|[\\s](_+)(?!_)(?=punct)|(?!_)punct(_+)(?!_)(?=punct)","gu").replace(/notPunctSpace/g,W).replace(/punctSpace/g,H).replace(/punct/g,z).getRegex(),Qe=k(/^~~?(?:((?!~)punct)|[^\s~])/,"u").replace(/punct/g,z).getRegex(),je="^[^~]+(?=[^~])|(?!~)punct(~~?)(?=[\\s]|$)|notPunctSpace(~~?)(?!~)(?=punctSpace|$)|(?!~)punctSpace(~~?)(?=notPunctSpace)|[\\s](~~?)(?!~)(?=punct)|(?!~)punct(~~?)(?!~)(?=punct)|notPunctSpace(~~?)(?=notPunctSpace)",Fe=k(je,"gu").replace(/notPunctSpace/g,W).replace(/punctSpace/g,H).replace(/punct/g,z).getRegex(),Ue=k(/\\(punct)/,"gu").replace(/punct/g,z).getRegex(),Ke=k(/^<(scheme:[^\s\x00-\x1f<>]*|email)>/).replace("scheme",/[a-zA-Z][a-zA-Z0-9+.-]{1,31}/).replace("email",/[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+(@)[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+(?![-_])/).getRegex(),We=k(U).replace("(?:-->|$)","-->").getRegex(),Xe=k("^comment|^</[a-zA-Z][\\w:-]*\\s*>|^<[a-zA-Z][\\w-]*(?:attribute)*?\\s*/?>|^<\\?[\\s\\S]*?\\?>|^<![a-zA-Z]+\\s[\\s\\S]*?>|^<!\\[CDATA\\[[\\s\\S]*?\\]\\]>").replace("comment",We).replace("attribute",/\s+[a-zA-Z:_][\w.:-]*(?:\s*=\s*"[^"]*"|\s*=\s*'[^']*'|\s*=\s*[^\s"'=<>`]+)?/).getRegex(),q=/(?:\[(?:\\[\s\S]|[^\[\]\\])*\]|\\[\s\S]|`+(?!`)[^`]*?`+(?!`)|``+(?=\])|[^\[\]\\`])*?/,Je=k(/^!?\[(label)\]\(\s*(href)(?:(?:[ \t]+(?:\n[ \t]*)?|\n[ \t]*)(title))?\s*\)/).replace("label",q).replace("href",/<(?:\\.|[^\n<>\\])+>|[^ \t\n\x00-\x1f]*/).replace("title",/"(?:\\"?|[^"\\])*"|'(?:\\'?|[^'\\])*'|\((?:\\\)?|[^)\\])*\)/).getRegex(),ce=k(/^!?\[(label)\]\[(ref)\]/).replace("label",q).replace("ref",F).getRegex(),he=k(/^!?\[(ref)\](?:\[\])?/).replace("ref",F).getRegex(),Ve=k("reflink|nolink(?!\\()","g").replace("reflink",ce).replace("nolink",he).getRegex(),re=/[hH][tT][tT][pP][sS]?|[fF][tT][pP]/,X={_backpedal:_,anyPunctuation:Ue,autolink:Ke,blockSkip:qe,br:ae,code:Ie,del:_,delLDelim:_,delRDelim:_,emStrongLDelim:ve,emStrongRDelimAst:Ze,emStrongRDelimUnd:Ne,escape:Ee,link:Je,nolink:he,punctuation:Ce,reflink:ce,reflinkSearch:Ve,tag:Xe,text:Ae,url:_},Ye={...X,link:k(/^!?\[(label)\]\((.*?)\)/).replace("label",q).getRegex(),reflink:k(/^!?\[(label)\]\s*\[([^\]]*)\]/).replace("label",q).getRegex()},N={...X,emStrongRDelimAst:Ge,emStrongLDelim:He,delLDelim:Qe,delRDelim:Fe,url:k(/^((?:protocol):\/\/|www\.)(?:[a-zA-Z0-9\-]+\.?)+[^\s<]*|^email/).replace("protocol",re).replace("email",/[A-Za-z0-9._+-]+(@)[a-zA-Z0-9-_]+(?:\.[a-zA-Z0-9-_]*[a-zA-Z0-9])+(?![-_])/).getRegex(),_backpedal:/(?:[^?!.,:;*_'"~()&]+|\([^)]*\)|&(?![a-zA-Z0-9]+;$)|[?!.,:;*_'"~)]+(?!$))+/,del:/^(~~?)(?=[^\s~])((?:\\[\s\S]|[^\\])*?(?:\\[\s\S]|[^\s~\\]))\1(?=[^~]|$)/,text:k(/^([`~]+|[^`~])(?:(?= {2,}\n)|(?=[a-zA-Z0-9.!#$%&'*+\/=?_`{\|}~-]+@)|[\s\S]*?(?:(?=[\\<!\[`*~_]|\b_|protocol:\/\/|www\.|$)|[^ ](?= {2,}\n)|[^a-zA-Z0-9.!#$%&'*+\/=?_`{\|}~-](?=[a-zA-Z0-9.!#$%&'*+\/=?_`{\|}~-]+@)))/).replace("protocol",re).getRegex()},et={...N,br:k(ae).replace("{2,}","*").getRegex(),text:k(N.text).replace("\\b_","\\b_| {2,}\\n").replace(/\{2,\}/g,"*").getRegex()},B={normal:K,gfm:Me,pedantic:ze},E={normal:X,gfm:N,breaks:et,pedantic:Ye};var tt={"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"},ke=u=>tt[u];function O(u,e){if(e){if(m.escapeTest.test(u))return u.replace(m.escapeReplace,ke)}else if(m.escapeTestNoEncode.test(u))return u.replace(m.escapeReplaceNoEncode,ke);return u}function J(u){try{u=encodeURI(u).replace(m.percentDecode,"%")}catch{return null}return u}function V(u,e){let t=u.replace(m.findPipe,(i,s,a)=>{let o=!1,l=s;for(;--l>=0&&a[l]==="\\";)o=!o;return o?"|":" |"}),n=t.split(m.splitPipe),r=0;if(n[0].trim()||n.shift(),n.length>0&&!n.at(-1)?.trim()&&n.pop(),e)if(n.length>e)n.splice(e);else for(;n.length<e;)n.push("");for(;r<n.length;r++)n[r]=n[r].trim().replace(m.slashPipe,"|");return n}function I(u,e,t){let n=u.length;if(n===0)return"";let r=0;for(;r<n;){let i=u.charAt(n-r-1);if(i===e&&!t)r++;else if(i!==e&&t)r++;else break}return u.slice(0,n-r)}function de(u,e){if(u.indexOf(e[1])===-1)return-1;let t=0;for(let n=0;n<u.length;n++)if(u[n]==="\\")n++;else if(u[n]===e[0])t++;else if(u[n]===e[1]&&(t--,t<0))return n;return t>0?-2:-1}function ge(u,e=0){let t=e,n="";for(let r of u)if(r==="	"){let i=4-t%4;n+=" ".repeat(i),t+=i}else n+=r,t++;return n}function fe(u,e,t,n,r){let i=e.href,s=e.title||null,a=u[1].replace(r.other.outputLinkReplace,"$1");n.state.inLink=!0;let o={type:u[0].charAt(0)==="!"?"image":"link",raw:t,href:i,title:s,text:a,tokens:n.inlineTokens(a)};return n.state.inLink=!1,o}function nt(u,e,t){let n=u.match(t.other.indentCodeCompensation);if(n===null)return e;let r=n[1];return e.split(`
+`).map(i=>{let s=i.match(t.other.beginningSpace);if(s===null)return i;let[a]=s;return a.length>=r.length?i.slice(r.length):i}).join(`
+`)}var w=class{options;rules;lexer;constructor(e){this.options=e||T}space(e){let t=this.rules.block.newline.exec(e);if(t&&t[0].length>0)return{type:"space",raw:t[0]}}code(e){let t=this.rules.block.code.exec(e);if(t){let n=t[0].replace(this.rules.other.codeRemoveIndent,"");return{type:"code",raw:t[0],codeBlockStyle:"indented",text:this.options.pedantic?n:I(n,`
+`)}}}fences(e){let t=this.rules.block.fences.exec(e);if(t){let n=t[0],r=nt(n,t[3]||"",this.rules);return{type:"code",raw:n,lang:t[2]?t[2].trim().replace(this.rules.inline.anyPunctuation,"$1"):t[2],text:r}}}heading(e){let t=this.rules.block.heading.exec(e);if(t){let n=t[2].trim();if(this.rules.other.endingHash.test(n)){let r=I(n,"#");(this.options.pedantic||!r||this.rules.other.endingSpaceChar.test(r))&&(n=r.trim())}return{type:"heading",raw:t[0],depth:t[1].length,text:n,tokens:this.lexer.inline(n)}}}hr(e){let t=this.rules.block.hr.exec(e);if(t)return{type:"hr",raw:I(t[0],`
+`)}}blockquote(e){let t=this.rules.block.blockquote.exec(e);if(t){let n=I(t[0],`
+`).split(`
+`),r="",i="",s=[];for(;n.length>0;){let a=!1,o=[],l;for(l=0;l<n.length;l++)if(this.rules.other.blockquoteStart.test(n[l]))o.push(n[l]),a=!0;else if(!a)o.push(n[l]);else break;n=n.slice(l);let p=o.join(`
+`),c=p.replace(this.rules.other.blockquoteSetextReplace,`
+    $1`).replace(this.rules.other.blockquoteSetextReplace2,"");r=r?`${r}
+${p}`:p,i=i?`${i}
+${c}`:c;let d=this.lexer.state.top;if(this.lexer.state.top=!0,this.lexer.blockTokens(c,s,!0),this.lexer.state.top=d,n.length===0)break;let h=s.at(-1);if(h?.type==="code")break;if(h?.type==="blockquote"){let R=h,f=R.raw+`
+`+n.join(`
+`),S=this.blockquote(f);s[s.length-1]=S,r=r.substring(0,r.length-R.raw.length)+S.raw,i=i.substring(0,i.length-R.text.length)+S.text;break}else if(h?.type==="list"){let R=h,f=R.raw+`
+`+n.join(`
+`),S=this.list(f);s[s.length-1]=S,r=r.substring(0,r.length-h.raw.length)+S.raw,i=i.substring(0,i.length-R.raw.length)+S.raw,n=f.substring(s.at(-1).raw.length).split(`
+`);continue}}return{type:"blockquote",raw:r,tokens:s,text:i}}}list(e){let t=this.rules.block.list.exec(e);if(t){let n=t[1].trim(),r=n.length>1,i={type:"list",raw:"",ordered:r,start:r?+n.slice(0,-1):"",loose:!1,items:[]};n=r?`\\d{1,9}\\${n.slice(-1)}`:`\\${n}`,this.options.pedantic&&(n=r?n:"[*+-]");let s=this.rules.other.listItemRegex(n),a=!1;for(;e;){let l=!1,p="",c="";if(!(t=s.exec(e))||this.rules.block.hr.test(e))break;p=t[0],e=e.substring(p.length);let d=ge(t[2].split(`
+`,1)[0],t[1].length),h=e.split(`
+`,1)[0],R=!d.trim(),f=0;if(this.options.pedantic?(f=2,c=d.trimStart()):R?f=t[1].length+1:(f=d.search(this.rules.other.nonSpaceChar),f=f>4?1:f,c=d.slice(f),f+=t[1].length),R&&this.rules.other.blankLine.test(h)&&(p+=h+`
+`,e=e.substring(h.length+1),l=!0),!l){let S=this.rules.other.nextBulletRegex(f),Y=this.rules.other.hrRegex(f),ee=this.rules.other.fencesBeginRegex(f),te=this.rules.other.headingBeginRegex(f),me=this.rules.other.htmlBeginRegex(f),xe=this.rules.other.blockquoteBeginRegex(f);for(;e;){let Z=e.split(`
+`,1)[0],A;if(h=Z,this.options.pedantic?(h=h.replace(this.rules.other.listReplaceNesting,"  "),A=h):A=h.replace(this.rules.other.tabCharGlobal,"    "),ee.test(h)||te.test(h)||me.test(h)||xe.test(h)||S.test(h)||Y.test(h))break;if(A.search(this.rules.other.nonSpaceChar)>=f||!h.trim())c+=`
+`+A.slice(f);else{if(R||d.replace(this.rules.other.tabCharGlobal,"    ").search(this.rules.other.nonSpaceChar)>=4||ee.test(d)||te.test(d)||Y.test(d))break;c+=`
+`+h}R=!h.trim(),p+=Z+`
+`,e=e.substring(Z.length+1),d=A.slice(f)}}i.loose||(a?i.loose=!0:this.rules.other.doubleBlankLine.test(p)&&(a=!0)),i.items.push({type:"list_item",raw:p,task:!!this.options.gfm&&this.rules.other.listIsTask.test(c),loose:!1,text:c,tokens:[]}),i.raw+=p}let o=i.items.at(-1);if(o)o.raw=o.raw.trimEnd(),o.text=o.text.trimEnd();else return;i.raw=i.raw.trimEnd();for(let l of i.items){if(this.lexer.state.top=!1,l.tokens=this.lexer.blockTokens(l.text,[]),l.task){if(l.text=l.text.replace(this.rules.other.listReplaceTask,""),l.tokens[0]?.type==="text"||l.tokens[0]?.type==="paragraph"){l.tokens[0].raw=l.tokens[0].raw.replace(this.rules.other.listReplaceTask,""),l.tokens[0].text=l.tokens[0].text.replace(this.rules.other.listReplaceTask,"");for(let c=this.lexer.inlineQueue.length-1;c>=0;c--)if(this.rules.other.listIsTask.test(this.lexer.inlineQueue[c].src)){this.lexer.inlineQueue[c].src=this.lexer.inlineQueue[c].src.replace(this.rules.other.listReplaceTask,"");break}}let p=this.rules.other.listTaskCheckbox.exec(l.raw);if(p){let c={type:"checkbox",raw:p[0]+" ",checked:p[0]!=="[ ]"};l.checked=c.checked,i.loose?l.tokens[0]&&["paragraph","text"].includes(l.tokens[0].type)&&"tokens"in l.tokens[0]&&l.tokens[0].tokens?(l.tokens[0].raw=c.raw+l.tokens[0].raw,l.tokens[0].text=c.raw+l.tokens[0].text,l.tokens[0].tokens.unshift(c)):l.tokens.unshift({type:"paragraph",raw:c.raw,text:c.raw,tokens:[c]}):l.tokens.unshift(c)}}if(!i.loose){let p=l.tokens.filter(d=>d.type==="space"),c=p.length>0&&p.some(d=>this.rules.other.anyLine.test(d.raw));i.loose=c}}if(i.loose)for(let l of i.items){l.loose=!0;for(let p of l.tokens)p.type==="text"&&(p.type="paragraph")}return i}}html(e){let t=this.rules.block.html.exec(e);if(t)return{type:"html",block:!0,raw:t[0],pre:t[1]==="pre"||t[1]==="script"||t[1]==="style",text:t[0]}}def(e){let t=this.rules.block.def.exec(e);if(t){let n=t[1].toLowerCase().replace(this.rules.other.multipleSpaceGlobal," "),r=t[2]?t[2].replace(this.rules.other.hrefBrackets,"$1").replace(this.rules.inline.anyPunctuation,"$1"):"",i=t[3]?t[3].substring(1,t[3].length-1).replace(this.rules.inline.anyPunctuation,"$1"):t[3];return{type:"def",tag:n,raw:t[0],href:r,title:i}}}table(e){let t=this.rules.block.table.exec(e);if(!t||!this.rules.other.tableDelimiter.test(t[2]))return;let n=V(t[1]),r=t[2].replace(this.rules.other.tableAlignChars,"").split("|"),i=t[3]?.trim()?t[3].replace(this.rules.other.tableRowBlankLine,"").split(`
+`):[],s={type:"table",raw:t[0],header:[],align:[],rows:[]};if(n.length===r.length){for(let a of r)this.rules.other.tableAlignRight.test(a)?s.align.push("right"):this.rules.other.tableAlignCenter.test(a)?s.align.push("center"):this.rules.other.tableAlignLeft.test(a)?s.align.push("left"):s.align.push(null);for(let a=0;a<n.length;a++)s.header.push({text:n[a],tokens:this.lexer.inline(n[a]),header:!0,align:s.align[a]});for(let a of i)s.rows.push(V(a,s.header.length).map((o,l)=>({text:o,tokens:this.lexer.inline(o),header:!1,align:s.align[l]})));return s}}lheading(e){let t=this.rules.block.lheading.exec(e);if(t){let n=t[1].trim();return{type:"heading",raw:t[0],depth:t[2].charAt(0)==="="?1:2,text:n,tokens:this.lexer.inline(n)}}}paragraph(e){let t=this.rules.block.paragraph.exec(e);if(t){let n=t[1].charAt(t[1].length-1)===`
+`?t[1].slice(0,-1):t[1];return{type:"paragraph",raw:t[0],text:n,tokens:this.lexer.inline(n)}}}text(e){let t=this.rules.block.text.exec(e);if(t)return{type:"text",raw:t[0],text:t[0],tokens:this.lexer.inline(t[0])}}escape(e){let t=this.rules.inline.escape.exec(e);if(t)return{type:"escape",raw:t[0],text:t[1]}}tag(e){let t=this.rules.inline.tag.exec(e);if(t)return!this.lexer.state.inLink&&this.rules.other.startATag.test(t[0])?this.lexer.state.inLink=!0:this.lexer.state.inLink&&this.rules.other.endATag.test(t[0])&&(this.lexer.state.inLink=!1),!this.lexer.state.inRawBlock&&this.rules.other.startPreScriptTag.test(t[0])?this.lexer.state.inRawBlock=!0:this.lexer.state.inRawBlock&&this.rules.other.endPreScriptTag.test(t[0])&&(this.lexer.state.inRawBlock=!1),{type:"html",raw:t[0],inLink:this.lexer.state.inLink,inRawBlock:this.lexer.state.inRawBlock,block:!1,text:t[0]}}link(e){let t=this.rules.inline.link.exec(e);if(t){let n=t[2].trim();if(!this.options.pedantic&&this.rules.other.startAngleBracket.test(n)){if(!this.rules.other.endAngleBracket.test(n))return;let s=I(n.slice(0,-1),"\\");if((n.length-s.length)%2===0)return}else{let s=de(t[2],"()");if(s===-2)return;if(s>-1){let o=(t[0].indexOf("!")===0?5:4)+t[1].length+s;t[2]=t[2].substring(0,s),t[0]=t[0].substring(0,o).trim(),t[3]=""}}let r=t[2],i="";if(this.options.pedantic){let s=this.rules.other.pedanticHrefTitle.exec(r);s&&(r=s[1],i=s[3])}else i=t[3]?t[3].slice(1,-1):"";return r=r.trim(),this.rules.other.startAngleBracket.test(r)&&(this.options.pedantic&&!this.rules.other.endAngleBracket.test(n)?r=r.slice(1):r=r.slice(1,-1)),fe(t,{href:r&&r.replace(this.rules.inline.anyPunctuation,"$1"),title:i&&i.replace(this.rules.inline.anyPunctuation,"$1")},t[0],this.lexer,this.rules)}}reflink(e,t){let n;if((n=this.rules.inline.reflink.exec(e))||(n=this.rules.inline.nolink.exec(e))){let r=(n[2]||n[1]).replace(this.rules.other.multipleSpaceGlobal," "),i=t[r.toLowerCase()];if(!i){let s=n[0].charAt(0);return{type:"text",raw:s,text:s}}return fe(n,i,n[0],this.lexer,this.rules)}}emStrong(e,t,n=""){let r=this.rules.inline.emStrongLDelim.exec(e);if(!r||!r[1]&&!r[2]&&!r[3]&&!r[4]||r[4]&&n.match(this.rules.other.unicodeAlphaNumeric))return;if(!(r[1]||r[3]||"")||!n||this.rules.inline.punctuation.exec(n)){let s=[...r[0]].length-1,a,o,l=s,p=0,c=r[0][0]==="*"?this.rules.inline.emStrongRDelimAst:this.rules.inline.emStrongRDelimUnd;for(c.lastIndex=0,t=t.slice(-1*e.length+s);(r=c.exec(t))!=null;){if(a=r[1]||r[2]||r[3]||r[4]||r[5]||r[6],!a)continue;if(o=[...a].length,r[3]||r[4]){l+=o;continue}else if((r[5]||r[6])&&s%3&&!((s+o)%3)){p+=o;continue}if(l-=o,l>0)continue;o=Math.min(o,o+l+p);let d=[...r[0]][0].length,h=e.slice(0,s+r.index+d+o);if(Math.min(s,o)%2){let f=h.slice(1,-1);return{type:"em",raw:h,text:f,tokens:this.lexer.inlineTokens(f)}}let R=h.slice(2,-2);return{type:"strong",raw:h,text:R,tokens:this.lexer.inlineTokens(R)}}}}codespan(e){let t=this.rules.inline.code.exec(e);if(t){let n=t[2].replace(this.rules.other.newLineCharGlobal," "),r=this.rules.other.nonSpaceChar.test(n),i=this.rules.other.startingSpaceChar.test(n)&&this.rules.other.endingSpaceChar.test(n);return r&&i&&(n=n.substring(1,n.length-1)),{type:"codespan",raw:t[0],text:n}}}br(e){let t=this.rules.inline.br.exec(e);if(t)return{type:"br",raw:t[0]}}del(e,t,n=""){let r=this.rules.inline.delLDelim.exec(e);if(!r)return;if(!(r[1]||"")||!n||this.rules.inline.punctuation.exec(n)){let s=[...r[0]].length-1,a,o,l=s,p=this.rules.inline.delRDelim;for(p.lastIndex=0,t=t.slice(-1*e.length+s);(r=p.exec(t))!=null;){if(a=r[1]||r[2]||r[3]||r[4]||r[5]||r[6],!a||(o=[...a].length,o!==s))continue;if(r[3]||r[4]){l+=o;continue}if(l-=o,l>0)continue;o=Math.min(o,o+l);let c=[...r[0]][0].length,d=e.slice(0,s+r.index+c+o),h=d.slice(s,-s);return{type:"del",raw:d,text:h,tokens:this.lexer.inlineTokens(h)}}}}autolink(e){let t=this.rules.inline.autolink.exec(e);if(t){let n,r;return t[2]==="@"?(n=t[1],r="mailto:"+n):(n=t[1],r=n),{type:"link",raw:t[0],text:n,href:r,tokens:[{type:"text",raw:n,text:n}]}}}url(e){let t;if(t=this.rules.inline.url.exec(e)){let n,r;if(t[2]==="@")n=t[0],r="mailto:"+n;else{let i;do i=t[0],t[0]=this.rules.inline._backpedal.exec(t[0])?.[0]??"";while(i!==t[0]);n=t[0],t[1]==="www."?r="http://"+t[0]:r=t[0]}return{type:"link",raw:t[0],text:n,href:r,tokens:[{type:"text",raw:n,text:n}]}}}inlineText(e){let t=this.rules.inline.text.exec(e);if(t){let n=this.lexer.state.inRawBlock;return{type:"text",raw:t[0],text:t[0],escaped:n}}}};var x=class u{tokens;options;state;inlineQueue;tokenizer;constructor(e){this.tokens=[],this.tokens.links=Object.create(null),this.options=e||T,this.options.tokenizer=this.options.tokenizer||new w,this.tokenizer=this.options.tokenizer,this.tokenizer.options=this.options,this.tokenizer.lexer=this,this.inlineQueue=[],this.state={inLink:!1,inRawBlock:!1,top:!0};let t={other:m,block:B.normal,inline:E.normal};this.options.pedantic?(t.block=B.pedantic,t.inline=E.pedantic):this.options.gfm&&(t.block=B.gfm,this.options.breaks?t.inline=E.breaks:t.inline=E.gfm),this.tokenizer.rules=t}static get rules(){return{block:B,inline:E}}static lex(e,t){return new u(t).lex(e)}static lexInline(e,t){return new u(t).inlineTokens(e)}lex(e){e=e.replace(m.carriageReturn,`
+`),this.blockTokens(e,this.tokens);for(let t=0;t<this.inlineQueue.length;t++){let n=this.inlineQueue[t];this.inlineTokens(n.src,n.tokens)}return this.inlineQueue=[],this.tokens}blockTokens(e,t=[],n=!1){for(this.tokenizer.lexer=this,this.options.pedantic&&(e=e.replace(m.tabCharGlobal,"    ").replace(m.spaceLine,""));e;){let r;if(this.options.extensions?.block?.some(s=>(r=s.call({lexer:this},e,t))?(e=e.substring(r.raw.length),t.push(r),!0):!1))continue;if(r=this.tokenizer.space(e)){e=e.substring(r.raw.length);let s=t.at(-1);r.raw.length===1&&s!==void 0?s.raw+=`
+`:t.push(r);continue}if(r=this.tokenizer.code(e)){e=e.substring(r.raw.length);let s=t.at(-1);s?.type==="paragraph"||s?.type==="text"?(s.raw+=(s.raw.endsWith(`
+`)?"":`
+`)+r.raw,s.text+=`
+`+r.text,this.inlineQueue.at(-1).src=s.text):t.push(r);continue}if(r=this.tokenizer.fences(e)){e=e.substring(r.raw.length),t.push(r);continue}if(r=this.tokenizer.heading(e)){e=e.substring(r.raw.length),t.push(r);continue}if(r=this.tokenizer.hr(e)){e=e.substring(r.raw.length),t.push(r);continue}if(r=this.tokenizer.blockquote(e)){e=e.substring(r.raw.length),t.push(r);continue}if(r=this.tokenizer.list(e)){e=e.substring(r.raw.length),t.push(r);continue}if(r=this.tokenizer.html(e)){e=e.substring(r.raw.length),t.push(r);continue}if(r=this.tokenizer.def(e)){e=e.substring(r.raw.length);let s=t.at(-1);s?.type==="paragraph"||s?.type==="text"?(s.raw+=(s.raw.endsWith(`
+`)?"":`
+`)+r.raw,s.text+=`
+`+r.raw,this.inlineQueue.at(-1).src=s.text):this.tokens.links[r.tag]||(this.tokens.links[r.tag]={href:r.href,title:r.title},t.push(r));continue}if(r=this.tokenizer.table(e)){e=e.substring(r.raw.length),t.push(r);continue}if(r=this.tokenizer.lheading(e)){e=e.substring(r.raw.length),t.push(r);continue}let i=e;if(this.options.extensions?.startBlock){let s=1/0,a=e.slice(1),o;this.options.extensions.startBlock.forEach(l=>{o=l.call({lexer:this},a),typeof o=="number"&&o>=0&&(s=Math.min(s,o))}),s<1/0&&s>=0&&(i=e.substring(0,s+1))}if(this.state.top&&(r=this.tokenizer.paragraph(i))){let s=t.at(-1);n&&s?.type==="paragraph"?(s.raw+=(s.raw.endsWith(`
+`)?"":`
+`)+r.raw,s.text+=`
+`+r.text,this.inlineQueue.pop(),this.inlineQueue.at(-1).src=s.text):t.push(r),n=i.length!==e.length,e=e.substring(r.raw.length);continue}if(r=this.tokenizer.text(e)){e=e.substring(r.raw.length);let s=t.at(-1);s?.type==="text"?(s.raw+=(s.raw.endsWith(`
+`)?"":`
+`)+r.raw,s.text+=`
+`+r.text,this.inlineQueue.pop(),this.inlineQueue.at(-1).src=s.text):t.push(r);continue}if(e){let s="Infinite loop on byte: "+e.charCodeAt(0);if(this.options.silent){console.error(s);break}else throw new Error(s)}}return this.state.top=!0,t}inline(e,t=[]){return this.inlineQueue.push({src:e,tokens:t}),t}inlineTokens(e,t=[]){this.tokenizer.lexer=this;let n=e,r=null;if(this.tokens.links){let o=Object.keys(this.tokens.links);if(o.length>0)for(;(r=this.tokenizer.rules.inline.reflinkSearch.exec(n))!=null;)o.includes(r[0].slice(r[0].lastIndexOf("[")+1,-1))&&(n=n.slice(0,r.index)+"["+"a".repeat(r[0].length-2)+"]"+n.slice(this.tokenizer.rules.inline.reflinkSearch.lastIndex))}for(;(r=this.tokenizer.rules.inline.anyPunctuation.exec(n))!=null;)n=n.slice(0,r.index)+"++"+n.slice(this.tokenizer.rules.inline.anyPunctuation.lastIndex);let i;for(;(r=this.tokenizer.rules.inline.blockSkip.exec(n))!=null;)i=r[2]?r[2].length:0,n=n.slice(0,r.index+i)+"["+"a".repeat(r[0].length-i-2)+"]"+n.slice(this.tokenizer.rules.inline.blockSkip.lastIndex);n=this.options.hooks?.emStrongMask?.call({lexer:this},n)??n;let s=!1,a="";for(;e;){s||(a=""),s=!1;let o;if(this.options.extensions?.inline?.some(p=>(o=p.call({lexer:this},e,t))?(e=e.substring(o.raw.length),t.push(o),!0):!1))continue;if(o=this.tokenizer.escape(e)){e=e.substring(o.raw.length),t.push(o);continue}if(o=this.tokenizer.tag(e)){e=e.substring(o.raw.length),t.push(o);continue}if(o=this.tokenizer.link(e)){e=e.substring(o.raw.length),t.push(o);continue}if(o=this.tokenizer.reflink(e,this.tokens.links)){e=e.substring(o.raw.length);let p=t.at(-1);o.type==="text"&&p?.type==="text"?(p.raw+=o.raw,p.text+=o.text):t.push(o);continue}if(o=this.tokenizer.emStrong(e,n,a)){e=e.substring(o.raw.length),t.push(o);continue}if(o=this.tokenizer.codespan(e)){e=e.substring(o.raw.length),t.push(o);continue}if(o=this.tokenizer.br(e)){e=e.substring(o.raw.length),t.push(o);continue}if(o=this.tokenizer.del(e,n,a)){e=e.substring(o.raw.length),t.push(o);continue}if(o=this.tokenizer.autolink(e)){e=e.substring(o.raw.length),t.push(o);continue}if(!this.state.inLink&&(o=this.tokenizer.url(e))){e=e.substring(o.raw.length),t.push(o);continue}let l=e;if(this.options.extensions?.startInline){let p=1/0,c=e.slice(1),d;this.options.extensions.startInline.forEach(h=>{d=h.call({lexer:this},c),typeof d=="number"&&d>=0&&(p=Math.min(p,d))}),p<1/0&&p>=0&&(l=e.substring(0,p+1))}if(o=this.tokenizer.inlineText(l)){e=e.substring(o.raw.length),o.raw.slice(-1)!=="_"&&(a=o.raw.slice(-1)),s=!0;let p=t.at(-1);p?.type==="text"?(p.raw+=o.raw,p.text+=o.text):t.push(o);continue}if(e){let p="Infinite loop on byte: "+e.charCodeAt(0);if(this.options.silent){console.error(p);break}else throw new Error(p)}}return t}};var y=class{options;parser;constructor(e){this.options=e||T}space(e){return""}code({text:e,lang:t,escaped:n}){let r=(t||"").match(m.notSpaceStart)?.[0],i=e.replace(m.endingNewline,"")+`
+`;return r?'<pre><code class="language-'+O(r)+'">'+(n?i:O(i,!0))+`</code></pre>
+`:"<pre><code>"+(n?i:O(i,!0))+`</code></pre>
+`}blockquote({tokens:e}){return`<blockquote>
+${this.parser.parse(e)}</blockquote>
+`}html({text:e}){return e}def(e){return""}heading({tokens:e,depth:t}){return`<h${t}>${this.parser.parseInline(e)}</h${t}>
+`}hr(e){return`<hr>
+`}list(e){let t=e.ordered,n=e.start,r="";for(let a=0;a<e.items.length;a++){let o=e.items[a];r+=this.listitem(o)}let i=t?"ol":"ul",s=t&&n!==1?' start="'+n+'"':"";return"<"+i+s+`>
+`+r+"</"+i+`>
+`}listitem(e){return`<li>${this.parser.parse(e.tokens)}</li>
+`}checkbox({checked:e}){return"<input "+(e?'checked="" ':"")+'disabled="" type="checkbox"> '}paragraph({tokens:e}){return`<p>${this.parser.parseInline(e)}</p>
+`}table(e){let t="",n="";for(let i=0;i<e.header.length;i++)n+=this.tablecell(e.header[i]);t+=this.tablerow({text:n});let r="";for(let i=0;i<e.rows.length;i++){let s=e.rows[i];n="";for(let a=0;a<s.length;a++)n+=this.tablecell(s[a]);r+=this.tablerow({text:n})}return r&&(r=`<tbody>${r}</tbody>`),`<table>
+<thead>
+`+t+`</thead>
+`+r+`</table>
+`}tablerow({text:e}){return`<tr>
+${e}</tr>
+`}tablecell(e){let t=this.parser.parseInline(e.tokens),n=e.header?"th":"td";return(e.align?`<${n} align="${e.align}">`:`<${n}>`)+t+`</${n}>
+`}strong({tokens:e}){return`<strong>${this.parser.parseInline(e)}</strong>`}em({tokens:e}){return`<em>${this.parser.parseInline(e)}</em>`}codespan({text:e}){return`<code>${O(e,!0)}</code>`}br(e){return"<br>"}del({tokens:e}){return`<del>${this.parser.parseInline(e)}</del>`}link({href:e,title:t,tokens:n}){let r=this.parser.parseInline(n),i=J(e);if(i===null)return r;e=i;let s='<a href="'+e+'"';return t&&(s+=' title="'+O(t)+'"'),s+=">"+r+"</a>",s}image({href:e,title:t,text:n,tokens:r}){r&&(n=this.parser.parseInline(r,this.parser.textRenderer));let i=J(e);if(i===null)return O(n);e=i;let s=`<img src="${e}" alt="${O(n)}"`;return t&&(s+=` title="${O(t)}"`),s+=">",s}text(e){return"tokens"in e&&e.tokens?this.parser.parseInline(e.tokens):"escaped"in e&&e.escaped?e.text:O(e.text)}};var $=class{strong({text:e}){return e}em({text:e}){return e}codespan({text:e}){return e}del({text:e}){return e}html({text:e}){return e}text({text:e}){return e}link({text:e}){return""+e}image({text:e}){return""+e}br(){return""}checkbox({raw:e}){return e}};var b=class u{options;renderer;textRenderer;constructor(e){this.options=e||T,this.options.renderer=this.options.renderer||new y,this.renderer=this.options.renderer,this.renderer.options=this.options,this.renderer.parser=this,this.textRenderer=new $}static parse(e,t){return new u(t).parse(e)}static parseInline(e,t){return new u(t).parseInline(e)}parse(e){this.renderer.parser=this;let t="";for(let n=0;n<e.length;n++){let r=e[n];if(this.options.extensions?.renderers?.[r.type]){let s=r,a=this.options.extensions.renderers[s.type].call({parser:this},s);if(a!==!1||!["space","hr","heading","code","table","blockquote","list","html","def","paragraph","text"].includes(s.type)){t+=a||"";continue}}let i=r;switch(i.type){case"space":{t+=this.renderer.space(i);break}case"hr":{t+=this.renderer.hr(i);break}case"heading":{t+=this.renderer.heading(i);break}case"code":{t+=this.renderer.code(i);break}case"table":{t+=this.renderer.table(i);break}case"blockquote":{t+=this.renderer.blockquote(i);break}case"list":{t+=this.renderer.list(i);break}case"checkbox":{t+=this.renderer.checkbox(i);break}case"html":{t+=this.renderer.html(i);break}case"def":{t+=this.renderer.def(i);break}case"paragraph":{t+=this.renderer.paragraph(i);break}case"text":{t+=this.renderer.text(i);break}default:{let s='Token with "'+i.type+'" type was not found.';if(this.options.silent)return console.error(s),"";throw new Error(s)}}}return t}parseInline(e,t=this.renderer){this.renderer.parser=this;let n="";for(let r=0;r<e.length;r++){let i=e[r];if(this.options.extensions?.renderers?.[i.type]){let a=this.options.extensions.renderers[i.type].call({parser:this},i);if(a!==!1||!["escape","html","link","image","strong","em","codespan","br","del","text"].includes(i.type)){n+=a||"";continue}}let s=i;switch(s.type){case"escape":{n+=t.text(s);break}case"html":{n+=t.html(s);break}case"link":{n+=t.link(s);break}case"image":{n+=t.image(s);break}case"checkbox":{n+=t.checkbox(s);break}case"strong":{n+=t.strong(s);break}case"em":{n+=t.em(s);break}case"codespan":{n+=t.codespan(s);break}case"br":{n+=t.br(s);break}case"del":{n+=t.del(s);break}case"text":{n+=t.text(s);break}default:{let a='Token with "'+s.type+'" type was not found.';if(this.options.silent)return console.error(a),"";throw new Error(a)}}}return n}};var P=class{options;block;constructor(e){this.options=e||T}static passThroughHooks=new Set(["preprocess","postprocess","processAllTokens","emStrongMask"]);static passThroughHooksRespectAsync=new Set(["preprocess","postprocess","processAllTokens"]);preprocess(e){return e}postprocess(e){return e}processAllTokens(e){return e}emStrongMask(e){return e}provideLexer(){return this.block?x.lex:x.lexInline}provideParser(){return this.block?b.parse:b.parseInline}};var D=class{defaults=M();options=this.setOptions;parse=this.parseMarkdown(!0);parseInline=this.parseMarkdown(!1);Parser=b;Renderer=y;TextRenderer=$;Lexer=x;Tokenizer=w;Hooks=P;constructor(...e){this.use(...e)}walkTokens(e,t){let n=[];for(let r of e)switch(n=n.concat(t.call(this,r)),r.type){case"table":{let i=r;for(let s of i.header)n=n.concat(this.walkTokens(s.tokens,t));for(let s of i.rows)for(let a of s)n=n.concat(this.walkTokens(a.tokens,t));break}case"list":{let i=r;n=n.concat(this.walkTokens(i.items,t));break}default:{let i=r;this.defaults.extensions?.childTokens?.[i.type]?this.defaults.extensions.childTokens[i.type].forEach(s=>{let a=i[s].flat(1/0);n=n.concat(this.walkTokens(a,t))}):i.tokens&&(n=n.concat(this.walkTokens(i.tokens,t)))}}return n}use(...e){let t=this.defaults.extensions||{renderers:{},childTokens:{}};return e.forEach(n=>{let r={...n};if(r.async=this.defaults.async||r.async||!1,n.extensions&&(n.extensions.forEach(i=>{if(!i.name)throw new Error("extension name required");if("renderer"in i){let s=t.renderers[i.name];s?t.renderers[i.name]=function(...a){let o=i.renderer.apply(this,a);return o===!1&&(o=s.apply(this,a)),o}:t.renderers[i.name]=i.renderer}if("tokenizer"in i){if(!i.level||i.level!=="block"&&i.level!=="inline")throw new Error("extension level must be 'block' or 'inline'");let s=t[i.level];s?s.unshift(i.tokenizer):t[i.level]=[i.tokenizer],i.start&&(i.level==="block"?t.startBlock?t.startBlock.push(i.start):t.startBlock=[i.start]:i.level==="inline"&&(t.startInline?t.startInline.push(i.start):t.startInline=[i.start]))}"childTokens"in i&&i.childTokens&&(t.childTokens[i.name]=i.childTokens)}),r.extensions=t),n.renderer){let i=this.defaults.renderer||new y(this.defaults);for(let s in n.renderer){if(!(s in i))throw new Error(`renderer '${s}' does not exist`);if(["options","parser"].includes(s))continue;let a=s,o=n.renderer[a],l=i[a];i[a]=(...p)=>{let c=o.apply(i,p);return c===!1&&(c=l.apply(i,p)),c||""}}r.renderer=i}if(n.tokenizer){let i=this.defaults.tokenizer||new w(this.defaults);for(let s in n.tokenizer){if(!(s in i))throw new Error(`tokenizer '${s}' does not exist`);if(["options","rules","lexer"].includes(s))continue;let a=s,o=n.tokenizer[a],l=i[a];i[a]=(...p)=>{let c=o.apply(i,p);return c===!1&&(c=l.apply(i,p)),c}}r.tokenizer=i}if(n.hooks){let i=this.defaults.hooks||new P;for(let s in n.hooks){if(!(s in i))throw new Error(`hook '${s}' does not exist`);if(["options","block"].includes(s))continue;let a=s,o=n.hooks[a],l=i[a];P.passThroughHooks.has(s)?i[a]=p=>{if(this.defaults.async&&P.passThroughHooksRespectAsync.has(s))return(async()=>{let d=await o.call(i,p);return l.call(i,d)})();let c=o.call(i,p);return l.call(i,c)}:i[a]=(...p)=>{if(this.defaults.async)return(async()=>{let d=await o.apply(i,p);return d===!1&&(d=await l.apply(i,p)),d})();let c=o.apply(i,p);return c===!1&&(c=l.apply(i,p)),c}}r.hooks=i}if(n.walkTokens){let i=this.defaults.walkTokens,s=n.walkTokens;r.walkTokens=function(a){let o=[];return o.push(s.call(this,a)),i&&(o=o.concat(i.call(this,a))),o}}this.defaults={...this.defaults,...r}}),this}setOptions(e){return this.defaults={...this.defaults,...e},this}lexer(e,t){return x.lex(e,t??this.defaults)}parser(e,t){return b.parse(e,t??this.defaults)}parseMarkdown(e){return(n,r)=>{let i={...r},s={...this.defaults,...i},a=this.onError(!!s.silent,!!s.async);if(this.defaults.async===!0&&i.async===!1)return a(new Error("marked(): The async option was set to true by an extension. Remove async: false from the parse options object to return a Promise."));if(typeof n>"u"||n===null)return a(new Error("marked(): input parameter is undefined or null"));if(typeof n!="string")return a(new Error("marked(): input parameter is of type "+Object.prototype.toString.call(n)+", string expected"));if(s.hooks&&(s.hooks.options=s,s.hooks.block=e),s.async)return(async()=>{let o=s.hooks?await s.hooks.preprocess(n):n,p=await(s.hooks?await s.hooks.provideLexer():e?x.lex:x.lexInline)(o,s),c=s.hooks?await s.hooks.processAllTokens(p):p;s.walkTokens&&await Promise.all(this.walkTokens(c,s.walkTokens));let h=await(s.hooks?await s.hooks.provideParser():e?b.parse:b.parseInline)(c,s);return s.hooks?await s.hooks.postprocess(h):h})().catch(a);try{s.hooks&&(n=s.hooks.preprocess(n));let l=(s.hooks?s.hooks.provideLexer():e?x.lex:x.lexInline)(n,s);s.hooks&&(l=s.hooks.processAllTokens(l)),s.walkTokens&&this.walkTokens(l,s.walkTokens);let c=(s.hooks?s.hooks.provideParser():e?b.parse:b.parseInline)(l,s);return s.hooks&&(c=s.hooks.postprocess(c)),c}catch(o){return a(o)}}}onError(e,t){return n=>{if(n.message+=`
+Please report this to https://github.com/markedjs/marked.`,e){let r="<p>An error occurred:</p><pre>"+O(n.message+"",!0)+"</pre>";return t?Promise.resolve(r):r}if(t)return Promise.reject(n);throw n}}};var L=new D;function g(u,e){return L.parse(u,e)}g.options=g.setOptions=function(u){return L.setOptions(u),g.defaults=L.defaults,G(g.defaults),g};g.getDefaults=M;g.defaults=T;g.use=function(...u){return L.use(...u),g.defaults=L.defaults,G(g.defaults),g};g.walkTokens=function(u,e){return L.walkTokens(u,e)};g.parseInline=L.parseInline;g.Parser=b;g.parser=b.parse;g.Renderer=y;g.TextRenderer=$;g.Lexer=x;g.lexer=x.lex;g.Tokenizer=w;g.Hooks=P;g.parse=g;var Qt=g.options,jt=g.setOptions,Ft=g.use,Ut=g.walkTokens,Kt=g.parseInline,Wt=g,Xt=b.parse,Jt=x.lex;
+return g;
+})();
+const session = {
+    me: null,
+    public: {},
+    cache: new Map(),
+    zone: "Europe/Moscow"
+};
+const labels = {
+    statuses: {
+        draft: "Черновик",
+        paused: "На паузе",
+        suspended: "Резерв снят",
+        superseded: "Заменено",
+        skipped: "Пропущено",
+        submitted: "На рассмотрении",
+        revision: "На доработке",
+        approved: "Одобрена",
+        rejected: "Отклонена",
+        active: "Действует",
+        archived: "В архиве",
+        deleted: "Удалено",
+        scheduled: "Запланировано",
+        confirmed: "Подтверждено",
+        pending: "Ожидает",
+        open: "Открыта",
+        todo: "К выполнению",
+        blocked: "Заблокирована",
+        declined: "Отклонён",
+        disabled: "Доставка отключена",
+        revoked: "Отозван",
+        doing: "В работе",
+        in_progress: "В работе",
+        done: "Завершено",
+        closed: "Закрыта",
+        sent: "Отправлено",
+        cancelled: "Отменено",
+        reserved: "Забронировано",
+        awaiting: "На согласовании",
+        issued: "Выдано",
+        returned: "Возвращено",
+        spent: "Списано",
+        received: "Принято",
+        partial: "Принято частично",
+        failed: "Ошибка",
+        uncertain: "Требует проверки",
+        queued: "В очереди",
+        ready: "Готово",
+        running: "Выполняется",
+        ok: "Успешно",
+        unavailable: "Недоступно",
+        available: "Доступно",
+        requested: "Запрошено",
+        paid: "Выплачено",
+        new: "Новая"
+    },
+    categories: {
+        personal: "Личное",
+        free: "Свободная выдача",
+        dean: "По приказу деканата",
+        urm: "Оборудование УРМ",
+        venue: "Оборудование площадки"
+    },
+    tracking: {
+        serial: "Поштучно",
+        bulk: "Количество",
+        consumable: "Расходник"
+    },
+    directions: {
+        light: "Свет",
+        sound: "Звук",
+        camera: "Камеры",
+        cameras: "Камеры",
+        stream: "Трансляция",
+        broadcast: "Трансляция",
+        general: "Общие вопросы"
+    },
+    kinds: {
+        series: "Ежегодные мероприятия",
+        rooms: "Помещения",
+        equipment: "Оборудование",
+        requests: "Заявки",
+        events: "Мероприятия",
+        bookings: "Брони и выдача",
+        tasks: "Задачи",
+        documents: "Документы",
+        purchases: "Закупки",
+        compensations: "Компенсации",
+        sources: "Источники данных",
+        external: "Внешние записи",
+        movements: "Складской журнал",
+        jobs: "Очередь доставки",
+        tokens: "API-ключи",
+        files: "Файлы",
+        messages: "Переписка"
+    },
+    origins: {
+        demo: "Демонстрационный",
+        ics: "iCalendar / ICS",
+        caldav: "CalDAV / Nextcloud",
+        python: "Python-адаптер"
+    },
+    entities: {
+        equipment: "Оборудование",
+        room: "Помещения",
+        calendar: "Календарь",
+        event: "Мероприятия",
+        request: "Заявки",
+        task: "Задачи",
+        purchase: "Закупки",
+        document: "Документы",
+        message: "Переписка",
+        stock: "Складские записи"
+    },
+    events: {
+        event: "Мероприятие",
+        events: "Мероприятие",
+        rehearsal: "Репетиция",
+        room: "Занятость помещения",
+        busy: "Занято",
+        unavailable: "Недоступность",
+        external: "Внешний календарь",
+        task: "Задача"
+    },
+    priority: {
+        low: "Низкий",
+        normal: "Обычный",
+        high: "Высокий",
+        urgent: "Срочный"
+    },
+    approvals: {
+        pending: "Ожидаем ответа",
+        requested: "Запрошено",
+        confirmed: "Подтверждено",
+        approved: "Подтверждено",
+        denied: "Отказ",
+        unavailable: "Недоступно",
+        not_required: "Не требуется",
+        needed: "Нужно согласование"
+    },
+    decisions: {
+        approve: "Одобрение",
+        reject: "Отклонение",
+        revise: "На доработку",
+        clarify: "Запрос уточнения"
+    }
+};
+const paths = {
+    qr: "M3 8V3h5 M16 3h5v5 M21 16v5h-5 M8 21H3v-5 M7 7h3v3H7z M14 7h3v3h-3z M7 14h3v3H7z M14 14h.2 M17 14v3h-3",
+    print: "M6 9V3h12v6 M6 17H3V9h18v8h-3 M6 14h12v7H6z M17 11.5h.2",
+    desk: "M3 3h8v8H3z M14 3h7v5h-7z M14 11h7v10h-7z M3 14h8v7H3z",
+    requests: "M6 3h9l4 4v14H6z M14 3v5h5 M9 12h7 M9 16h5",
+    calendar: "M4 5h16v16H4z M4 10h16 M8 3v4 M16 3v4",
+    clock: "M12 2a10 10 0 1 0 0 20 10 10 0 1 0 0-20 M12 6v6l4 2",
+    tasks: "M4 5h6v6H4z M4 14h6v6H4z M13 7h7 M13 17h7",
+    timeline: "M3 4v16h18 M6 7h7 M10 11h8 M14 15h7",
+    equipment: "m12 3 9 5-9 5-9-5z M3 8v9l9 5 9-5V8 M12 13v9",
+    bookings: "M4 7h13 M14 4l3 3-3 3 M20 17H7 M10 14l-3 3 3 3",
+    rooms: "M4 21h16 M7 20V4l10-1v17 M13.5 11.5h.5",
+    purchases: "M3 3h2l2 12h10l3-8H6 M8 20h1 M16 20h1",
+    documents: "M5 3h10l4 4v14H5z M14 3v5h5 M8 12h8 M8 16h6",
+    sources: "M4 6c0-4 16-4 16 0s-16 4-16 0 M4 6v12c0 4 16 4 16 0V6 M4 12c0 4 16 4 16 0",
+    archive: "M3 4h18v5H3z M5 9v11h14V9 M9 13h6",
+    settings: "M4 7h5 M13 7h7 M4 17h9 M17 17h3 M9 4v6 M16 14v6",
+    chat: "M3 4h18v13H9l-5 4v-4H3z M7 8h10 M7 12h7",
+    user: "M8 8a4 4 0 1 0 8 0 4 4 0 1 0-8 0 M4 21v-2c0-6 16-6 16 0v2",
+    menu: "M3 6h18 M3 12h18 M3 18h18",
+    plus: "M12 4v16 M4 12h16",
+    x: "m5 5 14 14 M19 5 5 19",
+    right: "m9 5 7 7-7 7",
+    left: "m15 5-7 7 7 7",
+    check: "m3 12 6 6L20 6",
+    external: "M13 3h8v8 M21 3l-11 11 M9 5H4v15h15v-5",
+    file: "M5 3h10l4 4v14H5z M14 3v5h5",
+    folder: "M3 7h7l2 2h9v11H3z M3 7V4h7l2 3h7v2",
+    book: "M12 6Q7 3 2 5V19Q7 17 12 20Q17 17 22 19V5Q17 3 12 6V20",
+    help: "M22 12a10 10 0 1 1-20 0a10 10 0 1 1 20 0 M9 9a3 3 0 1 1 4.5 2.6Q12 12.4 12 14 M12 17h.01",
+    board: "M3 4h18v16H3z M9 4v16 M15 4v16 M5.5 8h1 M11.5 8h1 M17.5 8h1",
+    refresh: "M20 8a8 8 0 1 0 0 8 M20 3v5h-5",
+    key: "M3 14a5 5 0 1 0 10 0 5 5 0 1 0-10 0 M11 10l8-8 3 3-3 3-2-2",
+    edit: "M4 16 16 4l4 4L8 20H4z M13 7l4 4",
+    list: "M4 5h2 M9 5h12 M4 12h2 M9 12h12 M4 19h2 M9 19h12",
+    grid: "M3 3h8v8H3z M14 3h7v8h-7z M3 14h8v7H3z M14 14h7v7h-7z",
+    event: "M3 20V9l9-6 9 6v11z M7 20v-7h10v7",
+    sync: "M4 7h15l-4-4 M20 17H5l4 4",
+    filter: "M3 5h18l-7 8v6l-4 2v-8z",
+    alert: "M12 3 2 21h20z M12 9v5 M12 17v1",
+    log: "M5 3h14v18H5z M8 7h8 M8 11h8 M8 15h5",
+    download: "M12 3v12 M7 10l5 5 5-5 M4 16v5h16v-5",
+    link: "M10 7l2-2a5 5 0 0 1 7 7l-3 3 M14 17l-2 2a5 5 0 0 1-7-7l3-3 M8 16l8-8"
+};
+function icon(name = "file") {
+    const ns = "http://www.w3.org/2000/svg", s = document.createElementNS(ns, "svg"), p = document.createElementNS(ns, "path");
+    for (const [k, v] of Object.entries({
+        class: "ico",
+        viewBox: "0 0 24 24",
+        fill: "none",
+        stroke: "currentColor",
+        "stroke-width": "1.65",
+        "stroke-linecap": "round",
+        "stroke-linejoin": "round",
+        "aria-hidden": "true",
+        focusable: "false"
+    }))s.setAttribute(k, v);
+    p.setAttribute("d", paths[name] || paths.file);
+    s.append(p);
+    return s;
+}
+function h(tag, attrs = {}, ...children) {
+    const n = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs || {})){
+        if (v === undefined || v === null || v === false) continue;
+        if (k === "class") n.className = v;
+        else if (k.startsWith("on") && typeof v === "function") n.addEventListener(k.slice(2), v);
+        else if (k === "value" || k === "checked" || k === "disabled" || k === "selected" || k === "open") n[k] = v;
+        else if (k === "style" && typeof v === "object") Object.assign(n.style, v);
+        else n.setAttribute(k, v === true ? "" : String(v));
+    }
+    for (const c of children.flat(Infinity)){
+        if (c !== undefined && c !== null && c !== false) n.append(c instanceof Node ? c : document.createTextNode(String(c)));
+    }
+    return n;
+}
+const act = (text, fn, variant = "", sym = null)=>h("button", {
+        type: "button",
+        class: "btn " + variant,
+        onclick: fn
+    }, sym && icon(sym), text);
+const actions = (...items)=>h("div", {
+        class: "actions"
+    }, ...items);
+const url = (page, id = "")=>"#/" + encodeURIComponent(page) + (id ? "/" + encodeURIComponent(id) : "");
+function nav(page, id = "") {
+    location.hash = url(page, id);
+}
+const link = (title, page, id = "", cls = "")=>h("a", {
+        href: url(page, id),
+        class: cls
+    }, title);
+
+function firstName(r) {
+    return r?.title ?? r?.name ?? r?.filename ?? r?.id ?? "—";
+}
+const idOf = (v)=>typeof v === "object" && v !== null ? v.id : v;
+function getName(list, id) {
+    return firstName(list.find((x)=>String(x.id) === String(id)) || {
+        title: id || "—"
+    });
+}
+const opts = (list)=>Object.fromEntries(list.map((x)=>[
+            x.id,
+            firstName(x)
+        ]));
+function mapped(map, v) {
+    const val = map?.[v];
+    return typeof val === "object" && val !== null ? val.name || val.title || v : val ?? v ?? "—";
+}
+function directions() {
+    return session.me?.config?.directions || labels.directions;
+}
+function categories() {
+    return session.me?.config?.categories || labels.categories;
+}
+const ds = (arr)=>(arr || []).map((d)=>mapped(directions(), d)).join(", ");
+const canAction = action => (session.me.actions || session.me.permissions || []).includes(action);
+function can(action, row) {
+    const perms = session.me?.permissions || [];
+    const local = row?.allowed;
+    if (Array.isArray(local) && !local.includes(action) && !local.includes("*")) return false;
+    return perms.includes(action) || perms.includes("*");
+}
+
+function isExternal(v) {
+    return !!(v.external || v.source_id || v.source || v.origin === "external" || v.kind === "external");
+}
+const exBadge = ()=>h("span", {
+        class: "pill external"
+    }, "Внешнее");
+
+function sectionHead(title, sub, buttons) {
+    return h("div", {
+        class: "page-head"
+    }, h("div", {}, h("h1", {}, title), sub && h("p", {
+        class: "sub"
+    }, sub)), buttons);
+}
+
+function empty(text = "Пока нет записей", sub = "", sym = "folder") {
+    return h("div", {
+        class: "empty"
+    }, icon(sym), h("strong", {}, text), sub && h("p", {}, sub));
+}
+
+const back = (label, page)=>h("a", {
+        class: "back",
+        href: url(page)
+    }, icon("left"), label);
+
+function when(v, style = "short") {
+    if (!v) return "—";
+    const d = new Date(v);
+    if (!Number.isFinite(+d)) return String(v);
+    const opt = style === "day" ? {
+        day: "numeric",
+        month: "short",
+        year: "numeric"
+    } : style === "time" ? {
+        hour: "2-digit",
+        minute: "2-digit"
+    } : style === "long" ? {
+        weekday: "long",
+        day: "numeric",
+        month: "long",
+        year: "numeric"
+    } : {
+        day: "numeric",
+        month: "short",
+        hour: "2-digit",
+        minute: "2-digit"
+    };
+    return new Intl.DateTimeFormat("ru-RU", {
+        timeZone: session.zone,
+        ...opt
+    }).format(d);
+}
+
+function richText(value) {
+    const root = h("div", {
+        class: "rich-text"
+    });
+    let remaining = 8000;
+    let tooDeep = false;
+    function tokens(list, depth = 0) {
+        if (depth > 24) {
+            tooDeep = true;
+            return [];
+        }
+        const result = [];
+        for (const token of list || []){
+            if (--remaining < 0) break;
+            const children = ()=>token.tokens ? tokens(token.tokens, depth + 1) : [
+                    token.text || ""
+                ];
+            switch(token.type){
+                case "space":
+                    break;
+                case "heading":
+                    result.push(h("h" + Math.min(5, Math.max(3, token.depth + 2)), {}, children()));
+                    break;
+                case "text":
+                case "escape":
+                    result.push(...children());
+                    break;
+                case "paragraph":
+                    result.push(h("p", {}, children()));
+                    break;
+                case "strong":
+                    result.push(h("strong", {}, children()));
+                    break;
+                case "em":
+                    result.push(h("em", {}, children()));
+                    break;
+                case "del":
+                    result.push(h("del", {}, children()));
+                    break;
+                case "br":
+                    result.push(h("br"));
+                    break;
+                case "hr":
+                    result.push(h("hr"));
+                    break;
+                case "codespan":
+                    result.push(h("code", {}, token.text));
+                    break;
+                case "code":
+                    result.push(h("pre", {
+                        class: "code"
+                    }, h("code", {}, token.text)));
+                    break;
+                case "blockquote":
+                    result.push(h("blockquote", {}, children()));
+                    break;
+                case "list":
+                    result.push(h(token.ordered ? "ol" : "ul", token.ordered ? {
+                        start: token.start
+                    } : {}, token.items.map((item)=>h("li", {}, tokens(item.tokens, depth + 1)))));
+                    break;
+                case "link":
+                    {
+                        if (/^#\/[a-z]+(?:\/[a-zA-Z0-9_-]+)?$/.test(token.href) ||
+                            ["/api/v1/me", "/api/v1/docs", "/api/v1/openapi.json"].includes(token.href)) {
+                            result.push(h("a", {href:token.href, target:token.href.startsWith("/") ? "_blank" : null,
+                                rel:"noopener noreferrer"}, children()));
+                            break;
+                        }
+                        let href = null;
+                        try {
+                            const candidate = new URL(token.href);
+                            if ([
+                                "http:",
+                                "https:"
+                            ].includes(candidate.protocol)) href = candidate.href;
+                        } catch  {}
+                        if (href) result.push(h("a", {
+                            href,
+                            target: "_blank",
+                            rel: "noopener noreferrer"
+                        }, children()));
+                        else result.push(...children());
+                        break;
+                    }
+                case "table":
+                    result.push(h("div", {
+                        class: "table-scroll"
+                    }, h("table", {
+                        class: "data-table"
+                    }, h("thead", {}, h("tr", {}, token.header.map((cell)=>h("th", {
+                            scope: "col"
+                        }, tokens(cell.tokens, depth + 1))))), h("tbody", {}, token.rows.map((row)=>h("tr", {}, row.map((cell)=>h("td", {}, tokens(cell.tokens, depth + 1)))))))));
+                    break;
+                default:
+                    result.push(token.text || token.raw || "");
+            }
+        }
+        return result;
+    }
+    root.append(...tokens(marked.lexer(String(value || ""), {
+        gfm: true,
+        breaks: true
+    })));
+    if (tooDeep || remaining < 0) {
+        root.replaceChildren(h("pre", {class:"code"}, String(value || "")));
+    }
+    return root;
+}
+
+
+const taskStatus = {
+    todo: "К выполнению",
+    doing: "В работе",
+    blocked: "Заблокирована",
+    done: "Завершено"
+};
+const normalizeStatus = (s)=>[
+        "in_progress",
+        "active",
+        "doing"
+    ].includes(s) ? "doing" : s === "blocked" ? "blocked" : [
+        "done",
+        "closed"
+    ].includes(s) ? "done" : "todo";
+
+function overdue(task) {
+    const due = task.end || task.deadline;
+    return due && task.status !== "archived" && normalizeStatus(task.status) !== "done" && Date.parse(due) < Date.now();
+}
+
+function taskBoard(rows, people, events, move, pending, practice = false) {
+    let dragged = null;
+    const board = h("div", {class:"board", "aria-label":"Канбан по статусам"});
+    const clearTarget = () => board.querySelector(".drop-target")?.classList.remove("drop-target");
+
+    function ticket(task) {
+        const editable = task.can_move && (practice || can("task.save", task)) && !isExternal(task) && !pending.has(task.id);
+        const due = task.end || task.deadline;
+        const project = events.find(e => e.event_type === "event" && e.project && e.project === task.project);
+        const parts = [...(task.checklist || []), ...(task.subtasks || [])];
+        const assignees = (task.assignees || []).map(id => getName(people, id));
+        const select = editable && h("select", {
+            "aria-label": "Статус задачи «" + firstName(task) + "»",
+            onchange: event => move(task, event.currentTarget.value)
+        }, Object.entries(taskStatus).map(([key, title]) => h("option", {
+            value:key, selected:key === normalizeStatus(task.status)
+        }, title)));
+        const card = h("article", {class:"ticket", "data-task":task.id, draggable:editable ? "true" : "false"},
+            h("div", {class:"ticket-top"},
+                h("span", {class:"tiny"}, ds(task.directions) || "Общая задача"), isExternal(task) && exBadge()),
+            practice ? h("strong", {class:"ticket-title"}, firstName(task))
+                : h("a", {class:"ticket-title", href:url("tasks",task.id), draggable:"false"}, firstName(task)),
+            project && h("div", {class:"tiny"}, firstName(project)),
+            h("div", {class:"card-foot"},
+                task.priority && task.priority !== "normal" &&
+                    h("span", {class:"priority " + task.priority}, mapped(labels.priority,task.priority)),
+                due && h("span", {class:overdue(task) ? "overdue" : "tiny"}, when(due)),
+                parts.length > 0 && h("span", {class:"tiny",title:"Чек-лист и подзадачи"},
+                    icon("check"), " ", parts.filter(p => p.done).length, "/", parts.length),
+                task.comments?.length > 0 && h("span", {class:"tiny",title:"Комментарии"}, icon("chat"), " ", task.comments.length)),
+            h("div", {class:"ticket-owner"}, icon("user"), assignees.join(", ") || "Без исполнителя"),
+            select);
+        if (editable) {
+            card.addEventListener("dragstart", event => {
+                if (event.target !== card) return;
+                dragged = task;
+                event.dataTransfer.effectAllowed = "move";
+                event.dataTransfer.setData("text/plain", task.id);
+                card.classList.add("moving");
+            });
+            card.addEventListener("dragend", () => {
+                dragged = null;
+                clearTarget();
+                card.classList.remove("moving");
+            });
+        }
+        return card;
+    }
+    for (const [key, title] of Object.entries(taskStatus)) {
+        const group = rows.filter(task => normalizeStatus(task.status) === key);
+        const column = h("section", {class:"column lane-" + key, "aria-label":title},
+            h("h3", {}, title, h("span", {}, group.length)),
+            group.map(ticket), !group.length && h("p", {class:"empty-lane"}, "Нет задач"));
+        column.addEventListener("dragover", event => {
+            if (!dragged) return;
+            clearTarget();
+            if (normalizeStatus(dragged.status) === key) return;
+            event.preventDefault();
+            event.dataTransfer.dropEffect = "move";
+            column.classList.add("drop-target");
+        });
+        column.addEventListener("drop", event => {
+            if (!dragged) return;
+            event.preventDefault();
+            clearTarget();
+            move(dragged, key);
+        });
+        board.append(column);
+    }
+    return board;
+}
+
+
+
+function lessons() {
+    return [
+        {
+            id:"tasks", title:"Поставить задачу", icon:"board", route:"board", go:"Открыть канбан",
+            allowed:can("task.save"), example:"Проверить два радиомикрофона",
+            steps:[
+                ["Откройте канбан", "В меню выберите «Задачи · Канбан». Чтобы подготовить микрофоны к концерту, сначала создайте карточку.", "Новая задача"],
+                ["Назначьте исполнителя", "Укажите название и направление «Звук». Выберите себя в «Исполнителях», чтобы карточка появилась по фильтру «Мои задачи».", "Сохранить"],
+                ["Начните работу", "Перетащите карточку из первой колонки во вторую. На телефоне поменяйте статус внизу карточки.", "В работе"],
+                ["Закройте задачу", "Проверьте оба микрофона и отметьте чек-лист. При завершении освобождается невыданная часть связанных броней.", "Завершено"]
+            ],
+            result:"Карточка находится в колонке «Завершено». Внутри доступны комментарии и журнал изменений."
+        },
+        {
+            id:"request", title:"Подать заявку", icon:"requests", route:"requests", go:"Перейти в заявки",
+            allowed:can("request.create") && can("request.submit"), example:"Концерт · Большой зал · 18:00",
+            steps:[
+                ["Выберите время", "Проверьте зал в календаре. Откройте «Заявки» или выберите «Заявка на мероприятие» в разделе «Мероприятия».", "Новая заявка"],
+                ["Укажите, что нужно", "Заполните название, время и помещение. Выберите «Звук», укажите два микрофона и время на монтаж.", "Сохранить черновик"],
+                ["Передайте заявку команде", "Проверьте карточку и приложите ТЗ. Черновик видит только его автор. Нажмите кнопку отправки и подтвердите её.", "Отправить заявку"]
+            ],
+            result:"Заявка на рассмотрении. После одобрения концерт появится в календаре. До этого уже можно писать команде."
+        },
+        {
+            id:"discuss", title:"Согласовать мероприятие", icon:"check", route:"requests", go:"Открыть очередь",
+            allowed:canAction("request.approve"), example:"Концерт · Звук · На рассмотрении",
+            steps:[
+                ["Найдите актуальную версию", "В заявках выберите статус «На рассмотрении». Сверьте версию, зал, время и направление.", "Открыть заявку"],
+                ["Проверьте ресурсы", "Убедитесь, что на монтаж хватит времени и оба микрофона доступны. Если чего-то не хватает, запросите уточнение.", "Одобрить"],
+                ["Подтвердите решение", "В окне решения проверьте, что одобряете именно эту версию. Понадобится право принятия решения по всем направлениям.", "Подтвердить решение"]
+            ],
+            result:"Откройте «Мероприятия» и найдите концерт. Из его карточки можно перейти к связанным записям и добавить задачу."
+        },
+        {
+            id:"qr", title:"Взять и вернуть технику", icon:"equipment", route:"desk", go:"На рабочий стол",
+            allowed:can("stock.take"), example:"Радиомикрофон № 2",
+            steps:[
+                ["Возьмите микрофон", "На рабочем столе откройте «Взять по QR» и сканируйте этикетку вещи. Камера не нужна для этого примера.", "Сканировать микрофон"],
+                ["Доставьте в зал", "Микрофон в списке «У меня». Проверьте весь список перед сканированием кода помещения. Переносятся все вещи на руках.", "Сканировать зал"],
+                ["Передайте следующей смене", "После концерта коллега со своего телефона сканирует микрофон в том же режиме. Теперь вещь на нём.", "Забрать из зала"],
+                ["Верните на хранение", "Коллега проверяет состав партии и сканирует код комнаты, помеченной как склад.", "Сканировать склад"]
+            ],
+            result:"Микрофон снова на хранении. В карточке видно, кто работал с ним последним. Весь путь доступен и без камеры."
+        },
+        {
+            id:"catalog", title:"Завести склад и оборудование", icon:"rooms", route:"rooms", go:"Открыть помещения",
+            allowed:can("room.save") && can("equipment.save"), example:"Склад у сцены · Полка 2",
+            steps:[
+                ["Создайте помещение", "В «Помещениях» выберите «Добавить помещение». Задайте название и включите «Склад», чтобы QR комнаты оформлял возврат.", "Сохранить помещение"],
+                ["Заведите микрофоны", "В «Оборудовании» добавьте позицию, выберите поштучный учёт и начальный остаток 2. Укажите склад и полку.", "Сохранить оборудование"],
+                ["Проверьте этикетки", "Откройте печать QR-этикеток. Выберите нужные экземпляры и проверьте один код через «Поиск по QR».", "Проверить QR"]
+            ],
+            result:"У каждого микрофона свой номер. Если вещь доступна для заявок, включите «Показывать организаторам»."
+        },
+        {
+            id:"invite", title:"Пригласить организатора", icon:"user", route:"iam", go:"Открыть центр доступа",
+            allowed:session.me.iam_admin, example:"Внешние организаторы · Организатор",
+            steps:[
+                ["Создайте группу", "В Центре доступа откройте «Группы». Создайте группу с одной ролью «Организатор». Оставьте коллекции пустыми.", "Создать группу"],
+                ["Назначьте до входа", "Нажмите «Пригласить». Введите адрес, проверьте сервис входа и отметьте новую группу. Приглашение также создаётся в организации Vaultwarden.", "Пригласить"],
+                ["Дождитесь сверки", "Проверьте вкладку «Приглашения» и статус «Синхронизировано». Передайте человеку адрес портала.", "Проверить приглашение"]
+            ],
+            result:"Организатор войдёт с приглашённого адреса и сможет подавать свои заявки. Сменить группу можно ещё до первого входа."
+        }
+    ];
+}
+
+function practiceTask(example) {
+    const title = h("input", {class:"standalone", value:example, maxlength:160});
+    const sound = h("input", {type:"checkbox", checked:true});
+    const mine = h("input", {type:"checkbox", checked:true});
+    const items = ["Проверить батарейки", "Проверить сигнал в зале"].map(text =>
+        h("label", {}, h("input", {type:"checkbox"}), text));
+    const form = h("div", {class:"practice-fields"},
+        h("label", {}, "Название", title), h("label", {}, sound, "Звук"),
+        h("label", {}, mine, "Исполнитель — я"));
+    const checks = h("div", {class:"practice-fields"}, items);
+
+    return (step, draw, status) => {
+        if (step === 0) {
+            title.value = example;
+            sound.checked = mine.checked = true;
+            for (const item of items) item.firstChild.checked = false;
+            return null;
+        }
+        if (step === 1) return form;
+        const sample = {
+            id:"practice", title:title.value.trim() || example, directions:sound.checked ? ["sound"] : [],
+            assignees:mine.checked ? ["me"] : [], status:status || ["", "", "todo", "doing", "done"][step],
+            can_move:true, checklist:items.map(label => ({done:label.firstChild.checked}))
+        };
+        const move = (_, next) => draw(({todo:2, doing:3, blocked:2, done:4})[next], next);
+        const board = taskBoard([sample], [{id:"me", name:"Я"}], [], move, new Set(), true);
+        const lane = board.querySelector(".lane-" + sample.status);
+        requestAnimationFrame(() => board.scrollLeft = lane.offsetLeft - board.offsetLeft);
+        if (step === 3) {
+            checks.onchange = () => draw(step, sample.status);
+            return [board, checks];
+        }
+        return board;
+    };
+}
+
+function practice(lesson) {
+    const exercise = lesson.id === "tasks" ? practiceTask(lesson.example) : null;
+    const panel = h("section", {class:exercise ? "practice practice-tasks" : "practice", "aria-live":"polite"});
+    let step = 0;
+    function draw(index, status) {
+        step = index;
+        const complete = step === lesson.steps.length;
+        const [title, text, button] = lesson.steps[step] || ["Готово", lesson.result];
+        const progress = h("progress", {max: lesson.steps.length, value:step, "aria-label":"Пройдено шагов"});
+        panel.replaceChildren(
+            h("div", {class:"practice-head"}, icon(lesson.icon), lesson.example),
+            h("div", {class:"practice-body"},
+                h("div", {class:"practice-progress"}, progress, complete ? "Пройдено" : "Шаг " + (step + 1) + " из " + lesson.steps.length),
+                h("h2", {}, title), h("p", {}, text), exercise?.(step, draw, status),
+                actions(step > 0 && act("Назад", () => draw(step-1), "", "left"),
+                    !complete && act(button, () => draw(step+1), "primary"),
+                    complete && act("Повторить", () => draw(0)),
+                    complete && lesson.allowed && link(lesson.go, lesson.route, "", "btn primary"))));
+        if (step > 0 && !status) panel.querySelector(".primary, button:last-child")?.focus({preventScroll:true});
+    }
+    draw(0);
+    return [back("Все уроки", "tour"), sectionHead(lesson.title, "Учебный пример. Действия внутри урока не записываются в портал."),
+        panel, h("p", {class:"tour-links"}, link("Читать инструкцию", "guide", lesson.id),
+            !lesson.allowed && link("Проверить нужные роли", "guide", "access"))];
+}
+
+function tourPage(id) {
+    const all = lessons();
+    const selected = all.find(lesson => lesson.id === id);
+    if (selected) return practice(selected);
+    const available = all.filter(item => item.allowed);
+    const options = available.length ? available : all;
+    const cards = rows => h("div", {class:"lesson-grid"}, rows.map(item =>
+        h("a", {href:url("tour", item.id)}, icon(item.icon), h("div", {},
+            h("strong", {}, item.title), h("small", {}, item.example)), icon("right"))));
+    return [
+        sectionHead("С чего начать", "Выберите задачу и пройдите её на учебном примере. Реальные данные для этого не нужны.",
+            link("Все инструкции", "guide", "", "btn")),
+        !available.length && h("p", {class:"tour-links"}, "У вас доступ к просмотру. ", link("Как получить права", "guide", "access")),
+        cards(options),
+        available.length > 0 && available.length < all.length &&
+            h("details", {class:"other-lessons"}, h("summary", {}, "Примеры для других ролей"), cards(all.filter(item => !item.allowed))),
+        h("div", {class:"tour-links"}, link("Права и роли", "guide", "access"),
+            link("Telegram", "guide", "telegram"), link("Закупки и документы", "guide", "finance"),
+            session.me.wiki?.dev && link("Разработчикам", "dev"))
+    ];
+}
+
+function hierarchy(tree, current) {
+    const byId = new Map(tree.map(node => [node.id, node]));
+    const children = new Map();
+    for (const node of tree) {
+        if (!children.has(node.parent)) children.set(node.parent, []);
+        children.get(node.parent).push(node);
+    }
+    function path(id) {
+        const crumbs = [];
+        for (let row = byId.get(id); row; row = byId.get(row.parent)) crumbs.unshift(row);
+        return crumbs;
+    }
+    return {tree, children, path, trail: path(current)};
+}
+
+function contents(space, index, current) {
+    const active = new Set(index.trail.map(row => row.id));
+    function branch(node) {
+        const here = node.id === current;
+        const item = h("a", {href:url(space, node.id), "aria-current":here ? "page" : null}, node.title);
+        const nested = index.children.get(node.id);
+        if (!nested) return h("div", {class:"leaf"}, item);
+        return h("details", {open:active.has(node.id)}, h("summary", {}, item),
+            h("div", {class:"subtree"}, nested.map(branch)));
+    }
+    return h("nav", {class:"wiki-tree", "aria-label":"Страницы раздела"},
+        index.children.get(null).map(branch));
+}
+
+function library(space, index, current) {
+    const tree = contents(space, index, current);
+    const results = h("div", {class:"wiki-results", "aria-live":"polite"});
+    const input = h("input", {type:"search", class:"standalone", placeholder:"Найти страницу или текст",
+        "aria-label":"Поиск по базе знаний", maxlength:160});
+    let timer, sequence = 0;
+    input.addEventListener("input", () => {
+        clearTimeout(timer);
+        const request = ++sequence;
+        const q = input.value.trim();
+        tree.hidden = !!q;
+        results.replaceChildren();
+        if (!q) return;
+        timer = setTimeout(async () => {
+            try {
+                const rows = await api("/api/v1/wiki/" + space + "/search?q=" + encodeURIComponent(q));
+                if (request !== sequence) return;
+                results.replaceChildren(...rows.map(row => h("a", {href:url(space, row.id)},
+                    h("strong", {}, row.title), h("small", {}, row.snippet))));
+                if (!rows.length) results.textContent = "Совпадений нет. Попробуйте другое слово.";
+            } catch (error) {
+                if (request === sequence) results.textContent = error.message;
+            }
+        }, 180);
+    });
+    return h("details", {class:"wiki-nav", open: !matchMedia("(max-width: 840px)").matches},
+        h("summary", {}, "Поиск и разделы"), input, tree, results);
+}
+
+function outline(article) {
+    const headings = [...article.querySelectorAll("h3,h4,h5")];
+    if (headings.length < 2) return null;
+    return h("details", {class:"wiki-outline"}, h("summary", {}, "На этой странице"),
+        headings.map(heading => act(heading.textContent, () => {
+            heading.tabIndex = -1;
+            heading.focus({preventScroll:true});
+            heading.scrollIntoView({block:"start"});
+        }, "small subtle")));
+}
+
+async function wikiPage(space, id) {
+    const data = await api("/api/v1/wiki/" + space + "?page=" + encodeURIComponent(id));
+    const {page, rights} = data;
+    const index = hierarchy(data.tree, page.id);
+    const children = index.children.get(page.id) || [];
+    const article = richText(page.body);
+    const heading = space === "guide" ? "Инструкции" : "Разработчикам";
+    const crumbs = index.trail.slice(0,-1).map(row => [link(row.title, space, row.id), icon("right")]);
+    return [
+        h("div", {class:"wiki-tabs"},
+            h("nav", {"aria-label":"База знаний"},
+                link("Обучение", "tour"),
+                link("Пользователям", "guide", "", space === "guide" ? "here" : ""),
+                session.me.wiki.dev && link("Разработчикам", "dev", "", space === "dev" ? "here" : "")),
+            null),
+        h("div", {class:"wiki-layout"}, library(space, index, page.id),
+            h("article", {class:"wiki-article"},
+                h("nav", {class:"wiki-crumbs", "aria-label":"Путь к странице"}, link(heading, space), icon("right"), crumbs, page.title),
+                h("h1", {}, page.title),
+                outline(article), article,
+                !page.body && !children.length && empty("Раздел пока пуст"),
+                children.length > 0 && h("section", {class:"wiki-children"}, h("h2", {}, "Подразделы"),
+                    children.map(row => h("a", {href:url(space,row.id)}, icon("file"), row.title, icon("right"))))))
+    ];
+}
+
+const books={"guide": [{"id": "start", "title": "С чего начать", "body": "Начните с того, что собираетесь сделать сегодня. Для первого знакомства откройте [пошаговое обучение](#/tour). В нём можно пройти пример без записи в рабочие журналы.\n\n## На экране слишком много записей\n\nПосле назначения рабочих ролей вы видите записи доступных направлений. Чтобы понять, что поручили именно вам, откройте [канбан](#/board) и отметьте «Мои задачи». Если нужен весь концерт, снимите эту галочку и выберите его в фильтре «Мероприятие».\n\nУ концерта может быть одна заявка, несколько репетиций, перечень броней и отдельные задачи для звука и света. Для общего обзора откройте [Мероприятия](#/events) и выберите концерт. В [Заявках](#/requests) найдёте переписку и решение. В [Документах](#/documents) лежат приказы и заявки на вынос.\n\n## Я организую мероприятие\n\nЗагляните в [календарь](#/calendar), выберите зал и время. Затем [подайте заявку](#/guide/request). Сохранённый черновик видите только вы. После отправки обсуждайте детали в карточке. Когда команда одобрит заявку, мероприятие появится в расписании.\n\n## Я в команде\n\n- **Проверить, что поручили мне.** Откройте [Канбан](#/board), нажмите «Мои задачи». [Как работать с доской](#/guide/tasks).\n- **Взять микрофон.** На рабочем столе выберите «Взять по QR» или [найдите вещь по названию](#/equipment). [Как передать в зал и вернуть](#/guide/qr).\n- **Ответить организатору.** Откройте [очередь заявок](#/requests) и нужное направление. [Кому виден ответ](#/guide/discuss).\n\n## Я настраиваю портал\n\n[Проверьте права](#/guide/access), [заведите зал и оборудование](#/guide/catalog), [пригласите участников](#/guide/invite). Для старта достаточно одного помещения, одного предмета и одной задачи.\n\nЕсли нужной кнопки нет, откройте [профиль](#/profile) и посмотрите «Роли портала» и «Операции». [Как разобраться с правами](#/guide/access).\n", "parent": null}, {"id": "organizing", "title": "Мероприятия", "body": "Заявка хранит договорённости и историю решений. Мероприятие появляется в календаре после одобрения. Все связанные брони, документы и задачи можно открыть из его карточки в пределах своих прав.\n\n1. [Выбрать время и подать заявку](#/guide/request).\n2. [Обсудить и согласовать](#/guide/discuss).\n3. [Добавить репетицию или изменить время](#/guide/rehearsal).\n\nДля примера возьмём концерт в 18:00. Если звук монтируют с 16:00, а разбирают до 21:00, укажите монтаж и демонтаж. Так команда увидит, когда фактически нужен зал.\n", "parent": null}, {"id": "request", "parent": "organizing", "title": "Подать первую заявку", "body": "Для создания и отправки обычно достаточно роли **Организатор**.\n\n## Проверить зал\n\nВ [календаре](#/calendar) найдите дату и посмотрите занятость. «Выбрать слот» позволяет начать заявку с выбранного времени. Можно пойти через [Заявки](#/requests) → **Новая заявка** или через [Мероприятия](#/events) → **Заявка на мероприятие**.\n\n## Заполнить и отправить\n\n1. Укажите понятное название, зал, начало и окончание. Проверьте часовой пояс у поля.\n2. Добавьте контакты и задачу для команды. Например, «Два ведущих на сцене, нужны два радиомикрофона. Презентация с ноутбука по HDMI».\n3. Выберите направления и нужное оборудование. Время на монтаж и демонтаж укажите отдельно, если оно понадобится.\n4. Нажмите **Сохранить черновик**. В карточке проверьте данные, приложите материалы.\n5. Нажмите **Отправить заявку** и подтвердите отправку. Ожидаемый статус — **На рассмотрении**.\n\nЕсли зал или микрофон отсутствует в списке, попросите ответственного за склад проверить [видимость для организаторов](#/guide/catalog). При возврате на доработку откройте ту же заявку, прочитайте причину, исправьте и отправьте снова.\n"}, {"id": "discuss", "parent": "organizing", "title": "Переписка и решение по заявке", "body": "## Организатору\n\nВ [заявке](#/requests) откройте переписку и выберите адресата. Вопросы о микрофонах идут в «Звук», вопросы об осветительных приборах — в «Свет». Если адресат неясен, выберите общие вопросы главе. Обсуждение можно начать до утверждения.\n\n## Команде\n\nВ [переписке](#/messages) проверьте название мероприятия и направление. Ответ от команды увидит организатор. В общей теме Telegram внутреннее обсуждение остаётся в группе. Для отправки наружу используйте явный ответ на пересланное ботом сообщение организатора.\n\nДля решений откройте [очередь](#/requests) и проверьте последнюю версию, сроки и доступность оборудования. Уточните детали, верните на доработку, отклоните с причиной или выберите **Одобрить**. При одобрении появятся мероприятие и связанные записи по шаблонам.\n\nПраво принимать решение требуется по всем направлениям заявки. После изменения версии откройте её заново. Обычное членство в группе позволяет читать доступные обсуждения.\n"}, {"id": "rehearsal", "parent": "organizing", "title": "Репетиции, изменения и архив", "body": "- **Перенос после утверждения.** Откройте исходную заявку → «Предложить изменение». Укажите новые интервалы и отправьте предложение. До одобрения действует предыдущее расписание.\n- **Репетиция.** В утверждённой заявке нажмите «Запросить репетицию», задайте отдельное время и отправьте запрос. После согласования проверьте второй интервал в [календаре](#/calendar).\n- **Повтор на следующий год.** Настройте «Повторять ежегодно», откройте [ежегодные мероприятия](#/series) и выберите год. Проверьте сформированный черновик и отправьте его.\n- **Архив.** В карточке мероприятия уполномоченный сотрудник может закрыть работу. Открытые задачи приостанавливаются. Неиспользованный резерв освобождается, выданную технику ещё надо вернуть. До удаления восстановите событие через [архив](#/archive).\n"}, {"id": "tasks", "title": "Задачи и канбан", "body": "Если вы пользуетесь версией 1.7.2, откройте [Задачи](#/tasks) и нажмите «Доска» рядом со «Списком». Для смены статуса откройте название задачи → «Изменить задачу» → «Статус» → «Сохранить».\n\nНа [доске](#/board), в [списке](#/tasks) и на [таймлайне](#/timeline) открываются одни и те же задачи. Для личной очереди нажмите «Мои задачи». Если пусто, сбросьте фильтры и проверьте направление.\n\n## Создать задачу\n\n1. Откройте **Новая задача**. Для примера укажите «Проверить два радиомикрофона».\n2. При необходимости выберите мероприятие, направление «Звук» и исполнителей. Для общей работы оставьте «Без мероприятия». Чтобы задачу увидели коллеги, назначьте направление или исполнителя с доступом.\n3. Добавьте пункты «Проверить батарейки» и «Проверить сигнал в зале». Укажите срок, если он нужен, и нажмите **Сохранить**.\n4. В карточке есть комментарии, файлы, подзадачи и журнал. В «Изменить задачу» можно переназначить человека или отметить выполненные пункты.\n\n## Перенести карточку\n\nПеретащите её в колонку **В работе**. На телефоне или с клавиатуры выберите статус внизу карточки. При препятствии выберите «Заблокирована» и напишите в комментарии, чего ждёте. Например, «Нужны две батарейки AA».\n\nЗакрывая задачу, проверьте привязанные брони. Статус **Завершено** освобождает невыданную часть резерва. Выданное оборудование возвращают отдельно. Если коллега изменил задачу первым, обновите её и повторите изменение по актуальной версии.\n\nКарточки с пометкой «Внешнее» меняются в исходной системе. Роль для ведения внутренних задач — «Доверенный участник» вместе с членством в команде и доступом к направлению.\n", "parent": null}, {"id": "planning", "parent": "tasks", "title": "Сроки, фильтры и таймлайн", "body": "В [списке](#/tasks) найдите задачу по части названия или описания. Выберите исполнителя, направление, статус и мероприятие. «Мои задачи» оставит задачи, где вы назначены исполнителем. «Просрочены» найдёт незавершённые задачи с прошедшим сроком.\n\nВ [таймлайне](#/timeline) выберите масштаб и интервал. Отфильтруйте задачи по нужному концерту и проверьте, какие сроки перекрываются с монтажом. Задачи без дедлайна ищите в отдельной области. Для изменения срока откройте карточку → «Изменить задачу».\n\nПри одобрении заявки могут появиться задачи «Подготовить площадку» и «Подготовить репетицию». Их создают настроенные шаблоны. Назначьте людей в существующих карточках.\n"}, {"id": "inventory", "title": "Помещения и оборудование", "body": "[Каталог](#/equipment) показывает, где находится техника, сколько доступно и кто за неё отвечает. Быстрая выдача подходит для работы прямо сейчас. Чтобы заранее зарезервировать предмет, откройте [Брони и выдача](#/bookings).\n\n- [Завести зал, склад и первый микрофон](#/guide/catalog)\n- [Взять, перенести в зал и вернуть со сменой ответственного](#/guide/qr)\n- [Забронировать и проверить согласование](#/guide/reserve)\n", "parent": null}, {"id": "catalog", "parent": "inventory", "title": "Создать помещение и добавить технику", "body": "Для этих операций подойдёт роль **Склад**.\n\n## Сначала помещение\n\nОткройте [Помещения](#/rooms) → **Добавить помещение**. Проверьте, есть ли уже нужная комната. Назовите её так, как на двери. Для зала отметьте «Доступно организаторам». Отметку склада ставьте в местах, куда возвращают технику. При сканировании такого помещения портал оформляет возврат.\n\n## Затем оборудование\n\nОткройте [Оборудование](#/equipment) → **Добавить оборудование**. В версии 1.7.2 кнопка называется «Добавить». Выберите категорию, владельца и основное помещение, укажите полку и начальный остаток. Чтобы позицию могли запросить извне, включите «Показывать организаторам».\n\n| Что вносите | Учёт |\n| --- | --- |\n| Два микрофона с разными номерами | Поштучный, два экземпляра |\n| Десять одинаковых стоек | По количеству, шт. |\n| Кабель на отрез | Расходник, м |\n\nВ списках помещений и оборудования откройте «QR-этикетки». Перед печатью партии отсканируйте пробную наклейку и проверьте название и номер.\n"}, {"id": "qr", "parent": "inventory", "title": "Взять, передать в зал и вернуть", "body": "**Поиск по QR** открывает карточку. **Взять по QR** меняет учёт при сканировании.\n\n1. На [рабочем столе](#/desk) откройте «Взять по QR» и разрешите камеру. Сканируйте по очереди QR-коды микрофонов. Проверьте список «У меня». Обычная быстрая выдача бессрочная.\n2. В зале проверьте состав всей партии на себе. Отсканируйте QR зала. Вещи появятся в помещении. Если нужна определённая привязка к мероприятию, выберите его при ручном переносе.\n3. После концерта другой участник открывает «Взять по QR» и сканирует вещи, которые забирает. При необходимости указывает, из какого зала. Теперь за них отвечает он.\n4. Новый ответственный сканирует QR склада. Проверьте, что партия ушла из «У меня» и появилась на складе.\n\nБез камеры откройте [каталог](#/equipment), найдите вещь и выберите действие в её карточке. Для переноса используйте «У меня», для сбора — карточку [помещения](#/rooms). В «Поиск по QR» можно загрузить фото.\n"}, {"id": "reserve", "parent": "inventory", "title": "Бронирование и согласование", "body": "В [Брони и выдача](#/bookings) выберите «Новая бронь» или «Забронировать» в карточке вещи. Укажите, сколько нужно и когда. При необходимости свяжите с задачей или мероприятием.\n\nСравните доступный остаток и статус согласования. Для выноса по приказу, оборудования УРМ и имущества площадки могут потребоваться подтверждения. Организатор видит состояние запроса. Для своего личного предмета владелец может отключить автосогласование. Тогда он увидит запрос и сможет принять решение.\n\nФактическую выдачу и возврат смотрите в [складском журнале](#/movements). Для расходника фиксируют количество, которое использовали.\n"}, {"id": "finance", "title": "Закупки, компенсации и документы", "body": "## Провести закупку\n\n1. [Закупки](#/purchases) → «Новая закупка». Укажите дату, валюту, покупателя, сумму и позиции. Добавьте чеки в карточку.\n2. Для складской строки выберите существующий предмет либо укажите данные новой позиции. Для услуги используйте строку услуги. Для кабеля на отрез задайте единицу измерения.\n3. После фактической приёмки проверьте количества и подтвердите приход. Сверьте остатки в каталоге. Ошибку в проведённом приходе исправляют корректировкой.\n\n## Запросить компенсацию\n\nОтметьте необходимость компенсации, откройте создание пакета. Проверьте текст, сумму, адресата и чеки. Отправка в Telegram требует отдельного подтверждения. Результат смотрите в [Компенсациях](#/compensations).\n\n## Документы мероприятия\n\nВ [Документах](#/documents) лежат рабочие письма, приказы на вынос и заявки в деканат или УРМ. Откройте черновик, дополните текст, проверьте получателя и выгрузите файл. После фактической отправки отметьте её и внесите полученный ответ.\n", "parent": null}, {"id": "access", "title": "Доступ и роли", "body": "Если раздел пуст, сначала сбросьте поиск и фильтры. Затем откройте [профиль](#/profile). Проверьте учётную запись, роли, направления и доступные операции. У коллег с другими правами состав меню отличается.\n\n| Задача | Какие роли обычно нужны |\n| --- | --- |\n| Подавать свои заявки | Организатор |\n| Читать очередь звука | Участник команды и участие в «Звуке» |\n| Вести задачи звука | Те же роли и Доверенный участник |\n| Отвечать или решать | Дополнительно ответы или решения по направлению |\n| Заводить залы и технику | Склад |\n| Учитывать расходы | Закупки |\n| Управлять источниками | Интеграции |\n| Менять права людей | Администратор доступа |\n| Писать статьи | Инструкции · редактор |\n\n## Первоначальная настройка\n\nАдминистратор открывает [Центр доступа → Группы](#/iam/groups) → «Новая группа». В «Состав группы» отметьте нужных людей. В «Права в портале» выберите роли, проверьте доступные действия и сохраните. «Выбрать отдельные действия» позволяет сузить разрешения. Права из разных групп складываются.\n\nДля руководителя с доступом ко всем направлениям подойдут «Глава техгруппы» и «Доверенный участник». У главы также есть доступ к закупкам и складу. Проверьте состав группы, включая приглашённых. Для управления доступом используется отдельная роль.\n\nДождитесь «Синхронизировано» и обновите страницу. При сообщении о необходимости активации администратор сервера должен завершить импорт.\n", "parent": null}, {"id": "invite", "parent": "access", "title": "Пригласить внешнего организатора", "body": "1. В [группах](#/iam/groups) заведите «Внешние организаторы». Выберите только роль «Организатор». Оставьте пустым список коллекций Vaultwarden.\n2. Нажмите **Пригласить**, укажите адрес. Для известных доменов портал предложит сервис входа. Для остальных укажите Google или Mail.ru вручную.\n3. Сразу выберите группу. Сверьте предварительный список ролей и коллекций. Приглашение также создаётся в организации Vaultwarden, даже когда список коллекций пуст. Это общий допуск через Authentik.\n4. Подтвердите и проверьте вкладку **Приглашения**. После сверки передайте человеку адрес портала. Он должен войти через выбранный сервис с тем же адресом.\n\nНазначения хранятся до отзыва. До первого входа их можно менять в карточке приглашения. При первом входе портал может показать «Проверяем приглашение». После привязки найдите человека во вкладке «Участники».\n"}, {"id": "telegram", "parent": "access", "title": "Привязать Telegram и вступить в чат", "body": "В [профиле](#/profile) нажмите «Привязать Telegram». Откройте одноразовую ссылку под нужной учётной записью Telegram, запустите бота и подтвердите привязку. Если ссылка истекла, начните из профиля заново.\n\nЕсли администратор подключил общие чаты, рядом с доступным чатом появится «Вступить». Перейдите по ссылке и подайте запрос. Бот сверит привязку и право на чат. Ник Telegram указывать не требуется.\n\nВнутренние обсуждения и сообщения организатору описаны в разделе [Переписка](#/guide/discuss). Если в профиле кнопка привязки отсутствует, проверьте, подключён ли бот, и спросите про право на привязку.\n"}, {"id": "editing", "title": "Как написать свою инструкцию", "body": "Откройте нужный раздел и нажмите **Новая страница**. Выберите родительскую страницу. «Верхний уровень» создаёт самостоятельный раздел. У каждой страницы может быть своё дерево подразделов.\n\n1. Напишите короткий заголовок, например «Проверка радиомикрофонов».\n2. Добавьте заголовки разделов, нумерованные шаги и ожидаемый результат. Используйте панель редактора или Markdown.\n3. Выберите «Предпросмотр». Проверьте ссылки и нажмите «Сохранить». Для ссылки коллеге скопируйте адрес открытой страницы.\n4. Для переноса откройте «Изменить», смените родительскую страницу и сохраните. Дочерние страницы переедут вместе с ней. Ссылки сохранятся.\n\nОткройте «История», чтобы прочитать прошлую редакцию. «Восстановить текст» создаст новую версию с прежним заголовком и текстом на текущем месте. Если кто-то успел изменить текст, скопируйте свои правки и сверьтесь с новой редакцией.\n\n## Кто может писать\n\nВсе пользователи портала могут читать инструкции. Если вы администратор, в [Центре доступа](#/iam/groups) выберите группу авторов и роль «Инструкции · редактор». Для технической документации есть отдельные роли «Разработчикам · чтение» и «Разработчикам · редактор». Роль «Интеграции» включает чтение технических статей. Глава может редактировать оба раздела.\n\nЕсли вы ограничили действия группы, откройте «База знаний» и отметьте, может ли группа создавать и править статьи. Сохраните группу и дождитесь синхронизации. Вставляйте ссылки на хранилище вместо паролей и токенов.\n", "parent": null}], "dev": [{"id": "dev-start", "title": "Карта проекта", "body": "Здесь собраны инструкции для тех, кто меняет и обслуживает портал. Повседневные сценарии — в [руководстве пользователя](#/guide).\n\n## С чего начать\n\n- [Поднять демостенд, прогнать тесты и обновить сервер](#/dev/deploy).\n- [Проследить путь запроса и проверить IAM](#/dev/iam).\n- [Вызвать API и изменить задачу](#/dev/api).\n- [Подключить внешний источник](#/dev/sources).\n- [Расширить базу знаний](#/dev/wiki).\n- [Проверить реализацию исходного плана](#/dev/coverage).\n\n## Что за что отвечает\n\n| Узел | Входная точка | Назначение |\n| --- | --- | --- |\n| web | `portal/main.py` | HTTP, браузер, OIDC, файлы, OpenAPI |\n| worker | `portal/cli.py` | Фоновые работы, синхронизация источников и доставка |\n| iam | `iam/agent.py` | Сверка назначений Authentik и Vaultwarden |\n| telegram | `portal/telegram_poll.py` | Получение событий при long polling |\n| runner | `runner/` | Изолированный запуск внешних Python-адаптеров |\n| db | `migrations/` | PostgreSQL и журнал миграций |\n\nИнтерфейс написан на JavaScript с ES-модулями. Маршруты задаёт `portal/static/app.js`. Рабочие экраны находятся в `work.js` и `store.js`. Компоненты форм, запросы и отрисовка используют `ui.js`. Для изменения текста интерфейса пересобирают образ портала.\n", "parent": null}, {"id": "deploy", "title": "Запуск и обновление", "body": "## Локальный стенд\n\nВ отдельной распакованной копии проекта соберите образы из исходников. Демонстрационный режим имеет собственный проект, БД и тестовых людей.\n\n```bash\nsh ops/build-images.sh portal\nsh ops/build-images.sh postgres\npython3 ops/init.py --demo\ndocker compose --env-file .env.demo up -d --no-build\n```\n\nОткройте http://127.0.0.1:8090 и сравните «Глава техгруппы», «Новый участник» и «Организатор». В Python-окружении с зависимостями проекта запустите `python -m unittest discover -s tests -t .`. Для прогона на временных схемах PostgreSQL задайте `PORTAL_TEST_PG_URL` тестовой базы.\n\n## Сервер\n\nCompose получает собранные образы из Docker Hub. Установленная конфигурация лежит в `/home/texgroup/texgroup-portal`. Проверьте `sudo docker compose ps` и `sudo docker compose config --services`. В `.env` заданы выбранные подключения Compose и имена образов. Секреты монтируются из файлов.\n\n[Откройте инструкцию по обновлению](#/dev/upgrade). При обновлении с 1.7.2 опубликуйте `skabrits/texgroup-portal:1.8.0`, сохраните резервную копию БД, смените `PORTAL_IMAGE` и запустите сервис `migrate` перед обновлением web и worker. Точная последовательность и откат описаны в `DEPLOY.md` архива. Повторный импорт групп для обновления интерфейса не требуется.\n\nПроверьте `/healthz`, версию в [OpenAPI](/api/v1/openapi.json), затем вход в профиль и страницу инструкций. Тестовую правку сохраните на стенде и проверьте после перезапуска.\n", "parent": null}, {"id": "upgrade", "parent": "deploy", "title": "Обновление с 1.7.2 до 1.8.0", "body": "Эти шаги подходят для работающего портала 1.7.2 с запущенной синхронизацией IAM. Для установки нужны один новый образ и миграция 009. Повторный импорт групп не требуется.\n\n## Сборочная машина\n\nРаспакуйте архив. В каталоге `texgroup-portal` выполните обе команды по очереди под своей учётной записью Docker Hub.\n\n```bash\nsh ops/build-images.sh portal\ndocker push skabrits/texgroup-portal:1.8.0\n```\n\n## Servachok\n\nВыполняйте в Bash от пользователя `texgroup`. Блок проверяет текущую версию, скачивает образ, сохраняет копии БД и .env в закрытой папке, проверяет оглавление дампа и запускает миграцию. Затем Compose обновляет web, worker и подключённый через Compose обработчик Telegram. При ошибке блок останавливается на текущем шаге.\n\n```bash\n(\n  set -euo pipefail\n  umask 077\n  cd /home/texgroup/texgroup-portal\n  sudo grep -Fx 'PORTAL_IMAGE=skabrits/texgroup-portal:1.7.2' .env\n  sudo docker compose config --quiet\n  services=$(sudo docker compose config --services)\n  apps=(web worker)\n  if grep -Fxq telegram \u003c\u003c\u003c \"$services\"; then\n    apps+=(telegram)\n  fi\n  sudo docker pull skabrits/texgroup-portal:1.8.0\n\n  backup=$(mktemp -d /home/texgroup/before-portal-180.XXXXXXXX)\n  echo \"Копия БД и .env в $backup\"\n  sudo cp -p .env \"$backup/portal.env\"\n  sudo docker compose exec -T db pg_dump -U postgres -d texgroup -Fc > \"$backup/portal.dump\"\n  sudo docker compose exec -T db pg_restore -l \u003c \"$backup/portal.dump\" > \"$backup/contents.txt\"\n\n  sudo sed -i 's|^PORTAL_IMAGE=skabrits/texgroup-portal:1\\.7\\.2$|PORTAL_IMAGE=skabrits/texgroup-portal:1.8.0|' .env\n  sudo grep -Fx 'PORTAL_IMAGE=skabrits/texgroup-portal:1.8.0' .env\n  sudo docker compose run --rm --no-deps --pull never -T migrate\n  sudo docker compose up -d --no-deps --no-build --pull never --wait --wait-timeout 180 \"${apps[@]}\"\n  sudo docker compose ps\n  sudo docker compose exec -T db psql -U postgres -d texgroup -c 'SELECT space, count(*) FROM wiki_pages GROUP BY space'\n)\n```\n\nПри первом запуске ожидаются 16 строк в `guide` и 11 в `dev`. Откройте портал, обновите вкладку. На рабочем столе появятся **С чего начать** и **Открыть канбан**. Проверьте «Инструкции» и раздел «Разработчикам» с правами главы.\n\n## Если выполнение прервалось\n\nПосмотрите последнюю команду и `sudo docker compose ps -a`. При сбое миграции после замены тега устраните причину и повторите команду `migrate`, затем `up` с нужными сервисами. Повторная миграция сохраняет отредактированные страницы.\n\nДля возврата к предыдущему интерфейсу в каталоге проекта верните через `sudoedit .env` строку `PORTAL_IMAGE=skabrits/texgroup-portal:1.7.2` и выполните `sudo docker compose up -d --no-deps --no-build --wait web worker telegram`. Уберите `telegram`, если этот сервис отсутствует. Миграция 009 добавляет таблицу, которую предыдущая версия игнорирует. Откат интерфейса возможен без восстановления БД.\n\n## Управление после обновления\n\nДля обычного перезапуска используйте `sudo docker compose restart web worker`. Команды мастера `proxy` и `chats` проверяют параметры .env. Для этих команд возьмите обновлённый файл `ops/texgroup-install.py` из архива. Он распознаёт установленную 1.7.2 с обновлённым тегом портала. Запускайте из каталога распакованных исходников на сервере командой `sudo python3 -I ops/texgroup-install.py chats` или `sudo python3 -I ops/texgroup-install.py proxy`.\n"}, {"id": "data", "parent": "deploy", "title": "Данные, миграции и восстановление", "body": "`portal/db.py` открывает транзакции PostgreSQL, а в локальном деморежиме допускает SQLite. Пишущие транзакции сериализованы блокировкой PostgreSQL. В `records` лежат предметные записи с полями `kind`, `owner`, `project`, `directions` и `version`. Таблица `history` содержит снимки, `audit` — журнал, `outbox` — доставки, `receipts` — результат повторяемых запросов.\n\n## Изменение схемы\n\nДобавляйте следующий по номеру SQL-файл в `migrations/`. Учитывайте, что `migrate()` делит SQL по точке с запятой. Заполняйте производные данные в той же транзакции. Проверьте пустую схему, схему предыдущего релиза и повторный запуск мигратора.\n\n## Что копировать\n\nСохраните дамп БД, файловый том с вложениями, конфигурацию, секреты и состояние IAM. Для удалённых вложений требуется копия соответствующего хранилища. Инструмент `ops/portalctl.py` поддерживает резервное копирование и проверочное восстановление. Проверьте параметры текущего проекта и подключённые файлы Compose перед запуском. Восстановление сначала проверяйте на изолированных томах.\n\nЕсли обновление оборвалось после миграции 009, данные инструкций уже могут быть в БД. Проверьте `schema_migrations` и журнал мигратора. Миграция 009 добавляет таблицу и начальные статьи, совместима с прежними рабочими записями.\n"}, {"id": "iam", "title": "Вход, IAM и проверки прав", "body": "Для портала в Authentik используется собственный OIDC-клиент. Публичный callback — `https://texgroup.duckdns.org/auth/callback`. Сопоставление личности использует issuer и subject. При управляемом IAM учитывается связанный UUID. Фактические роли и операции сессии видны в [профиле](#/profile) и [ответе /me](/api/v1/me).\n\n## Путь назначения\n\n1. Веб-клиент получает `GET /api/v1/iam` и отправляет изменение с `revision` и ключом повтора в `POST /api/v1/iam/commands`.\n2. `portal/iam.py` проверяет делегирование и сохраняет желаемое состояние. `iam/agent.py` сверяет его с Authentik и Vaultwarden и публикует подтверждённую версию.\n3. `permissions.grants` сопоставляет желаемые и опубликованные права внутри каждой группы и затем объединяет их. Для операций также проверяются тип учётной записи, доверие, доступ к разделу, направления и конкретная запись.\n\n## Если кнопка исчезла\n\nПроверьте в `/api/v1/me` поля `resources`, `actions`, `directions` и `decision_directions`. В центре доступа сравните номер ожидающей и подтверждённой версии. `iam_admin` разрешает администрирование центра. Для создания задач проверьте `task.save`, для выдачи — `stock.take`. Управление шаблонами прав описано в `docs/iam.md`.\n\n## Приглашения\n\nГруппы задаются сразу при приглашении. Текущий агент создаёт приглашение также в Vaultwarden даже для внешнего организатора. Связь с новой учётной записью устанавливается после входа. Проверьте `tests/test_iam.py` и `tests/test_group_operations.py` перед изменением протокола.\n", "parent": null}, {"id": "links", "parent": "iam", "title": "Ссылки на сервисы и Fusion", "body": "В `config/portal.yaml` веб-сервиса перечислены карточки `services`. Строку нужно добавить в существующий список. Образец ниже использует условный адрес, замените его адресом своего защищённого шлюза.\n\n```yaml\n- name: Fusion 360\n  url: https://gateway.example.org\n  icon: box\n  order: 20\n  groups: [fusion-launch]\n```\n\nПосле загрузки конфигурации веб-процессом в ролях IAM появляется «Ссылки · Fusion 360 (fusion-launch)». Назначьте её нужной группе. В `GET /api/v1/me` проверьте `services` у двух разных пользователей.\n\nКарточка отвечает за видимость ссылки. Для доступа по прямому URL отдельный шлюз проверяет пользователя и членство через Authentik ForwardAuth. Используйте фактическое имя связанной группы в Authentik. У новых групп портала оно получает префикс `vw-`. У импортированных групп имя может содержать UUID.\n\nРабочий стол Fusion, шлюз очереди и ForwardAuth разворачиваются отдельно. В базовый Compose 1.8.0 они не входят.\n"}, {"id": "api", "title": "REST API и примеры", "body": "Откройте [интерактивную документацию](/api/v1/docs) или [схему OpenAPI](/api/v1/openapi.json). Для интеграции выпустите в профиле ограниченный API-ключ. Токен передаётся в заголовке Authorization по HTTPS. Разрешения ключа ограничены правами владельца.\n\n## Получить задачи\n\n```bash\ncurl --fail --silent --show-error \\\n  -H \"Authorization: Bearer $TEXGROUP_TOKEN\" \\\n  https://texgroup.duckdns.org/api/v1/tasks\n```\n\n## Сменить статус\n\nИспользуйте `POST /api/v1/commands/task.save` и текущую версию записи. Для новой операции выберите новый `Idempotency-Key`, при сетевом повторе сохраните тот же ключ и тело. Пример полей для существующей задачи:\n\n```json\n{\"id\":\"ID_FROM_GET\",\"title\":\"Проверить микрофоны\",\"status\":\"doing\",\"version\":3}\n```\n\nПри 409 перечитайте запись и сравните версии. При 403 проверьте права на раздел, направление и действие. При 422 сверьте поля со схемой. В браузере `command()` из `portal/static/ui.js` добавляет ключ и сбрасывает кеш.\n\n## Изменить трекер\n\nКлиентские представления используют `GET /api/v1/tasks`. В `portal/static/board.js` собраны колонки и карточки. Рабочий экран `work.js` передаёт обработчик сохранения через API. В учебном примере `tour.js` меняет состояние только в памяти вкладки. Обновление проходит через `portal/commands.py` и `portal/work.py`. Закрытие задачи освобождает невыданное из связанных броней. Связи с мероприятием и поведение шаблонов проверяют `tests/test_links.py` и `tests/test_acceptance_extra.py`. Для новой операции обновите матрицу прав, серверную команду, схему, интерфейс и проверки отказа.\n", "parent": null}, {"id": "wiki", "parent": "api", "title": "API базы знаний и версии", "body": "`portal/wiki.py` обслуживает авторизованные сессии пользователей портала. Внешние API-токены и служебные учётные записи исключены. Доступ к инструкциям есть у вошедших пользователей, к разработческой части — у главы, роли «Интеграции» и специальных ролей разработчиков. Редактировать могут глава и редакторы своего раздела в пределах разрешённых действий.\n\n| Метод | Назначение |\n| --- | --- |\n| `GET /api/v1/wiki/guide?page=tasks` | Статья, дерево, права и список версий |\n| `GET /api/v1/wiki/dev?page=api&version=1` | Выбранная редакция вместе с актуальной |\n| `GET /api/v1/wiki/guide/search?q=QR` | Поиск в доступном пространстве |\n| `POST /api/v1/wiki/guide` | Новая страница или изменение |\n\nПри создании передайте `key`, `title`, `body` и `parent`. Родитель верхнего уровня равен `null`. При редактировании дополните тело полями `id` и `version`. Запрос из браузера должен приходить с ожидаемым Origin. При одновременной правке сервер отклоняет устаревшую версию.\n\nНачальные статьи хранятся в `portal/handbook`. Миграция 009 создаёт страницы один раз. Дальнейшие правки, положение в дереве и версии хранятся в БД. При изменении начальных текстов для действующих серверов нужна отдельная миграция с учётом пользовательских изменений. Вывод Markdown проходит через разрешённые элементы в `portal/static/markdown.js`.\n"}, {"id": "sources", "title": "Адаптеры и внешние источники", "body": "Откройте [Источники данных](#/sources). Задайте область видимости, доступные сущности и действия. Сначала проверьте тестовый источник в режиме предпросмотра. После синхронизации проверьте [Внешние записи](#/external) под учёткой с ограниченными правами.\n\n## Python-адаптер\n\nИнтерфейс версии 1 принимает настройки, курсор и функцию сетевого доступа. Упрощённый пример для стенда:\n\n```python\nAPI_VERSION = 1\n\ndef pull(config, cursor, fetch):\n    return {\n        \"records\": [{\n            \"entity\": \"equipment\", \"external_id\": \"mixer-1\", \"version\": 1,\n            \"data\": {\"title\": \"Микшер\", \"category\": \"venue\", \"unit\": \"шт.\"}\n        }],\n        \"complete\": True, \"cursor\": \"1\"\n    }\n```\n\nПолный пример `adapters/demo.py` обрабатывает изменения. Сохраняйте внешний ID при переименовании. Для инкрементальной порции используйте `complete: false`. Передавайте удаление через `deleted`. Изолированное исполнение загружаемого кода требует runner. Проверяйте версию файла перед активацией.\n\n## Календари\n\nПоддерживаются ICS и CalDAV. Настройки влияния внешних событий на доступность помещения и видимость сведений разбираются в `docs/calendar.md`. Проверьте перенос, отмену, приватное событие и повторный импорт. Выгрузка в CalDAV требует отдельной настройки и права экспорта.\n", "parent": null}, {"id": "delivery", "parent": "sources", "title": "Доставка, Telegram и вебхуки", "body": "Для long polling работает отдельный процесс Telegram. Уточняйте выбранный режим в установленном Compose. Привязка пользователя выполняется через [профиль](#/profile) и подтверждение в боте. Права на решения проверяются повторно при обработке нажатия. При настройке маршрутов сначала проверьте личную доставку, затем тему одного направления.\n\nВ [очереди доставки](#/jobs) проверьте состояние и число попыток. При неопределённом результате отправки сначала проверьте получателя и целевой чат. Если сообщение уже дошло, зафиксируйте доставку. Иначе подтвердите повтор после проверки.\n\nДля `POST /hooks/sources/{ident}` требуются настроенный секрет источника и заголовки `X-Timestamp`, `X-Delivery-Id` и `X-Signature`. Обрабатывайте точные байты запроса. Повтор с прежним ID и тем же содержимым распознаётся как дубликат. Для исходящих подписок отправка происходит после фиксации операции. Примеры находятся в `docs/links-and-automation.md`.\n"}, {"id": "coverage", "title": "Что проверять при приёмке", "body": "Это карта исходного плана. Наличие кода и прохождение локального теста ещё требуют проверки подключённых сервисов на рабочем стенде.\n\n| Область | Где искать реализацию | Проверка на стенде |\n| --- | --- | --- |\n| Вход и IAM | `identity.py`, `iam.py`, `iam/agent.py` | Вход через оба провайдера, приглашение, отзыв, коллекции |\n| Склад | `stock.py`, `checkout.js` | Сканирование с двух телефонов, выдача одним человеком, возврат другим |\n| Заявки и календарь | `events.py`, `annual.py`, `adapters/calendar_feed.py` | Перенос, репетиция, конфликт и сверка реального календаря |\n| Переписка | `telegram.py`, `delivery.py` | Участник читает, доверенный отвечает, внутренний текст остаётся в группе |\n| Задачи | `work.py`, `work.js`, `links.py` | Канбан, сроки, исполнители, ручные правки после переноса события |\n| Закупки и документы | `work.py`, `files.py` | Приёмка без дубля, квитанция, адресат и выгрузка |\n| Архитектура и настройки | `config/portal.yaml`, `db.py`, `files.py`, `delivery.py` | Вложения, повтор фонового задания, хранение версий и очередь |\n| API и внешние системы | `sources.py`, `changes.py`, `runner/` | Курсор, приватная запись, повтор вебхука и запрет лишней операции |\n| Поставка и приёмка | `compose*.yaml`, `ops/` | Запуск из реестра и пробное восстановление на изолированном проекте |\n\n## Как проверить задачи\n\nВ [учебном примере](#/tour/tasks) потренируйтесь без записи в базу. На тестовом стенде создайте задачу со сроком, назначьте себя, добавьте чек-лист, комментарий и файл. Перенесите её в работу и обновите страницу. Проверьте задачу в списке, на доске и таймлайне. Откройте со второй учётной записи, имеющей только чтение. Снимите обе даты и убедитесь, что задача попала в область «Задачи без дедлайна». Создайте вторую задачу из мероприятия и проверьте связь по фильтру.\n\nДля шаблонов возьмите заявку со звуком, примите её и проверьте связанные задачи. Измените исполнителя вручную. После переноса мероприятия убедитесь, что ручное назначение сохранилось. На стенде проверьте согласование в реальном чате, если команда использует Telegram.\n\nПеречень сценариев приёмки находится в `docs/acceptance.md`. Отдельный Fusion Gateway, внешний рабочий стол Fusion, доступ внешнего организатора без приглашения в Vaultwarden и анонимная форма в базовую поставку не входят. Nextcloud, Mattermost и Telegram требуют настройки своих подключений.\n", "parent": null}]};
+
+session.me = {wiki:{guide:{},dev:{}},permissions:["*"],actions:["request.approve"],iam_admin:true};
+async function api(path) {
+    const p = new URL(path, "https://texgroup.duckdns.org");
+    const key = p.pathname.split("/")[4];
+    const rows = books[key];
+    const query = p.searchParams.get("q");
+    if (query) {
+        const term = query.toLocaleLowerCase("ru");
+        const result = [];
+        for (const row of rows) {
+            const index = row.body.toLocaleLowerCase("ru").indexOf(term);
+            if (index<0 && !row.title.toLocaleLowerCase("ru").includes(term)) continue;
+            const start=Math.max(0,index-40);
+            result.push({...row,snippet:row.body.substring(start,start+145)});
+        }
+        return result;
+    }
+    const page=rows.find(item => item.id===p.searchParams.get("page")) || rows[0];
+    return {tree:rows,page,rights:{create:false,edit:false}};
+}
+const output = document.querySelector("#content");
+async function display() {
+    const [,space,id=""] = location.hash.split("/");
+    const nodes = ["guide","dev"].includes(space) ? await wikiPage(space,id) : tourPage(id);
+    output.replaceChildren(...nodes.flat(Infinity).filter(x=>x instanceof Node));
+    document.title=output.querySelector("h1").textContent+" · TeXgroup";
+    for (const a of document.querySelectorAll("#top a")) {
+        a.classList.toggle("chosen", a.hash === "#/"+(space || "tour"));
+    }
+    scrollTo(0,0);
+}
+function openPortal(anchor) {
+    let path=anchor.getAttribute("href") || "";
+    if (path.startsWith("#/") && !/^#\/(guide|dev|tour)(\/|$)/.test(path)) {
+        if (path === "#/board") path="#/tasks";
+        path="/"+path;
+    }
+    if (path[0]==="/" && path[1]!=="/") {
+        anchor.href="https://texgroup.duckdns.org"+path;
+        anchor.target="_blank";
+        anchor.rel="noopener noreferrer";
+    }
+}
+const watcher=new MutationObserver(changes=>{
+    for (const change of changes) {
+        for (const node of change.addedNodes) {
+            if (!(node instanceof Element)) continue;
+            if (node.matches("a")) openPortal(node);
+            node.querySelectorAll("a").forEach(openPortal);
+        }
+    }
+});
+watcher.observe(output,{childList:true,subtree:true});
+window.addEventListener("hashchange",display);
+display();
+</script>
+<!--
+# License information
+
+## Contribution License Agreement
+
+If you contribute code to this project, you are implicitly allowing your code
+to be distributed under the MIT license. You are also implicitly verifying that
+all code is your original work. `</legalese>`
+
+## Marked
+
+Copyright (c) 2018+, MarkedJS (https://github.com/markedjs/)
+Copyright (c) 2011-2018, Christopher Jeffrey (https://github.com/chjj/)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+## Markdown
+
+Copyright © 2004, John Gruber
+http://daringfireball.net/
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met:
+
+* Redistributions of source code must retain the above copyright notice, this list of conditions and the following disclaimer.
+* Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimer in the documentation and/or other materials provided with the distribution.
+* Neither the name “Markdown” nor the names of its contributors may be used to endorse or promote products derived from this software without specific prior written permission.
+
+This software is provided by the copyright holders and contributors “as is” and any express or implied warranties, including, but not limited to, the implied warranties of merchantability and fitness for a particular purpose are disclaimed. In no event shall the copyright owner or contributors be liable for any direct, indirect, incidental, special, exemplary, or consequential damages (including, but not limited to, procurement of substitute goods or services; loss of use, data, or profits; or business interruption) however caused and on any theory of liability, whether in contract, strict liability, or tort (including negligence or otherwise) arising in any way out of the use of this software, even if advised of the possibility of such damage.
+
+--></body></html>

@@ -1,10 +1,11 @@
-name: techgroup-acceptance
+name: texgroup-acceptance
 services:
   db:
-    image: postgres:16
+    image: ${POSTGRES_IMAGE:-skabrits/texgroup-postgres:16-1.2.0}
     environment:
       POSTGRES_USER: acceptance
       POSTGRES_DB: acceptance
+      PGDATA: /var/lib/postgresql/data/test
       POSTGRES_HOST_AUTH_METHOD: trust
     tmpfs:
       - /var/lib/postgresql/data
@@ -15,14 +16,15 @@ services:
       timeout: 3s
       retries: 30
   acceptance:
-    build: .
+    image: ${PORTAL_IMAGE:-skabrits/texgroup-portal:1.8.0}
     environment:
       PORTAL_TEST_PG_URL: postgresql://acceptance@db/acceptance
-    command: ["python", "-m", "unittest", "-v", "tests.test_portal", "tests.test_acceptance_extra", "tests.test_links"]
+    command: ["python", "-m", "unittest", "-v", "tests.test_portal", "tests.test_acceptance_extra", "tests.test_links", "tests.test_iam", "tests.test_group_operations", "tests.test_telegram"]
     depends_on:
       db: {condition: service_healthy}
     volumes:
       - ./tests:/app/tests:ro
+      - ./iam:/app/iam:ro
     networks: [test]
 networks:
   test:

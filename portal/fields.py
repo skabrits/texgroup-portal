@@ -50,7 +50,7 @@ def directions(value):
 
 
 def urls(value):
-    require(isinstance(value,list) and len(value)<=30,"Ожидается список ссылок")
+    require(isinstance(value,list),"Ожидается список ссылок")
     for url in value:
         require(isinstance(url,str) and urlsplit(url).scheme in {"https","http"} and len(url)<2048,"Некорректная ссылка")
     return value

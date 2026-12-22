@@ -567,6 +567,21 @@ time,.numeric {
   margin-top:.15rem
 }
 
+.role-setup {
+  display:flex;
+  align-items:center;
+  flex-wrap:wrap;
+  gap:1rem;
+  margin-bottom:1rem;
+  padding:1.15rem 1.35rem;
+  border-radius:var(--r);
+  background:#e3efea;
+  color:var(--green)
+}
+
+.role-setup>div {flex:1 1 25rem}
+.role-setup p {margin-top:.35rem;font-size:.93rem;line-height:1.45}
+
 .agenda-banner {
   display:grid;
   grid-template-columns:auto 1fr auto;
@@ -1452,6 +1467,7 @@ time,.numeric {
 
 #notices {
   position:fixed;
+  pointer-events:none;
   bottom:1rem;
   right:1rem;
   z-index:32;

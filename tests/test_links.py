@@ -78,9 +78,10 @@ class CrossLinks(PortalFixture):
         arg={"id":r["event"]}
         with patch("portal.stock.now",return_value=START):
             self.cmd("store","stock.issue",{"id":b["id"],"qty":1})
-        self.cmd("chief","event.archive",arg,409)
-        self.cmd("store","stock.return",{"id":b["id"],"qty":1})
         self.cmd("chief","event.archive",arg)
+        self.assertEqual(self.get("store","bookings/"+b["id"])["status"],"issued")
+        self.cmd("chief","event.delete",arg,409)
+        self.cmd("store","stock.return",{"id":b["id"],"qty":1})
         self.assertEqual(self.get("chief","requests/"+pending["id"])["status"],"superseded")
         task=self.project(r["id"],"tasks")[0]
         self.assertEqual(task["status"],"archived")
@@ -111,10 +112,11 @@ class CrossLinks(PortalFixture):
         self.cmd("chief","task.save",{"id":task["id"],"project":other["id"]},409)
         with patch("portal.stock.now",return_value=START):
             self.cmd("store","stock.issue",{"id":b["id"],"qty":1})
-        self.cmd("chief","task.save",{"id":task["id"],"status":"done"},409)
-        self.cmd("store","stock.return",{"id":b["id"],"qty":1})
         self.cmd("chief","task.save",{"id":task["id"],"status":"done"})
-        self.assertEqual(self.get("chief","bookings/"+b["id"])["status"],"cancelled")
+        kept = self.get("chief","bookings/"+b["id"])
+        self.assertEqual((kept["status"],kept["qty"],len(kept["instances"])),("issued",1,1))
+        self.cmd("store","stock.return",{"id":b["id"],"qty":1})
+        self.assertEqual(self.get("chief","bookings/"+b["id"])["status"],"returned")
 
     def test_consumption_cannot_break_future_reservation(self):
         item=self.cable["id"]
@@ -316,11 +318,13 @@ class CrossLinks(PortalFixture):
         self.assertEqual(rule("2024-03-30T10:00:00+00:00",2025)["start"],"2025-03-30T09:00:00+00:00")
         r=self.approve(self.apply_request())
         self.cmd("organizer","series.create",dict(id=r["event"],timezone="Nowhere/Invalid"),422)
-        self.cmd("organizer","series.create",dict(id=r["event"],years_ahead=6),422)
+        self.cmd("organizer","series.create",dict(id=r["event"],years_ahead=0),422)
         key=self.cmd("organizer","token.create",dict(name="Без создания",entities=["series","events","requests"],operations=["series.create"]))
         denied=self.browsers["organizer"].post("/api/v1/commands/series.create",headers={"Authorization":"Bearer "+key["token"]},json={"id":r["event"]})
         self.assertEqual(denied.status_code,403)
         self.assertEqual(self.get("organizer","series"),[])
+        series = self.cmd("organizer","series.create",dict(id=r["event"],years_ahead=6, through_year=2200))
+        self.assertEqual(len(series["editions"]),7)
 
     def test_edit_directions_and_attachments(self):
         draft=self.apply_request()

@@ -10,7 +10,13 @@
 backups
 runtime
 secrets
+config/runner/
 *.sqlite*
 *.zip
 *.dump
 *.tar*
+
+var/
+**/vw-iam-state
+**/credentials.json
+**/vw-data

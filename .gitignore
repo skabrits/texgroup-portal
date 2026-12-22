@@ -2,6 +2,7 @@
 !.env.example
 runtime/
 secrets/
+config/runner/
 .backups/
 backups/
 var/

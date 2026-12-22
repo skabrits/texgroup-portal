@@ -89,7 +89,7 @@ def regular_job(path):
 def container_args(image, sock_file, owner):
     return [
         "docker", "run", "--rm", "-i", "--pull=never",
-        "--name", "techgroup-adapter-" + owner, "--label", "techgroup.runner.owner=" + owner,
+        "--name", "texgroup-adapter-" + owner, "--label", "texgroup.runner.owner=" + owner,
         "--init", "--network=none", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
         "--user=65532:65532", "--log-driver=none", "--pids-limit=16", "--cpus=0.5",
         "--memory=128m", "--memory-swap=128m", "--ulimit=cpu=25:26", "--ulimit=nofile=64:64",
@@ -101,7 +101,7 @@ def container_args(image, sock_file, owner):
 
 def clear_owned_container(owner):
     query = subprocess.run(["docker", "ps", "-aq", "--no-trunc",
-                            "--filter", "label=techgroup.runner.owner=" + owner],
+                            "--filter", "label=texgroup.runner.owner=" + owner],
                            capture_output=True, timeout=8, check=True)
     for item in query.stdout.decode("ascii").split():
         if len(item) == 64 and all(char in "0123456789abcdef" for char in item):
@@ -227,8 +227,8 @@ def main():
     parser.add_argument("--slot", required=True, type=valid_slot)
     parser.add_argument("--spool", type=Path, required=True)
     parser.add_argument("--policy", type=Path, required=True)
-    parser.add_argument("--socket-root", type=Path, default=os.getenv("RUNTIME_DIRECTORY", "/run/techgroup-adapters"))
-    parser.add_argument("--image", default="techgroup-adapter:1")
+    parser.add_argument("--socket-root", type=Path, default=os.getenv("RUNTIME_DIRECTORY", "/run/texgroup-adapters"))
+    parser.add_argument("--image", default="skabrits/texgroup-adapter:1.2.0")
     parser.add_argument("--once", action="store_true")
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()

@@ -3,7 +3,7 @@ services:
   web:
     networks:
       proxy:
-        aliases: ["techgroup-web"]
+        aliases: ["texgroup-web"]
       backend: {}
       outgoing: {}
 networks:

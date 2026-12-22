@@ -9,16 +9,18 @@
 ```bash
 python3 ops/init.py --demo
 docker compose --env-file .env.demo config --quiet
-docker compose --env-file .env.demo up -d --build
+docker compose --env-file .env.demo up -d --no-build
 curl -fsS http://127.0.0.1:8090/healthz
 docker compose --env-file .env.demo ps -a
 ```
 
 Откройте [демонстрационный кабинет](http://127.0.0.1:8090). Выберите пользователя организатора для создания заявки, затем главу для рассмотрения и сотрудника склада для выдачи. Файл `.env.demo` задаёт отдельное имя проекта, порт, тома и секреты. Мигратор создаёт демонстрационные учётные записи и оборудование. Для остановки используйте `docker compose --env-file .env.demo down`. Сохранённые данные снова откроются после `up -d`. Демо-вход разрешает выбрать любую тестовую роль, поэтому оставьте привязку порта к `127.0.0.1`.
 
-## Собственный сервер
+## Автономная установка с внешним управлением ролями
 
-1. Распакуйте исходники, например в `/opt/techgroup`. Выполните из этого каталога:
+Для установки на servachok следуйте [инструкции перехода](../DEPLOY.md). Следующий раздел использует PORTAL_IAM=0 и права из существующих групп Authentik.
+
+1. Распакуйте исходники, например в `/opt/texgroup`. Выполните из этого каталога:
 
    ```bash
    python3 ops/init.py
@@ -28,23 +30,23 @@ docker compose --env-file .env.demo ps -a
 
    Первая команда создаёт отсутствующие файлы, 256-битные случайные ключи для приложения, PostgreSQL и подписи Telegram. Повторный запуск сохраняет имеющиеся значения. Введите секрет отдельного OIDC-клиента и токен технической учётной записи с правом чтения групп по [инструкции Authentik](integrations.md). Путь к файлам настраивается через `SECRETS_DIR`. Родительский каталог секретов имеет права `0700`. Файлы смонтированы адресно и читаются под контейнерными UID PostgreSQL и портала. После замены файлов через `--set-secret` пересоздайте читателей, поскольку Docker привязывает файл к контейнеру при создании.
 
-2. Укажите в `.env` значения `PUBLIC_URL` с HTTPS, `OIDC_ISSUER`, `OIDC_CLIENT_ID` и порт. `PUBLIC_URL` — внешний origin без префикса пути. Для провайдера задайте strict redirect `https://ваш-домен/auth/callback`. Установите `APP_MODE=production`. Отредактируйте `config/portal.yaml`: названия групп, направления, URL сервисов, правила складов, шаблоны и помещения. Через `PORTAL_CONFIG_HOST` можно монтировать отдельную рабочую копию YAML вне Git. Секрет находится в смонтированном файле или переменной окружения. Имена необязательных переменных для интеграций добавляются в `runtime/integrations.env` с правами `0600`. Для каждой интеграции смотрите описание её настроек.
+2. Укажите в `.env` значения `PUBLIC_URL` с HTTPS, `OIDC_ISSUER`, `OIDC_CLIENT_ID` и порт. `PUBLIC_URL` — внешний origin без префикса пути. Для провайдера задайте strict redirect `https://ваш-домен/auth/callback`. Установите `APP_MODE=production` и `PORTAL_IAM=0` для автономного режима. Отредактируйте `config/portal.yaml`: названия групп, направления, URL сервисов, правила складов, шаблоны и помещения. Через `PORTAL_CONFIG_HOST` можно монтировать отдельную рабочую копию YAML вне Git. Секрет находится в смонтированном файле или переменной окружения. Имена необязательных переменных для интеграций добавляются в `runtime/integrations.env` с правами `0600`. Для каждой интеграции смотрите описание её настроек.
 
 3. Проверьте конфигурацию и запустите проект:
 
    ```bash
    docker compose config --quiet
-   docker compose build web
+   docker compose pull
    docker compose run --rm --no-deps migrate python -m portal.cli check
    docker compose up -d --no-build
    docker compose ps -a
    docker compose logs --tail=80 migrate
-   curl -fsS http://127.0.0.1:8000/healthz
+   curl -fsS http://192.168.253.73:8080/healthz
    ```
 
    Если изменили порт, подставьте его в `curl`. Ожидаемые состояния — `db` и `web` healthy, `migrate` завершился кодом 0, `worker` запущен. Порядок первого запуска определён зависимостями Compose. При старте на пустом томе PostgreSQL создаёт отдельную роль приложения, владеющую только его базой. Имя суперпользователя и пароль инициализации доступны контейнеру БД. Мигратор применяет пронумерованные SQL-файлы и добавляет отсутствующие помещения из YAML по их ID. Повтор сохраняет существующие карточки. Проверьте веб-вход с личной учётной записью.
 
-4. Для Caddy на хосте добавьте блок из [ops/Caddyfile.example](../ops/Caddyfile.example), подставьте имя и локальный порт. Для Caddy в Docker укажите имя существующей сети в `CADDY_NETWORK` в `.env`, затем запустите команды ниже. В Caddyfile используйте `reverse_proxy techgroup-web:8000`. Оставьте обычную передачу `Host`, `X-Forwarded-Proto` и заголовка Telegram webhook. Исключите параметры OAuth callback и содержимое запросов из пользовательских proxy-логов.
+4. Для Caddy на хосте добавьте блок из [ops/Caddyfile.example](../ops/Caddyfile.example), подставьте имя и локальный порт. Для Caddy в Docker укажите имя существующей сети в `CADDY_NETWORK` в `.env`, затем запустите команды ниже. В Caddyfile используйте `reverse_proxy texgroup-web:8000`. Оставьте обычную передачу `Host`, `X-Forwarded-Proto` и заголовка Telegram webhook. Исключите параметры OAuth callback и содержимое запросов из пользовательских proxy-логов.
 
    ```bash
    docker compose -f compose.yaml -f ops/proxy.compose.yaml up -d
@@ -52,7 +54,7 @@ docker compose --env-file .env.demo ps -a
 
    У отдельного домена портала собственный вход OIDC. Существующие маршруты Vaultwarden и Fusion продолжают работать со своими настройками. При работе с overlay указывайте тот же набор `-f` в последующих командах Docker Compose.
 
-5. Действительная Telegram-доставка включается переменной `TELEGRAM_ENABLED=1` после заполнения маршрутов и установки webhook. Для ввода токена бота выполните `python3 ops/init.py --set-secret bot_token`. Файл `telegram_webhook_secret` содержит значение, которое передаётся Telegram при регистрации. Для обновления настроек пересоздайте веб и worker. Закрытые группы, проверку истории, приглашения и формат OIDC claims описывает [инструкция интеграций](integrations.md).
+5. Для TeXgroup настройте [получение обновлений через прокси или напрямую](../DEPLOY.md#telegram). Для самостоятельного стенда с входящим webhook см. [отдельную инструкцию](integrations.md#2-telegram).
 
 6. Для загружаемых Python-адаптеров соберите выделенный образ и настройте хостовый supervisor по [руководству адаптеров](adapters.md). Режим включается через `RUNNER_ENABLED=1`. Для каталога очереди на хосте используйте `ops/runner-spool.compose.yaml` вместе с основным файлом и необходимыми overlay. Выдайте каталогу права согласно руководству и подключите его только после создания слотов. Основное приложение собирается и запускается с выключенным runner.
 
@@ -62,7 +64,7 @@ docker compose --env-file .env.demo ps -a
 
 ```bash
 umask 077
-SNAP=/srv/backups/techgroup/$(date -u +%Y%m%dT%H%M%SZ)
+SNAP=/srv/backups/texgroup/$(date -u +%Y%m%dT%H%M%SZ)
 python3 ops/portalctl.py backup "$SNAP"
 python3 ops/portalctl.py verify "$SNAP"
 ```
@@ -76,19 +78,19 @@ python3 ops/portalctl.py verify "$SNAP"
 Сначала сохраните на диске текущие рабочие YAML и окружение, подготовьте новую версию исходников из своего Git или архива. В примере обновляется существующая установка с именованными томами. Используйте новый тег образа для каждой поставки.
 
 ```bash
-PREUPDATE=/srv/backups/techgroup/pre-update-$(date -u +%Y%m%dT%H%M%SZ)
-python3 ops/portalctl.py update "$PREUPDATE" --image techgroup-portal:release-2
+PREUPDATE=/srv/backups/texgroup/pre-update-$(date -u +%Y%m%dT%H%M%SZ)
+python3 ops/portalctl.py update "$PREUPDATE" --image skabrits/texgroup-portal:release-2
 docker compose ps -a
-curl -fsS http://127.0.0.1:8000/healthz
+curl -fsS http://192.168.253.73:8080/healthz
 ```
 
-Скрипт собирает новый образ и проверяет его конфигурацию, сохраняет снимок предыдущей установки, применяет миграции и ждёт готовности веба. Затем включает ранее работавший worker и сохраняет новый тег в выбранном env-файле. Если миграция или запуск завершатся ошибкой, процессы записи остаются остановленными до исправления или отката. В конфигурации PostgreSQL сохраняйте ту же основную версию в пределах обновления приложения. Переход между основными версиями PostgreSQL выполняется отдельным переносом кластера.
+Скрипт скачивает готовый образ и проверяет его конфигурацию, сохраняет снимок предыдущей установки, применяет миграции и ждёт готовности веба. Затем включает ранее работавший worker и сохраняет новый тег в выбранном env-файле. Если миграция или запуск завершатся ошибкой, процессы записи остаются остановленными до исправления или отката. В конфигурации PostgreSQL сохраняйте ту же основную версию в пределах обновления приложения. Переход между основными версиями PostgreSQL выполняется отдельным переносом кластера.
 
 ## Откат и восстановление после потери сервера
 
 ```bash
 python3 ops/portalctl.py rollback "$PREUPDATE"
-curl -fsS http://127.0.0.1:8000/healthz
+curl -fsS http://192.168.253.73:8080/healthz
 docker compose ps -a
 ```
 
@@ -105,7 +107,7 @@ docker compose up -d --no-build --no-deps --force-recreate worker
 | Что проверить | Команда или экран |
 |---|---|
 | Применение миграций и состояние процессов | `docker compose ps -a`, `docker compose logs --tail=100 migrate web worker` |
-| Доступ к базе у веб-процесса | `curl -fsS http://127.0.0.1:8000/healthz` |
+| Доступ к базе у веб-процесса | `curl -fsS http://192.168.253.73:8080/healthz` |
 | Ошибки доставки, причины блокировки и неоднозначные ответы | История фоновых заданий под уполномоченной учётной записью |
 | Изменения схемы YAML | `docker compose run --rm --no-deps migrate python -m portal.cli check` |
 | Доступ восстановленной БД и целостность файлов | `python3 ops/portalctl.py verify /путь/к/снимку` |

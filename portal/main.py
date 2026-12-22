@@ -3,6 +3,7 @@ import hmac
 import io
 import json
 import os
+from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Annotated
@@ -11,15 +12,16 @@ from fastapi import FastAPI, Request, Body, File, UploadFile, Query
 from fastapi.responses import JSONResponse, Response, RedirectResponse, FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
-from . import commands, events, files, identity, sources, stock, telegram
+from . import machines, permissions, commands, events, files, iam, identity, sources, stock, telegram, wiki
 from .access import can_read, readable, present, from_row
-from .config import cfg, demo, data_dir, enabled, secret, base_url, check_runtime
+from .config import SOURCE_OPERATIONS, source_limits, cfg, demo, data_dir, enabled, secret, base_url, check_runtime
 from .db import transaction, Problem, require, digest, uid, now, pack, epoch
 
-app=FastAPI(title="Техгруппа физфака",version="1.1.0",docs_url=None,redoc_url=None,openapi_url="/api/v1/openapi.json",
+app=FastAPI(title="Техгруппа физфака",version="1.8.0",docs_url=None,redoc_url=None,openapi_url="/api/v1/openapi.json",
     description="Права владельца и области программного ключа проверяются для каждой команды. Все интервалы — ISO 8601 с часовым поясом.")
 STATIC=Path(__file__).with_name("static")
 app.mount("/static",StaticFiles(directory=STATIC),name="static")
+app.include_router(wiki.router)
 
 
 @app.exception_handler(Problem)
@@ -53,10 +55,11 @@ async def guard(request,call_next):
     response.headers["X-Content-Type-Options"]="nosniff"
     response.headers["Referrer-Policy"]="same-origin"
     response.headers["Cache-Control"]="no-store" if not request.url.path.startswith("/static/") else "no-cache"
-    response.headers["Permissions-Policy"]="camera=(), microphone=(), geolocation=()"
+    camera = "(self)" if request.url.path in {"/", "/static/index.html"} else "()"
+    response.headers["Permissions-Policy"]=f"camera={camera}, microphone=(), geolocation=()"
     if response.headers.get("content-type","").startswith("text/html"):
         response.headers["Content-Security-Policy"]=("default-src 'self'; script-src 'self' https://telegram.org; "
-            "style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; "
+            "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; "
             "frame-ancestors 'self' https://web.telegram.org https://*.telegram.org")
     return response
 
@@ -78,8 +81,8 @@ def set_session(response,value):
 
 
 @app.get("/auth/login",include_in_schema=False)
-def login():
-    with transaction() as s: url,state=identity.login_url(s)
+def login(equipment:str="", room:str="", page:str=""):
+    with transaction() as s: url,state=identity.login_url(s, equipment, room, page)
     response=RedirectResponse(url,303)
     response.set_cookie("oidc_state",state,max_age=300,secure=not demo(),httponly=True,samesite="lax",path="/auth/callback")
     return response
@@ -87,20 +90,22 @@ def login():
 
 @app.get("/auth/callback",include_in_schema=False)
 def callback(request:Request,code:str,state:str):
-    with transaction() as s: value=identity.callback(s,code,state,request.cookies.get("oidc_state",""))
-    response=set_session(RedirectResponse("/",303),value)
+    with transaction() as s:
+        value, destination = identity.callback(s,code,state,request.cookies.get("oidc_state",""),with_destination=True)
+    response=set_session(RedirectResponse(destination,303),value)
     response.delete_cookie("oidc_state",path="/auth/callback")
     return response
 
 
 @app.get("/auth/demo/{persona}",include_in_schema=False)
-def demo_login(persona:str):
+def demo_login(persona:str, equipment:str="", room:str="", page:str=""):
     require(demo(),"Недоступно",404)
+    destination = identity.login_destination(equipment, room, page)
     with transaction() as s:
         row=s.one("SELECT * FROM principals WHERE issuer='local-demo' AND subject=?",(persona,))
         require(row,"Сначала выполните seed",404)
         val=identity.session(s,row["id"])
-    return set_session(RedirectResponse("/",303),val)
+    return set_session(RedirectResponse(destination,303),val)
 
 
 class MiniInput(BaseModel):
@@ -134,11 +139,48 @@ def me(request:Request):
         a=identity.actor(s,request)
         config=cfg()
         services=[v.model_dump() for v in sorted(config.services,key=lambda v:v.order) if not v.groups or a.groups & set(v.groups)]
-        return {"id":a.id,"name":a.name,"groups":sorted(a.groups),"directions":sorted(a.directions()),"permissions":sorted(a.operations()),
+        return {"id":a.id,"name":a.name,"iam_admin":iam.is_admin(a),"groups":sorted(g for g in a.groups if not g.startswith(permissions.LIMIT)),"directions":sorted(a.directions()),"permissions":sorted(a.operations()),
+            "actions":sorted(a.actions()),
+            "iam_access":iam.is_admin(a) or bool(iam.delegation(a)),
+            "wiki":wiki.spaces(a),
+            "resources":sorted(k for k in permissions.RESOURCE_KINDS if a.allows_kind(k)),
+            "registries":{"warehouse":a.stock,"finance":a.finance,"integrations":a.integrations,"team":a.team},
+            "decisions":{op.split(".")[1]:sorted(a.directions("decisions", op)) for op in permissions.DECISIONS} if a.trusted else {},
+            "portal_roles": [title for key, title in iam.roles().items() if key in a.groups] if iam.managed() or demo() else None,
             "reply_directions":sorted(a.directions("replies")) if a.trusted else [],
             "decision_directions":sorted(a.directions("decisions")) if a.trusted else [],
             "services":services,"timezone":config.timezone,"demo":demo(),"telegram_id":a.telegram_id,
-            "config":{"directions":{k:v.name for k,v in config.directions.items()},"categories":{k:v.name for k,v in config.categories.items()}}}
+            "public_url":base_url(),
+            "telegram_enabled":enabled("TELEGRAM_ENABLED") or demo(),
+            "telegram_chats":telegram.chat_options(a),
+            "config":{"source_operations":SOURCE_OPERATIONS,"new_source_operations":sorted(source_limits("")),"owner_categories":[k for k,v in config.categories.items() if v.approval=="owner"],"directions":{k:v.name for k,v in config.directions.items()},"categories":{k:v.name for k,v in config.categories.items()}}}
+
+
+class IAMCommand(BaseModel):
+    key: str
+    revision: int
+    action: str
+    data: dict
+
+
+@app.get("/api/v1/iam", tags=["Центр доступа"])
+def iam_directory(request: Request):
+    with transaction() as s:
+        actor = identity.actor(s, request, True)
+        require(iam.is_admin(actor) or iam.delegation(actor), "Требуется доступ к центру", 403)
+        directory = iam.view(s, actor)
+        if iam.is_admin(actor):
+            directory["services"] = machines.directory(s)
+        return directory
+
+
+@app.post("/api/v1/iam/commands", tags=["Центр доступа"], status_code=202)
+def iam_command(request: Request, body: IAMCommand):
+    with transaction() as s:
+        actor = identity.actor(s, request, True)
+        if body.action.startswith("service."):
+            return machines.submit(s, actor, body.action, body.data, body.revision, body.key)
+        return iam.submit(s, actor, body.action, body.data, body.revision, body.key)
 
 
 @app.get("/api/v1/people",tags=["Задачи"])
@@ -147,6 +189,16 @@ def people(request:Request):
         a=identity.actor(s,request)
         require(a.team and a.scope is None,"Требуется членство в команде",403)
         return [{"id":r["id"],"name":r["name"]} for r in s.rows("SELECT * FROM principals WHERE active=1") if from_row(r).team]
+
+
+@app.get("/api/v1/people/{purpose}",tags=["Заявки"])
+def candidates(purpose:str, request:Request):
+    with transaction() as s:
+        a=identity.actor(s,request)
+        require(a.scope is None and purpose in {"readers", "owners"}, "Выбор недоступен", 403)
+        a.operation("request.create" if purpose=="readers" else "equipment.save")
+        people = [from_row(row) for row in s.rows("SELECT * FROM principals WHERE active=1 ORDER BY name")]
+        return [{"id":p.id, "name":p.name} for p in people if p.human and (purpose=="owners" or p.team)]
 
 
 @app.get("/api/v1/calendar",tags=["Календарь"])
@@ -205,6 +257,7 @@ def source_code(ident:str,request:Request,file:UploadFile=File(...)):
         a=identity.actor(s,request,True)
         a.operation("source.code")
         src=readable(s,a,ident,"sources")
+        sources.permit(src,"source.code")
         require(src["adapter"]=="python" and (file.filename or "").endswith(".py"),"Ожидается файл Python")
         data=file.file.read(262145)
         require(0<len(data)<=262144,"Максимальный размер кода 256 КиБ",413)
@@ -224,8 +277,35 @@ def source_code(ident:str,request:Request,file:UploadFile=File(...)):
         return {"id":ident,"sha256":sha,"status":"pending"}
 
 
+@app.get("/api/v1/telegram/finance-recipients", tags=["Telegram"])
+def finance_recipients(request: Request):
+    from .work import finance_recipient
+    with transaction() as s:
+        actor = identity.actor(s, request, True)
+        actor.operation("compensation.send")
+        require(actor.human and not actor.scope and actor.group_allows("files"), "Нет доступа к чекам", 403)
+        users = s.rows("SELECT id FROM principals WHERE telegram_id IS NOT NULL ORDER BY name,id")
+        return [{"id": target.id, "name": target.name} for entry in users
+                if (target := finance_recipient(s, entry["id"]))]
+
+
+@app.post("/api/v1/telegram/chats/{chat_id}/invite", tags=["Telegram"])
+def chat_invitation(chat_id: str, request: Request):
+    from . import delivery
+    with transaction() as s:
+        actor = identity.actor(s, request, True)
+        require(any(row["id"] == chat_id for row in telegram.chat_options(actor)),
+                "Проверьте привязку Telegram и доступ к группе", 403)
+    try:
+        link = delivery.invite_link(chat_id)
+    except (delivery.Uncertain, delivery.Retry, delivery.Disabled, OSError, ValueError) as exc:
+        raise Problem(503, "Проверьте доступность бота. Ссылку можно запросить ещё раз.") from exc
+    return {"url": link, "expires_in": 3600}
+
+
 @app.post("/hooks/telegram",tags=["Вебхуки"])
 def tg_hook(request:Request,update:dict=Body(...)):
+    require(os.getenv("TELEGRAM_UPDATES", "webhook") == "webhook", "Приём webhook выключен", 404)
     key=secret("TELEGRAM_WEBHOOK_SECRET")
     require((enabled("TELEGRAM_ENABLED") or demo()) and key and hmac.compare_digest(key,request.headers.get("x-telegram-bot-api-secret-token","")),"Недействительный webhook",403)
     with transaction() as s: return telegram.process(s,update)
@@ -264,7 +344,16 @@ def retrieve_list(s,a,kind,project):
         require(a.integrations,"Требуются права администратора интеграций",403)
         return [{**r,"title":r["kind"]} for r in s.rows("SELECT id,kind,status,attempts,error,next_at FROM outbox ORDER BY next_at DESC,id LIMIT 500")]
     values=s.all(kind,project)
-    result=[present(s,a,stock.summary(s,r) if kind=="equipment" else r) for r in values if can_read(s,a,r)]
+    if kind == "equipment":
+        by_item = defaultdict(list)
+        for booking in s.all("bookings"):
+            if booking["status"] in stock.ACTIVE:
+                by_item[booking["item"]].append(booking)
+        result = [present(s, a, stock.summary(s, row, by_item[row["id"]], actor=a)) for row in values if can_read(s, a, row)]
+    else:
+        result = [present(s, a, row) for row in values if can_read(s, a, row)]
+    if kind == "bookings" and project is not None:
+        result = [record for record in result if record.get("project") == project]
     if kind not in {"external","sources"} and project is None:
         for r in s.all("external"):
             if r["status"]=="active" and sources.ENTITY_KIND.get(r["entity"])==kind and can_read(s,a,r):
@@ -273,10 +362,15 @@ def retrieve_list(s,a,kind,project):
 
 
 def make_list(kind):
-    def list_kind(request:Request,project:str|None=None,q:str="",status:str="",direction:str=""):
+    def list_kind(request:Request,project:str|None=None,q:str="",status:str="",direction:str="",item:str=""):
         with transaction() as s:
             a=identity.actor(s,request)
             rows=retrieve_list(s,a,kind,project)
+            if item and kind in {"bookings", "movements"}:
+                rows = [r for r in rows if r.get("item") == item]
+            if q and kind == "equipment":
+                rows = stock.search(s, a, rows, q)
+                q = ""
             return [r for r in rows if (not status or r.get("status")==status) and (not direction or direction in r.get("directions",[]))
                 and (not q or q.casefold() in (r.get("title","")+" "+r.get("description","")).casefold())]
     return list_kind
@@ -293,7 +387,7 @@ def detail(kind:str,ident:str,request:Request):
         a=identity.actor(s,request)
         r=readable(s,a,ident)
         require(r["kind"]==kind or r["kind"]=="external" and sources.ENTITY_KIND.get(r["entity"])==kind and a.allows_kind(kind),"Запись не найдена",404)
-        return present(s,a,stock.summary(s,r) if r["kind"]=="equipment" else r)
+        return present(s,a,stock.summary(s,r,actor=a) if r["kind"]=="equipment" else r)
 
 
 def make_command(action):
@@ -316,6 +410,11 @@ def make_command(action):
                     effective=entry["action"]
                     a.operation(effective)
                     require(a.allows_kind(commands.ACTIONS[effective]),"Ключ вне области",403)
+                    commands.check_payload(a, effective, p)
+                    if effective=="request.decide":
+                        row=readable(s,a,entry["result_id"],"requests")
+                        require(set(row["directions"]) <= a.directions("decisions", "request."+p["decision"]),
+                                "Право решения отозвано",403)
                     if entry.get("result_id"):
                         return present(s,a,readable(s,a,entry["result_id"]))
                     return entry["body"]

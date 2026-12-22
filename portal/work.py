@@ -1,10 +1,10 @@
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from . import stock, links
-from .access import readable
+from .access import readable, from_row, task_directions_allowed
 from .config import cfg
 from .db import require, uid, now, epoch, pack, Problem
-from .fields import directions, display, name, number, short, stamp, urls
+from .fields import directions, display, expect, name, number, short, stamp, urls
 
 
 def task(s,a,op,p):
@@ -17,7 +17,7 @@ def task(s,a,op,p):
         return s.update(row,comments=[*row.get("comments",[]),entry])
     v={**row,**p}
     dirs=directions(v.get("directions",[]))
-    require(a.chief or set(dirs)<=a.directions() and (dirs or row.get("owner",a.id)==a.id),"Нет доступа к направлению",403)
+    require(task_directions_allowed(a, row.get("owner", a.id), dirs), "Нет доступа к направлению", 403)
     project,_=links.resolve(s,a,{"project":v.get("project")})
     if row and project!=row["project"]:
         require(not row.get("event_id") and not row.get("template") and not any(
@@ -36,7 +36,7 @@ def task(s,a,op,p):
     lists={}
     for key in ("subtasks","checklist"):
         items=v.get(key,[])
-        require(isinstance(items,list) and len(items)<=200,"Слишком длинный список")
+        require(isinstance(items,list),"Ожидается список")
         clean=[]
         for item in items:
             if isinstance(item,str): item={"text":item,"done":False}
@@ -50,8 +50,7 @@ def task(s,a,op,p):
         if status=="done" and row["status"]!="done":
             for b in s.all("bookings",project):
                 if b.get("task")==row["id"] and b["status"] in stock.ACTIVE:
-                    require(not stock.outstanding(b),"Сначала закройте выдачу по задаче",409)
-                    stock.release(s,a,b,"cancelled")
+                    stock.release_unissued(s,a,b,"cancelled")
         changed=s.update(row,**meta,**values)
         links.sync_files(s,changed)
         return changed
@@ -66,6 +65,10 @@ def document(s,a,p):
     require(status in {"draft","sent","confirmed","declined"},"Неверный статус документа")
     require(not row.get("source"),"Документ ведётся внешним источником",409)
     text=short(p.get("text",row["text"]),100000)
+    if text != row["text"]:
+        a.action("document.save")
+        if "status" not in p and row["status"] in ("sent","declined"):
+            status = "draft"
     if row["status"]=="confirmed" and text!=row["text"]:
         status="draft"
     changed=s.update(row,text=text,status=status)
@@ -150,7 +153,8 @@ def receive(s,a,p,correction=False):
         available,occupied=stock.availability(s,item,"0000","9999")
         require(-qty<=available,"Корректировка затрагивает резервы",409)
         if item["tracking"]=="serial":
-            free=[v for v in serial_origin if v in instances and v not in occupied]
+            free=[v for v in serial_origin if v in instances and v not in occupied
+                  and item["unit_state"][v]["place"] == stock.location(rid, shelf)]
             require(len(free)>=-qty//1000,"Экземпляры заняты",409)
             moved_ids=free[:(-qty)//1000]
             remove=set(moved_ids)
@@ -163,7 +167,8 @@ def receive(s,a,p,correction=False):
         serial_origin.extend(moved_ids)
     if item["tracking"]=="serial": require(qty%1000==0,"Количество должно быть целым")
     balances=stock.shift(item,rid,shelf,qty)
-    s.update(item,qty=display(n+qty),locations=balances,instances=instances)
+    stock.record_action(s, a, item, moved_ids, stock.location(rid,shelf) if qty>0 else None,
+                        stored=qty>0,qty=display(n+qty),locations=balances,instances=instances)
     stock.log(s,a,item,"correction" if correction else "receive",qty,display(n),display(n+qty),
         purchase=row["id"],line=index,reference=ref,room=room["id"],shelf=shelf,instances=moved_ids)
     lines[index]={**line,"received":display(received),"item":item["id"],"received_instances":serial_origin}
@@ -174,7 +179,23 @@ def receive(s,a,p,correction=False):
     return result
 
 
+def finance_recipient(s, person):
+    from .identity import fresh_person
+    try:
+        actor = from_row(fresh_person(s, person, True))
+    except Problem as exc:
+        if exc.status >= 500:
+            raise
+        return None
+    if actor.telegram_id and actor.human and actor.finance and all(
+        actor.group_allows(k) for k in ("purchases", "compensations", "files")
+    ):
+        return actor
+    return None
+
+
 def compensation(s,a,op,p):
+    require(a.group_allows("files"),"Пакет требует доступа к чекам",403)
     if op=="compensation.create":
         ids=list(dict.fromkeys(p.get("purchases",[])))
         require(ids,"Выберите расходы")
@@ -185,15 +206,33 @@ def compensation(s,a,op,p):
         text=cfg().compensation_template.format(expenses=", ".join(r["title"] for r in rows),
             total=", ".join(f"{v:.2f} {c}" for c,v in sorted(totals.items())))
         files=[f["id"] for f in s.all("files") if f["parent"] in ids]
-        require(files,"Прикрепите хотя бы один чек перед формированием пакета")
-        result=s.put("compensations",dict(purchases=ids,text=text,files=files,recipient=f"{cfg().telegram.finance_chat}/{cfg().telegram.finance_thread}"),
+        dest = cfg().telegram
+        recipient = f"{dest.finance_chat}/{dest.finance_thread}" if dest.finance_chat else "Выберите получателя при отправке"
+        result=s.put("compensations",dict(purchases=ids,text=text,files=files,recipient=recipient,
+                                          private_delivery=not dest.finance_chat),
             owner=a.id,title=p.get("title") or "Компенсация расходов",status="draft")
         for row in rows: s.update(row,compensation=result["id"],compensation_status="draft")
         return result
     row=readable(s,a,p.get("id",""),"compensations")
     require(row["status"]=="draft","Пакет уже поставлен в очередь",409)
-    require(row["files"],"Прикрепите чек и сформируйте пакет")
+    if "version" in p:
+        expect(row, p)
+    require(row["files"],"Перед отправкой добавьте чек к закупке")
+    dest = cfg().telegram
+    recipient = row["recipient"]
+    delivery = {"actor": a.id, "token_id": (a.scope or {}).get("token_id")}
+    if row.get("private_delivery", recipient == "0/0"):
+        person = p.get("recipient_id")
+        require(isinstance(person, str) and person, "Выберите получателя с правом на закупки")
+        actor = finance_recipient(s, person)
+        require(actor, "Проверьте права и привязку Telegram получателя", 403)
+        delivery.update(recipient_id=person, chat=actor.telegram_id)
+        recipient = actor.name
+    else:
+        require(dest.finance_chat and recipient == f"{dest.finance_chat}/{dest.finance_thread}",
+                "Адресат изменился. Проверьте настройки финансового чата", 409)
+        delivery.update(chat=dest.finance_chat, thread=dest.finance_thread)
     for part in ["text",*row["files"]]:
-        s.enqueue("compensation",f"comp:{row['id']}:{part}",row["id"],{"part":part,"actor":a.id})
+        s.enqueue("compensation",f"comp:{row['id']}:{part}",row["id"],{**delivery,"part":part})
     for k in row["purchases"]: s.update(s.get(k),compensation_status="queued")
-    return s.update(row,status="queued")
+    return s.update(row,status="queued", recipient=recipient)

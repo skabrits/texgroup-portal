@@ -1,0 +1,5 @@
+# Overlay for /home/texgroup/vault/compose.yaml, stage 1. Preserve existing SSO identifiers.
+services:
+  vaultwarden:
+    environment:
+      DOMAIN: https://v.texgroup.duckdns.org

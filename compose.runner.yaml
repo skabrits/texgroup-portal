@@ -1,0 +1,56 @@
+# The trusted dispatcher alone can start short-lived Docker jobs.
+services:
+  web:
+    volumes:
+      - /var/lib/texgroup-runtime/runner:/data/runner
+  worker:
+    volumes:
+      - /var/lib/texgroup-runtime/runner:/data/runner
+  runner:
+    image: ${RUNNER_IMAGE:-skabrits/texgroup-runner:1.7.2}
+    user: "10002:10001"
+    group_add: ["${DOCKER_GID:?Set Docker socket GID}"]
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 65s
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 64
+    mem_limit: 384m
+    tmpfs: ["/tmp:size=32m,mode=1777"]
+    environment:
+      DOCKER_CONFIG: /tmp/docker
+    volumes:
+      - type: bind
+        source: /var/run/docker.sock
+        target: /var/run/docker.sock
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: /var/lib/texgroup-runtime/runner
+        target: /spool
+        bind: {create_host_path: false}
+      - type: bind
+        source: /var/lib/texgroup-runtime/io
+        target: /var/lib/texgroup-runtime/io
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./config/runner
+        target: /etc/texgroup/adapters
+        read_only: true
+        bind: {create_host_path: false}
+    networks: [runner_out]
+    command:
+      - --slot
+      - texgroup
+      - --spool
+      - /spool
+      - --socket-root
+      - /var/lib/texgroup-runtime/io
+      - --policy
+      - /etc/texgroup/adapters/texgroup.json
+      - --image
+      - ${ADAPTER_IMAGE:-skabrits/texgroup-adapter:1.2.0}
+networks:
+  runner_out: {}

@@ -43,6 +43,20 @@ def overview(s,a,ident):
             resources.append(dict(item=line["item"],qty=line["qty"],reserved=stock.display(reserved),outstanding=stock.display(out),
                                   state=state,bookings=[b["id"] for b in active]))
         data["equipment"]=resources
+        if (a.team or a.stock) and a.allows_kind("equipment") and a.allows_kind("rooms"):
+            delivered = []
+            collect = "stock.collect" in a.actions()
+            for b in s.all("bookings"):
+                if b["status"] != "issued" or ident not in b.get("room_events", {}).values():
+                    continue
+                item = s.get(b["item"], "equipment")
+                if not can_read(s, a, item):
+                    continue
+                for position in stock.issued_positions(item, b, collect):
+                    place = stock.location(position["room"], position["shelf"])
+                    if b["room_events"].get(place) == ident:
+                        delivered.append(dict(item=item["id"], title=item["title"], unit=b["unit"], **position))
+            data["delivered"] = delivered
     if a.allows_kind("tasks"):
         data["open_tasks"]=[t["id"] for t in tasks if t["status"] not in {"done","archived"}]
     if a.allows_kind("documents"):

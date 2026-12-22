@@ -1,9 +1,11 @@
 import {
     session, h, act, asyncButton, url, link, icon, firstName, getName, ds, can, status, sectionHead, panel,
-    empty, itemRow, when, dayKey, interval, api, records, record, invalidate, safeLink, closeDialog
+    empty, itemRow, when, dayKey, interval, api, records, record, invalidate, safeLink, closeDialog, notice
 } from "./ui.js";
 import { requestEditor, requestsPage, eventsPage, messagesPage, calendarPage, tasksPage, timelinePage } from "./work.js";
 import { roomsPage, equipmentPage, bookingsPage, movementsPage, purchasesPage, compensationsPage } from "./store.js";
+import { equipmentRoute, roomRoute, scannerButton } from "./equipment-qr.js";
+import { myLoans, takeScanner } from "./checkout.js";
 import { docsPage, sourcesPage, externalPage, profilePage, jobsPage, formErrorView } from "./settings.js";
 const portal = document.querySelector("#app");
 const personas = {
@@ -16,7 +18,15 @@ const personas = {
     integrator: "Интеграции"
 };
 import { seriesPage } from "./annual.js";
+import { iamPage } from "./iam.js";
+import { wikiPage, helpLink } from "./wiki.js";
+import { tourPage } from "./tour.js";
 const pages = {
+    tour: ["С чего начать", "help", tourPage],
+    guide: ["Инструкции", "book", id => wikiPage("guide", id)],
+    dev: ["Разработчикам", "book", id => wikiPage("dev", id)],
+    board: ["Задачи · Канбан", "board", () => tasksPage("", "board")],
+    iam: ["Центр доступа", "key", iamPage],
     series: ["Ежегодные мероприятия","calendar",seriesPage],
     desk: [
         "Рабочий стол",
@@ -124,7 +134,7 @@ const navGroups = [
             "events",
             "series",
             "messages",
-            "tasks",
+            "board",
             "timeline"
         ]
     ],
@@ -140,9 +150,11 @@ const navGroups = [
             "documents"
         ]
     ],
+    ["Помощь", ["tour", "guide", "dev"]],
     [
         "Управление",
         [
+            "iam",
             "sources",
             "external",
             "archive",
@@ -150,19 +162,30 @@ const navGroups = [
         ]
     ]
 ];
-const navAllowed = (id)=>({
-        series: can("series.create"),
-        jobs: can("job.retry"),
-        movements: can("stock.issue"),
-        purchases: can("purchase.save"),
-        compensations: can("compensation.create"),
+const accessible = page => {
+    const resources = session.me.resources;
+    if (["tour", "guide", "dev"].includes(page)) return !!session.me.wiki?.[page === "dev" ? "dev" : "guide"];
+    if (!resources || ["desk", "profile", "iam"].includes(page)) return true;
+    if (page === "calendar") return resources.includes("events");
+    return resources.includes(({timeline:"tasks", board:"tasks", archive:"events"})[page] || page);
+};
+const navAllowed = (id)=>accessible(id) && (({
+        iam: !!session.me.iam_access,
+        series: (session.me.permissions || []).some(op => op.startsWith("series.")),
+        jobs: session.me.registries?.integrations || can("job.retry"),
+        movements: session.me.registries?.warehouse || can("stock.issue"),
+        purchases: session.me.registries?.finance || can("purchase.save"),
+        compensations: session.me.registries?.finance || can("compensation.create"),
         documents: (session.me.directions || []).length > 0 || can("document.save"),
-        tasks: (session.me.directions || []).length > 0 || can("task.save"),
-        timeline: (session.me.directions || []).length > 0 || can("task.save"),
-        sources: can("source.save") || !!session.me.directions?.length,
+        tasks: session.me.registries?.team || can("task.save"),
+        board: session.me.registries?.team || can("task.save"),
+        timeline: session.me.registries?.team || can("task.save"),
+        sources: session.me.registries?.integrations || can("source.save") || !!session.me.directions?.length,
         archive: !!session.me.directions?.length || can("request.create"),
-        bookings: can("stock.reserve") || can("request.create")
-    })[id] ?? true;
+        bookings: session.me.registries?.warehouse || can("stock.consent") || can("stock.reserve") || can("request.create") ||
+            can("stock.take") || can("stock.ask") || can("stock.give_back") || can("stock.withdraw") ||
+            can("stock.deliver") || can("stock.collect")
+    })[id] ?? true);
 function mark() {
     return h("span", {
         class: "mark",
@@ -177,6 +200,15 @@ function brand() {
 }
 function login(error = null) {
     portal.removeAttribute("aria-busy");
+    const route = equipmentRoute(location.hash);
+    const room = roomRoute(location.hash);
+    const page = location.hash.slice(2);
+    let destination = "";
+    if (route) destination = "?equipment=" + [route.item, route.instance].filter(Boolean).join("/");
+    else if (room) destination = "?room=" + encodeURIComponent(room);
+    else if (/^(?:board|timeline|(?:guide|dev|tour|tasks)(?:\/[a-z0-9-]{1,80})?)$/.test(page)) {
+        destination = "?page=" + encodeURIComponent(page);
+    }
     document.title = "Вход · Техгруппа";
     const demo = session.public.demo;
     const heights = [
@@ -231,14 +263,14 @@ function login(error = null) {
         class: "alert"
     }, error), h("a", {
         class: "btn primary",
-        href: "/auth/login"
+        href: "/auth/login" + destination
     }, icon("key"), "Войти через Authentik"), demo && h("details", {
         open: true
     }, h("summary", {}, "Демонстрационный вход"), h("p", {}, "Выберите роль для проверки локального сценария."), h("div", {
         class: "demo-grid"
     }, Object.entries(personas).map(([key, name])=>h("a", {
             class: "btn",
-            href: "/auth/demo/" + key
+            href: "/auth/demo/" + key + destination
         }, name)))))));
 }
 function parseRoute() {
@@ -290,14 +322,15 @@ function scaffold(page) {
         }, group));
         for (const k of subset){
             const [title, sym] = pages[k];
+            const current = k === page || (page === "tasks" && k === "board");
             groups.append(h("a", {
                 href: url(k),
-                class: "nav-link" + (k === page ? " active" : ""),
-                "aria-current": k === page ? "page" : null
+                class: "nav-link" + (current ? " active" : ""),
+                "aria-current": current ? "page" : null
             }, icon(sym), title));
         }
     }
-    const roles = ds(me.directions) || ((me.groups || []).length ? "Участник портала" : "Пользователь");
+    const roles = ds(me.directions) || (me.portal_roles || []).join(", ") || "Участник портала";
     rail.append(brand(), groups, h("div", {
         class: "rail-footer"
     }, h("a", {
@@ -328,7 +361,7 @@ function scaffold(page) {
         class: "top-tools"
     }, h("span", {
         class: "clock"
-    }, icon("clock"), tzone), h("a", {
+    }, icon("clock"), tzone), helpLink(page), h("a", {
         class: "btn icon",
         href: url("profile"),
         title: "Профиль",
@@ -343,12 +376,13 @@ function scaffold(page) {
     return content;
 }
 async function dashboard() {
-    const [reqs, events, items, tasks, rooms] = await Promise.all([
+    const [reqs, events, items, tasks, rooms, bookings] = await Promise.all([
         "requests",
         "events",
         "equipment",
         "tasks",
-        "rooms"
+        "rooms",
+        "bookings"
     ].map((k)=>records(k, true)));
     const now = Date.now(), activeEvents = events.filter((e)=>![
             "archived",
@@ -356,13 +390,20 @@ async function dashboard() {
             "cancelled"
         ].includes(e.status)).sort((a, b)=>new Date(a.start) - new Date(b.start));
     const upcoming = activeEvents.filter((e)=>e.end && new Date(e.end) >= now);
+    const pending = bookings.filter(b => b.my_equipment && b.status === "awaiting" && b.needs_consent);
     const next = upcoming[0];
     const focusDate = next ? new Date(next.start) : new Date();
     const weekday = new Intl.DateTimeFormat("ru-RU", {
         timeZone: session.zone,
         weekday: "short"
     }).format(focusDate);
-    const top = sectionHead("Рабочий стол", when(new Date(), "long"), can("request.create") && asyncButton("Новая заявка", ()=>requestEditor(), "primary", "plus"));
+    const top = sectionHead("Рабочий стол", when(new Date(), "long"), h("div", {class: "actions desk-actions"},
+        accessible("equipment") && takeScanner(),
+        accessible("equipment") && link("Найти оборудование", "equipment", "", "btn"),
+        accessible("equipment") && scannerButton(),
+        session.me.iam_access && link("Центр доступа", "iam", "", "btn"),
+        can("request.create") && asyncButton("Новая заявка", ()=>requestEditor(), "primary", "plus")));
+    const setup = session.me.iam_admin && !can("equipment.save") && !can("room.save") && !can("request.create");
     const banner = h("div", {
         class: "agenda-banner"
     }, h("div", {
@@ -378,7 +419,7 @@ async function dashboard() {
             "closed",
             "archived"
         ].includes(t.status));
-    const m = (name, number, caption, page, sym)=>h("a", {
+    const m = (name, number, caption, page, sym)=>accessible(page) && h("a", {
             class: "metric",
             href: url(page)
         }, h("div", {
@@ -396,7 +437,9 @@ async function dashboard() {
     ].sort((a, b)=>String(b.updated || b.start || "").localeCompare(String(a.updated || a.start || "")));
     const reqBlock = panel("Последние заявки", sorted.length ? h("div", {
         class: "rows"
-    }, sorted.slice(0, 5).map((r)=>itemRow(r, "requests", ds(r.directions) || "Заявка организатора"))) : empty("Заявок пока нет", "Черновик можно создать на рабочем столе.", "requests"), link("Все заявки", "requests", "", "btn small subtle"));
+    }, sorted.slice(0, 5).map((r)=>itemRow(r, "requests", ds(r.directions) || "Заявка организатора"))) : empty("Заявок пока нет",
+        can("request.create") ? "Нажмите «Новая заявка», чтобы сохранить черновик." : "Здесь появятся доступные вам заявки.",
+        "requests"), link("Все заявки", "requests", "", "btn small subtle"));
     const schedule = panel("Предстоящие события", upcoming.length ? h("div", {
         class: "rows"
     }, upcoming.slice(0, 4).map((e)=>itemRow(e, "events", interval(e)))) : empty("Расписание свободно", "", "calendar"), link("Календарь", "calendar", "", "btn small subtle"));
@@ -417,11 +460,21 @@ async function dashboard() {
         }, h("div", {}, icon(s.icon === "box" ? "equipment" : s.icon || "external"), h("strong", {}, s.name)), icon("external"))))));
     return [
         top,
-        banner,
+        navAllowed("tour") && h("div", {class: "desk-help"},
+            link("С чего начать", "tour"), link("Инструкции", "guide"),
+            navAllowed("board") && link("Открыть канбан", "board")),
+        setup && h("section", {class: "role-setup"},
+            h("div", {}, h("h2", {}, "Настройте рабочие роли"),
+                h("p", {}, "Вы управляете доступом. Добавьте себя в группу с ролью «Склад» для помещений и оборудования или «Организатор» для подачи заявок.")),
+            link("Настроить группы", "iam", "groups", "btn primary")),
+        myLoans(bookings, rooms),
+        pending.length > 0 && panel("Нужно ваше согласие на выдачу",
+            h("div", {class:"rows"}, pending.map(b => itemRow(b, "bookings", interval(b))))),
+        accessible("events") && banner,
         metrics,
         h("div", {
             class: "overview-grid"
-        }, reqBlock, schedule),
+        }, accessible("requests") && reqBlock, accessible("events") && schedule),
         serviceBlock
     ];
 }
@@ -445,8 +498,9 @@ async function render() {
             "documents",
             "movements"
         ];
-        const imported = id && extKinds.includes(page) && (await record(page, id)).kind === "external";
-        const parts = await (imported ? externalPage : route[2])(id);
+        const item = page === "equipment" && id ? await api("/api/v1/equipment/" + encodeURIComponent(id)) : null;
+        const imported = id && extKinds.includes(page) && (item || await record(page, id)).kind === "external";
+        const parts = await (imported ? externalPage : route[2])(id, item || undefined);
         if (seq !== sequence) return;
         content.replaceChildren(...parts.flat(Infinity).filter((v)=>v instanceof Node));
     } catch (e) {
@@ -471,12 +525,19 @@ async function renew() {
         if (e.status === 401 || e.status === 403) {
             session.me = null;
             invalidate();
-            login();
+            if (e.status === 403 && e.message === "Ожидается привязка учётной записи") {
+                portal.replaceChildren(h("main", {class:"boot"}, h("div", {},
+                    h("h2", {}, "Проверяем приглашение"),
+                    h("p", {}, "Привязка через Authentik занимает до двух минут. Если страница не обновится, уточните адрес и способ входа у администратора."),
+                    act("Проверить", renew, "primary"))));
+                if (Date.now() - startedAt < 120000) setTimeout(renew, 10000);
+            } else login(e.status === 403 ? e.message : null);
             return;
         }
         login(e.message);
     }
 }
+const startedAt = Date.now();
 async function start() {
     try {
         session.public = await api("/api/v1/public");

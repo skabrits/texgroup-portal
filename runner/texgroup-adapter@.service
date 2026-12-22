@@ -1,0 +1,29 @@
+[Unit]
+Description=TeXgroup adapter mailbox %i
+After=docker.service
+RequiresMountsFor=/var/lib/texgroup-runtime/runner
+
+[Service]
+# This local host account controls Docker. Do not share it with the portal.
+User=texgroup-runner
+Group=texgroup-runner
+SupplementaryGroups=docker
+WorkingDirectory=/opt/texgroup
+ExecStart=/usr/bin/python3 -m runner.supervisor --slot %i --spool /var/lib/texgroup-runtime/runner --policy /etc/texgroup/adapters/%i.json
+RuntimeDirectory=texgroup-adapter-%i
+RuntimeDirectoryMode=0700
+UMask=0027
+Restart=on-failure
+RestartSec=4
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/texgroup-runtime/runner/%i
+LimitNOFILE=256
+MemoryMax=384M
+TasksMax=64
+CPUQuota=100%
+
+[Install]
+WantedBy=multi-user.target

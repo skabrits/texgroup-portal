@@ -1,0 +1,6 @@
+# Final public URLs. See DEPLOY.md for the per-account SSO relink procedure.
+services:
+  vaultwarden:
+    environment:
+      DOMAIN: https://v.texgroup.duckdns.org
+      SSO_AUTHORITY: https://a.texgroup.duckdns.org/application/o/vaultwarden/

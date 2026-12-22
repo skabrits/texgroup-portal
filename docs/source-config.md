@@ -22,6 +22,7 @@ sources:
     adapter: python
     slot: procurement
     entities: [purchase, document, equipment]
+    operations: [source.test, source.preview, source.sync, source.scheduled, source.code, source.activate, hook.import, external.note]
     directions: [sound]
     visibility: team
     owners: {external-buyer-14: local-principal-id}
@@ -30,7 +31,7 @@ sources:
 runner_slots: [procurement]
 webhooks:
   task-log:
-    url: https://automation.example.org/techgroup/tasks
+    url: https://automation.example.org/texgroup/tasks
     owner: local-principal-id
     entities: [tasks]
     directions: [sound]
@@ -39,6 +40,19 @@ webhooks:
 ```
 
 Для каждого секрета укажите имя переменной окружения или смонтированного файла с суффиксом `_FILE`. В REST API имена реестров используются во множественном числе, например `requests`, `bookings`, `tasks`. Адаптер использует имена типов в единственном числе, например `request`, `stock`, `task`.
+
+## Операции источника
+
+Откройте **Источники данных → Настройки → Разрешённые операции**. Группа задаёт полномочия сотрудника, карточка ограничивает источник, YAML задаёт верхнюю границу. В старых настройках без `operations` действуют прежние разрешения. Пустой список отключает операции. Если выключаете расписание, установите интервал в 0. Ограничения повторно проверяются в очереди перед получением и применением данных.
+
+| Имена в YAML и API | Назначение |
+|---|---|
+| `source.test`, `source.preview` | Проверка подключения, пробный импорт |
+| `source.sync`, `source.scheduled` | Ручное обновление, расписание |
+| `hook.sync`, `hook.import` | Подписанный запрос на обновление, передача пакета. Нужен `hook_secret_ref` |
+| `source.code`, `source.activate` | Загрузка версии и активация Python-адаптера |
+| `external.note`, `external.convert` | Примечания и связи, создание черновика по событию |
+| `calendar.export` | Публикация подтверждённых событий в CalDAV при `writeback_calendar: true` |
 
 **Связи.** Общий каталог показывает внешние записи с меткой источника. `owner_ref` разрешается через карту `owners` источника. `item_ref`, `event_ref` и `assignee_ref` сопоставляются по `links`. При выдаче локальной ссылки ещё раз проверяется доступ к её цели. Неизвестный идентификатор сохраняет исходное значение. Собственные примечания и проверенные ссылки переживают обновления. Превращение календарного события в черновик заявки выполняет отдельная команда `external.convert`. Внешние сведения о покупке не проводят складской приход.
 

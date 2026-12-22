@@ -1,4 +1,4 @@
 # Add this block to the Caddyfile of a proxy running directly on the host.
-techgroup.example.org {
+texgroup.example.org {
     reverse_proxy 127.0.0.1:8000
 }

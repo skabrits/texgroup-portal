@@ -23,9 +23,9 @@ def options(p, first):
     horizon = p.get("years_ahead", 1)
     until = p.get("through_year")
     rule = p.get("leap_day", "feb28")
-    require(type(horizon) is int and 1 <= horizon <= 5, "Горизонт от 1 до 5 лет")
-    require(until is None or type(until) is int and first < until <= min(first+100,9998),
-            "Укажите последний год в пределах следующих 100 лет")
+    require(type(horizon) is int and 1 <= horizon <= 9998-first, "Укажите число лет в пределах календаря")
+    require(until is None or type(until) is int and first < until <= 9998,
+            "Последний год должен быть позже первого")
     require(rule in {"feb28","mar1","skip"}, "Неверное правило для 29 февраля")
     return dict(years_ahead=horizon, through_year=until, leap_day=rule)
 
@@ -87,6 +87,9 @@ def due(s, series):
             proposed=occurrence(series,year)
             if proposed and proposed["end"]<=now(): continue
         result.append(year)
+        # Long series continue on subsequent scheduler ticks, without monopolising the write lock.
+        if len(result) == 12:
+            break
     return result
 
 
@@ -125,6 +128,8 @@ def add(s, a, series, years, skip=False):
 
 def command(s, a, op, p):
     if op=="series.create":
+        a.operation("request.create")
+        require(a.allows_kind("requests"),"Требуется доступ к заявкам",403)
         ev = readable(s,a,p.get("id",""),"events")
         require(ev.get("event_type")=="event" and ev["status"]=="confirmed","Выберите действующее основное мероприятие",409)
         require(ev["owner"]==a.id,"Серию создаёт организатор мероприятия",403)
@@ -135,6 +140,8 @@ def command(s, a, op, p):
         data = dict(pattern=pattern(s,ev),first_year=first,timezone=tz.key,**options(p,first))
         series = s.put("series",data,title=ev["title"],directions=ev["directions"],owner=a.id)
         s.run("INSERT INTO annual_editions VALUES(?,?,?)",(series["id"],first,ev["project"]))
+        if "series.generate" not in a.operations():
+            return series
         return add(s,a,series,due(s,series))
     series = readable(s,a,p.get("id",""),"series")
     if op=="series.update":

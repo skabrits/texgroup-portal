@@ -1,11 +1,13 @@
 # Подключение Authentik и Telegram
 
-Для первой проверки возьмите отдельного Telegram-бота, закрытые тестовые супергруппы и тестовую пару Application/Provider в Authentik. Локальная проверка с демонстрационными пользователями описана в [README](../README.md). Для регистрации рабочего вебхука потребуется публичный адрес портала по HTTPS. Ниже `portal.example.org` обозначает имя, которое вы назначите у своего reverse proxy.
+Для рабочей установки TeXgroup используйте [сценарий перехода](../DEPLOY.md). При PORTAL_IAM=1 права назначаются в Центре доступа. Вход работает через отдельный OIDC-клиент Authentik. Администратор установки задаётся через UUID при активации.
 
-## 1. Группы и вход через Authentik
+## 1. Отдельная конфигурация с внешним управлением ролями
+
+Далее до раздела о сервисной учётной записи описан режим PORTAL_IAM=0 для автономной установки.
 
 1. В `config/portal.yaml` выберите названия групп для главы, направлений, организаторов, склада и закупок. Отдельно выберите группу проверенных участников и группы выдачи конкретных разрешений. В Authentik откройте **Directory → Groups** и заведите недостающие группы. Назначайте эти группы пользователям напрямую. Так OIDC при входе и последующее чтение через API увидят одинаковое членство.
-2. В **Customization → Property Mappings → New Property Mapping** выберите **OAuth2 Provider Scope Mapping**. Укажите имя `Techgroup • portal_groups`, scope name `portal_groups`. Выражение для Authentik начиная с 2026.2 приведено ниже. Сохраните mapping. В YAML имя claim должно совпадать с `auth.groups_claim`.
+2. В **Customization → Property Mappings → New Property Mapping** выберите **OAuth2 Provider Scope Mapping**. Укажите имя `TeXgroup • portal_groups`, scope name `portal_groups`. Выражение для Authentik начиная с 2026.2 приведено ниже. Сохраните mapping. В YAML имя claim должно совпадать с `auth.groups_claim`.
 
    ```python
    return {
@@ -16,12 +18,12 @@
 
    Если установлен более старый релиз, проверьте выражение на тестовом пользователе с двумя прямыми группами. До переименования этой связи в 2026.2 использовалось `request.user.ak_groups.all()`. Отдельное поле `portal_groups` исключает совпадение со стандартным полем `groups` из scope `profile`. `all_groups()` включает родительские группы, а `groups_obj` административного API содержит прямые. [Свойства пользователя](https://docs.goauthentik.io/users-sources/user/user_ref/) · [Изменение в 2026.2](https://docs.goauthentik.io/releases/2026.2/) · [Scope mappings](https://docs.goauthentik.io/add-secure-apps/providers/property-mappings/)
 
-3. В **Applications → Applications → New Application** создайте приложение `Портал техгруппы`, slug `techgroup`. Выберите **OAuth2/OIDC**, тип клиента **Confidential**, отдельные Client ID и Client secret. Создаётся новая пара приложения и провайдера. В полях authorization/invalidation flow выберите действующие штатные flows, подходящие для обычного входа и завершения сессии. Достаточно сослаться на них в новом провайдере. В Vaultwarden и Fusion продолжат работать их собственные привязки. [Создание провайдера](https://docs.goauthentik.io/add-secure-apps/providers/oauth2/create-oauth2-provider/)
+3. В **Applications → Applications → New Application** создайте приложение `Портал техгруппы`, slug `texgroup`. Выберите **OAuth2/OIDC**, тип клиента **Confidential**, отдельные Client ID и Client secret. Создаётся новая пара приложения и провайдера. В полях authorization/invalidation flow выберите действующие штатные flows, подходящие для обычного входа и завершения сессии. Достаточно сослаться на них в новом провайдере. В Vaultwarden и Fusion продолжат работать их собственные привязки. [Создание провайдера](https://docs.goauthentik.io/add-secure-apps/providers/oauth2/create-oauth2-provider/)
 4. Выставьте параметры нового провайдера.
 
    | Поле | Значение |
    |---|---|
-   | Redirect URIs/Origins | `Strict` и ровно `https://portal.example.org/auth/callback` |
+   | Redirect URIs/Origins | `Strict` и ровно `https://texgroup.duckdns.org/auth/callback` |
    | Issuer mode | Отдельный issuer на основе slug приложения |
    | Signing key | Пара сертификат/ключ RSA для подписи RS256. Публичный ключ должен появиться в JWKS |
    | Scopes | `openid`, `profile`, `email`, `portal_groups` |
@@ -29,19 +31,19 @@
    | Subject mode | Стабильный непрозрачный идентификатор, например хеш ID пользователя. Сохраните это значение при обновлениях |
    | Grant types, если в вашей версии есть выбор | Authorization code. Портал передаёт PKCE S256 |
 
-   Сохраните Application и Provider. При slug `techgroup` рабочий issuer будет `https://a.skabrits.duckdns.org/application/o/techgroup/`. Тестовой паре на той же установке дайте другой slug, например `techgroup-test`, и укажите соответствующий issuer на тестовом портале. Discovery доступен по адресу `<issuer>.well-known/openid-configuration`, включая завершающий `/` в самом issuer. Поле `issuer` в его JSON должно совпасть с настройкой портала посимвольно. [Issuer, endpoints и подпись](https://docs.goauthentik.io/add-secure-apps/providers/oauth2/)
+   Сохраните Application и Provider. При slug `texgroup` рабочий issuer будет `https://a.texgroup.duckdns.org/application/o/texgroup/`. Тестовой паре на той же установке дайте другой slug, например `texgroup-test`, и укажите соответствующий issuer на тестовом портале. Discovery доступен по адресу `<issuer>.well-known/openid-configuration`, включая завершающий `/` в самом issuer. Поле `issuer` в его JSON должно совпасть с настройкой портала посимвольно. [Issuer, endpoints и подпись](https://docs.goauthentik.io/add-secure-apps/providers/oauth2/)
 
 5. В новой **Application → Policy / Group / User Bindings** задайте доступ группам портала. При наличии нескольких альтернативных групп учитывайте режим `Any`/`All`. Для внешнего организатора назначайте группу организаторов после приглашения. Если уже настроен enrollment по приглашению, используйте его и укажите организаторскую группу явно. Для отдельного enrollment-процесса создайте собственный flow с Invitation stage (обязательный действительный токен) и User Write stage с `Create users group` для организаторов. Первое приглашение ограничьте этим flow, сроком и одним использованием. Сотрудник, который проверяет участников, получает право управления членством конкретной группы доверия в Authentik. [Приглашения](https://docs.goauthentik.io/users-sources/user/invitations/) · [Права на управление группой](https://docs.goauthentik.io/users-sources/groups/manage_groups/)
-6. В корне проекта выполните `python3 ops/init.py`. В созданном `.env` установите `APP_MODE=production`, `PUBLIC_URL=https://portal.example.org`, `OIDC_ISSUER` и `OIDC_CLIENT_ID` из новой пары. Введите Client secret через `python3 ops/init.py --set-secret oidc_client_secret`. Для тестового Authentik также используйте режим `production`, чтобы запросы действительно проходили через OIDC. Режим `demo` предназначен для встроенных фиктивных пользователей. При обычном входе браузер посещает `/auth/login`, затем Authentik возвращает код на `/auth/callback`. Портал идентифицирует человека парой `iss` и `sub`. Числовое значение `ak_pk` нужно только для чтения актуальной записи каталога. Адрес почты служит контактным атрибутом.
+6. В корне проекта выполните `python3 ops/init.py`. В созданном `.env` установите `APP_MODE=production`, `PUBLIC_URL=https://texgroup.duckdns.org`, `OIDC_ISSUER` и `OIDC_CLIENT_ID` из новой пары. Введите Client secret через `python3 ops/init.py --set-secret oidc_client_secret`. Для тестового Authentik также используйте режим `production`, чтобы запросы действительно проходили через OIDC. Режим `demo` предназначен для встроенных фиктивных пользователей. При обычном входе браузер посещает `/auth/login`, затем Authentik возвращает код на `/auth/callback`. Портал идентифицирует человека парой `iss` и `sub`. Числовое значение `ak_pk` нужно только для чтения актуальной записи каталога. Адрес почты служит контактным атрибутом.
 
 ### Сервисная учётная запись для проверки членства
 
-1. В **Directory → Users** создайте отдельную service account `techgroup-membership-reader`. В **Directory → Roles** создайте роль для чтения. Назначьте ей `Can view User` (`authentik_core.view_user`) для записей пользователей портала. Если количество пользователей и приглашений требует глобального охвата, выдайте это разрешение через **Permissions → Assigned global permissions** и учтите, что такой токен позволяет прочитать атрибуты всех пользователей каталога. Назначьте роль service account.
+1. В **Directory → Users** создайте отдельную service account `texgroup-membership-reader`. В **Directory → Roles** создайте роль для чтения. Назначьте ей `Can view User` (`authentik_core.view_user`) для записей пользователей портала. Если количество пользователей и приглашений требует глобального охвата, выдайте это разрешение через **Permissions → Assigned global permissions** и учтите, что такой токен позволяет прочитать атрибуты всех пользователей каталога. Назначьте роль service account.
 2. В **Directory → Tokens and App passwords → Create** выберите эту service account, уникальный идентификатор и intent **API Token**. В корне проекта выполните `python3 ops/init.py --set-secret authentik_api_token` и введите этот ключ. При ротации сначала проверьте новый ключ на тестовой записи, затем замените секрет у веб-процесса и фонового исполнителя и отзовите прежний ключ. [Service accounts и типы токенов](https://docs.goauthentik.io/users-sources/user/account-types/service-accounts) · [Права Authentik](https://docs.goauthentik.io/users-sources/access-control/manage_permissions/)
 3. Откройте карточку тестового пользователя и возьмите его числовой PK. Следующая команда выполняется в интерактивном терминале. Она выводит только признаки, от которых зависит доступ. Укажите адрес тестового Authentik и PK.
 
    ```bash
-   python3 - 'https://auth.test.example.org' 42 <<'PY'
+   python3 - 'https://a.texgroup.duckdns.org' 42 <<'PY'
    import getpass, json, sys, urllib.request
    base, pk = sys.argv[1:]
    secret = getpass.getpass('Ключ чтения каталога: ')
@@ -54,14 +56,18 @@
    PY
    ```
 
-   Сравните имена и регистр с YAML. В образце `auth.membership_ttl: 60` допускает минуту кеширования чтения. Для защищённых действий портал запрашивает актуальное членство. Для человека ожидается `internal` или `external`. Служебные типы Authentik — `service_account` и `internal_service_account`. Список `groups_obj` из нуля элементов означает отсутствие прямых групп. Ошибка доступа или связи, отключённый пользователь или неполный ответ каталога препятствуют подтверждению полномочий. При проверке отзыва удалите человека из группы доверия, оставив группу направления, затем используйте его уже открытую веб-сессию и старую кнопку в Telegram. Он должен сохранить предусмотренное для направления чтение и получить отказ при попытке решения. [Чтение пользователя](https://api.goauthentik.io/reference/core-users-retrieve/) · [Реализация groups_obj](https://github.com/goauthentik/authentik/blob/main/authentik/core/api/users.py)
+   В режиме PORTAL_IAM=1 проверьте UUID учётной записи и прямых групп. Для режима PORTAL_IAM=0 сравните имена и регистр с YAML. В образце `auth.membership_ttl: 60` допускает минуту кеширования чтения. Для защищённых действий портал запрашивает актуальное членство. Для человека ожидается `internal` или `external`. Служебные типы Authentik — `service_account` и `internal_service_account`. Список `groups_obj` из нуля элементов означает отсутствие прямых групп. Ошибка доступа или связи, отключённый пользователь или неполный ответ каталога препятствуют подтверждению полномочий. При проверке отзыва удалите человека из группы доверия, оставив группу направления, затем используйте его уже открытую веб-сессию и старую кнопку в Telegram. Он должен сохранить предусмотренное для направления чтение и получить отказ при попытке решения. [Чтение пользователя](https://api.goauthentik.io/reference/core-users-retrieve/) · [Реализация groups_obj](https://github.com/goauthentik/authentik/blob/main/authentik/core/api/users.py)
 
 В карточке Vaultwarden на дашборде укажите URL установленного web vault. Открытие карточки запускает обычный вход Vaultwarden через его собственный issuer `…/application/o/vaultwarden/`. Пароль хранилища и расшифрованное содержимое доступны в клиенте Vaultwarden. Текущие SSO-only, запрет регистрации и сопоставление существующих учётных записей по почте остаются настройками Vaultwarden. [Настройки SSO Vaultwarden](https://github.com/dani-garcia/vaultwarden/wiki/Enabling-SSO-support-using-OpenId-Connect)
 
 ## 2. Telegram
 
+Для первой установки TeXgroup используйте [мастер, личные темы и прокси](../DEPLOY.md#telegram). В комплекте 1.7.2 мастер включает `compose.telegram.yaml` и запускает один сервис получения обновлений через `getUpdates`. Параметры подключения вводятся на сервере. Дальнейшие команды этого раздела относятся к самостоятельному запуску через webhook. Telegram допускает один способ приёма обновлений на бота.
+
+### Ручная настройка webhook для отдельного стенда
+
 1. В **@BotFather → /newbot** создайте тестового бота. В `.env` укажите `BOT_NAME` без `@`. Выполните `python3 ops/init.py --set-secret bot_token` и введите токен. Секрет вебхука уже создан командой инициализации в `${SECRETS_DIR}/telegram_webhook_secret` (по умолчанию `./secrets/telegram_webhook_secret`). Для Mini App через **@BotFather → /setmenubutton** выберите бота и укажите внешний HTTPS-адрес портала. Для рабочей установки заведите отдельного бота.
-2. Создайте приватную форум-супергруппу для очереди заявок и постоянную тему «Заявки». Подготовьте отдельные приватные форум-супергруппы для направлений с разным составом читателей. Для главы и компенсаций предусмотрите закрытые маршруты с подходящим составом. Темы внутри супергруппы служат организации переписки. Границу доступа обеспечивает членство в самой супергруппе. Если состав читателей меняется от события к событию, используйте адресную доставку или историю портала. [Темы Telegram](https://core.telegram.org/api/forum)
+2. Выделите приватную форум-супергруппу с постоянной темой «Заявки» и отдельный закрытый чат для компенсаций. Для каждого направления и общих вопросов главе подготовьте приватные форум-супергруппы. Общая группа разрешена для направлений с одинаковым набором групп `members` и `leads` после исключения роли главы. Портал проверяет это при загрузке YAML. Темы видны членам всей супергруппы. Для разного состава на отдельных мероприятиях отметьте читателей в форме новой заявки. Такие диалоги остаются в портале, бот использует личную доставку. [Темы Telegram](https://core.telegram.org/api/forum)
 3. Добавьте бота администратором в каждый из его маршрутов и выдайте права по таблице. От обычных участников для работы с порталом администраторские права не требуются.
 
    | Операция | Право бота |
@@ -93,7 +99,7 @@
 5. Установите `TELEGRAM_ENABLED=1` в `.env`, пересоздайте процессы `docker compose up -d --force-recreate web worker` и проверьте, что reverse proxy передаёт POST на `/hooks/telegram` и сохраняет `X-Telegram-Bot-Api-Secret-Token`. Для регистрации webhook можно выполнить следующую команду. Она обращается к Telegram только при запуске администратором и выводит адрес подписки и длину очереди входящих обновлений. Введите те же токен и секрет, что заданы тестовому порталу.
 
    ```bash
-   python3 - 'https://portal.example.org' <<'PY'
+   python3 - 'https://texgroup.duckdns.org' <<'PY'
    import getpass, json, sys, urllib.error, urllib.request
    public_url = sys.argv[1].rstrip('/') + '/hooks/telegram'
    token = getpass.getpass('Токен бота: ')
@@ -120,7 +126,9 @@
 
    Зарегистрированный webhook и long polling `getUpdates` исключают друг друга. Перенос webhook действующего бота на новый адрес переключает весь поток входящих сообщений. Контролируйте `last_error_date` и `last_error_message` в `getWebhookInfo`, если растёт очередь. [setWebhook и getWebhookInfo](https://core.telegram.org/bots/api#setwebhook)
 
-6. Приглашения создавайте методом `createChatInviteLink` от имени бота с параметрами `chat_id` соответствующей группы и `creates_join_request=true`. Для этого можно в конце приведённого выше скрипта добавить `print(call('createChatInviteLink', {'chat_id': -1000000000003, 'creates_join_request': True})['invite_link'])`, подставив реальный ID. Передайте выданную ссылку нужным участникам. Войдите в портал через Authentik, откройте профиль, создайте разовую ссылку и подтвердите `/start` в личном чате своего бота. Проверьте отвязку в профиле. Участник с правами на направление подаёт запрос на вступление по ссылке с `creates_join_request=true`. Telegram даёт боту `chat_join_request.from.id`. Решение о доступе принимает сервер по привязке и актуальному членству. Для личных уведомлений пользователь должен предварительно начать личный диалог с ботом. Для Mini App серверу нужен оригинальный `initData` со свежей подписью. [Заявки на вступление](https://core.telegram.org/bots/api#approvechatjoinrequest) · [Проверка Mini App](https://core.telegram.org/bots/webapps#validating-data-received-via-the-mini-app)
+6. Войдите через Authentik, создайте одноразовую ссылку в профиле и подтвердите привязку в личном чате бота. Он пришлёт ссылки для доступных групп с запросом на вступление. Каждая ссылка в Telegram действует час. Чтобы получить новые, отправьте боту `/join` в личном чате. Разрешение OAuth в Центре доступа действует до отзыва. Перед выдачей ссылки и одобрением вступления сервер проверяет привязку и текущие права. Проверьте вход новичка, видимость истории и удаление участника после отзыва. [Создание ссылки](https://core.telegram.org/bots/api#createchatinvitelink) · [Заявки на вступление](https://core.telegram.org/bots/api#approvechatjoinrequest)
+
+7. В личном чате проверьте `/consent` для согласования выдачи собственной вещи, `/messages` для переписки и `/docs` для документов. Для входа Mini App передаёт оригинальный `initData` со свежей подписью. Проверьте отвязку в профиле и повторный доступ по старой сессии. [Проверка Mini App](https://core.telegram.org/bots/webapps#validating-data-received-via-the-mini-app)
 
 ## 3. Приёмка на стенде с внешними сервисами
 

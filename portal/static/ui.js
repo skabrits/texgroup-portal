@@ -144,6 +144,8 @@ export const labels = {
     }
 };
 const paths = {
+    qr: "M3 8V3h5 M16 3h5v5 M21 16v5h-5 M8 21H3v-5 M7 7h3v3H7z M14 7h3v3h-3z M7 14h3v3H7z M14 14h.2 M17 14v3h-3",
+    print: "M6 9V3h12v6 M6 17H3V9h18v8h-3 M6 14h12v7H6z M17 11.5h.2",
     desk: "M3 3h8v8H3z M14 3h7v5h-7z M14 11h7v10h-7z M3 14h8v7H3z",
     requests: "M6 3h9l4 4v14H6z M14 3v5h5 M9 12h7 M9 16h5",
     calendar: "M4 5h16v16H4z M4 10h16 M8 3v4 M16 3v4",
@@ -169,6 +171,9 @@ const paths = {
     external: "M13 3h8v8 M21 3l-11 11 M9 5H4v15h15v-5",
     file: "M5 3h10l4 4v14H5z M14 3v5h5",
     folder: "M3 7h7l2 2h9v11H3z M3 7V4h7l2 3h7v2",
+    book: "M12 6Q7 3 2 5V19Q7 17 12 20Q17 17 22 19V5Q17 3 12 6V20",
+    help: "M22 12a10 10 0 1 1-20 0a10 10 0 1 1 20 0 M9 9a3 3 0 1 1 4.5 2.6Q12 12.4 12 14 M12 17h.01",
+    board: "M3 4h18v16H3z M9 4v16 M15 4v16 M5.5 8h1 M11.5 8h1 M17.5 8h1",
     refresh: "M20 8a8 8 0 1 0 0 8 M20 3v5h-5",
     key: "M3 14a5 5 0 1 0 10 0 5 5 0 1 0-10 0 M11 10l8-8 3 3-3 3-2-2",
     edit: "M4 16 16 4l4 4L8 20H4z M13 7l4 4",
@@ -265,11 +270,19 @@ export function categories() {
     return session.me?.config?.categories || labels.categories;
 }
 export const ds = (arr)=>(arr || []).map((d)=>mapped(directions(), d)).join(", ");
+export const canAction = action => (session.me.actions || session.me.permissions || []).includes(action);
 export function can(action, row) {
     const perms = session.me?.permissions || [];
     const local = row?.allowed;
     if (Array.isArray(local) && !local.includes(action) && !local.includes("*")) return false;
     return perms.includes(action) || perms.includes("*");
+}
+export function creationHint(action, permission, role) {
+    if (can(action)) return null;
+    return [
+        "Нужно право «" + permission + "». Оно есть, например, у роли «" + role + "». ",
+        session.me.iam_admin ? link("Настроить группы", "iam", "groups") : link("Мои роли", "profile")
+    ];
 }
 export function status(v) {
     const good = [
@@ -449,17 +462,28 @@ export function when(v, style = "short") {
 }
 export function interval(r) {
     if (!r.start && !r.end) return "—";
+    if (r.self_service && !r.end) {
+        return when(r.start) + (["issued","reserved","awaiting"].includes(r.status) ? " · Бессрочно" : "");
+    }
+    if (!r.start) return "До " + when(r.end);
     if (r.all_day) return when(r.start, "day") + " · весь день";
     return [
         r.start && when(r.start),
         r.end && when(r.end, dayKey(r.start) === dayKey(r.end) ? "time" : "short")
     ].filter(Boolean).join(" – ");
 }
-export function notice(s) {
+export function notice(s, category = "") {
     const n = h("div", {
         class: "notice"
     }, s);
-    document.querySelector("#notices").append(n);
+    const box = document.querySelector("#notices");
+    if (category) {
+        for (const previous of Array.from(box.children)) {
+            if (previous.dataset.category === category) previous.remove();
+        }
+        n.dataset.category = category;
+    }
+    box.append(n);
     setTimeout(()=>n.remove(), 5500);
 }
 export class ApiError extends Error {
@@ -785,6 +809,7 @@ export function lineList(items) {
     }, items.map((x)=>h("li", {}, x))) : null;
 }
 export function upload(kind, id, label = "Прикрепить файл") {
+    if (!session.me.resources.includes("files")) return null;
     return act(label, ()=>{
         const input = h("input", {
             type: "file",

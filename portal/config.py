@@ -51,6 +51,7 @@ class Room(Schema):
     id: str
     title: str
     visible: bool = False
+    warehouse: bool | None = None
 
 
 class Telegram(Schema):
@@ -85,6 +86,32 @@ class DocumentTemplate(Schema):
     hint: str
 
 
+SOURCE_OPERATIONS = {
+    "source.test": "Проверка подключения", "source.preview": "Пробный импорт",
+    "source.sync": "Ручное обновление", "source.scheduled": "Обновление по расписанию",
+    "hook.sync": "Вебхук · запустить обновление", "hook.import": "Вебхук · принять записи",
+    "source.code": "Загрузка кода", "source.activate": "Активация версии",
+    "calendar.export": "Публикация в CalDAV", "external.convert": "Создание заявок",
+    "external.note": "Локальные примечания и связи",
+}
+
+
+def source_limits(key):
+    endpoint = cfg().sources.get(key)
+    allowed = set(SOURCE_OPERATIONS)
+    if endpoint and endpoint.operations is not None:
+        allowed.intersection_update(endpoint.operations)
+    if not endpoint or not endpoint.writeback_calendar:
+        allowed.discard("calendar.export")
+    if not endpoint or not endpoint.hook_secret_ref:
+        allowed -= {"hook.sync", "hook.import"}
+    return allowed
+
+
+def source_operations(row):
+    return source_limits(row["id"]).intersection(row.get("operations", SOURCE_OPERATIONS))
+
+
 class Endpoint(Schema):
     url: str = ""
     secret_ref: str = ""
@@ -102,6 +129,7 @@ class Endpoint(Schema):
     interval_minutes: int = Field(default=0, ge=0)
     hook_secret_ref: str = ""
     channel: str = ""
+    operations: list[str] | None = None
     writeback_calendar: bool = False
     owners: dict[str, str] = {}
     links: dict[str, str] = {}
@@ -129,13 +157,29 @@ class Config(Schema):
     calendar_window_days: int = Field(ge=1, le=730)
     calendar_urls: list[str] = []
 
+    @model_validator(mode="before")
+    @classmethod
+    def legacy_checkout_config(cls, values):
+        if isinstance(values, dict) and "quick_loan_hours" in values:
+            return {k:v for k,v in values.items() if k != "quick_loan_hours"}
+        return values
+
     @model_validator(mode="after")
     def validate_links(self):
         ZoneInfo(self.timezone)
         if not set(self.telegram.routes) <= self.directions.keys():
             raise ValueError("Маршрут Telegram указывает неизвестное направление")
-        if len(set(self.telegram.routes.values())) != len(self.telegram.routes):
-            raise ValueError("Для разного круга читателей укажите разные приватные группы")
+        audiences = {}
+        for key, chat in self.telegram.routes.items():
+            direction = self.directions[key]
+            readers = frozenset({direction.members, direction.leads} - {self.auth.chief_group})
+            if not chat or audiences.setdefault(chat, readers) != readers:
+                raise ValueError("Для разного круга читателей укажите разные приватные группы")
+        for chat in (self.telegram.queue_chat, self.telegram.finance_chat):
+            if chat and chat in audiences:
+                raise ValueError("Для очереди и финансов нужны отдельные приватные чаты")
+            if chat:
+                audiences[chat] = None
         if set(self.categories) != {"personal","free","dean","urm","venue"}:
             raise ValueError("Требуются пять категорий выдачи")
         if len({r.id for r in self.rooms}) != len(self.rooms):
@@ -149,6 +193,9 @@ class Config(Schema):
         configured_slots=[e.slot for e in self.sources.values() if e.slot]
         if len(configured_slots)!=len(set(configured_slots)) or not set(configured_slots)<=set(self.runner_slots):
             raise ValueError("Каждому Python-источнику назначьте свой разрешённый слот")
+        for entry in self.sources.values():
+            if entry.operations is not None and not set(entry.operations) <= SOURCE_OPERATIONS.keys():
+                raise ValueError("Источник указывает неизвестную операцию")
         for collection in (self.sources,self.webhooks,self.mattermost):
             for entry in collection.values():
                 if not set(entry.directions)<=set(self.directions):

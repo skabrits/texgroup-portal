@@ -4,9 +4,13 @@ export function richText(value) {
     const root = h("div", {
         class: "rich-text"
     });
-    let remaining = 2400;
+    let remaining = 8000;
+    let tooDeep = false;
     function tokens(list, depth = 0) {
-        if (depth > 24) return [];
+        if (depth > 24) {
+            tooDeep = true;
+            return [];
+        }
         const result = [];
         for (const token of list || []){
             if (--remaining < 0) break;
@@ -59,6 +63,12 @@ export function richText(value) {
                     break;
                 case "link":
                     {
+                        if (/^#\/[a-z]+(?:\/[a-zA-Z0-9_-]+)?$/.test(token.href) ||
+                            ["/api/v1/me", "/api/v1/docs", "/api/v1/openapi.json"].includes(token.href)) {
+                            result.push(h("a", {href:token.href, target:token.href.startsWith("/") ? "_blank" : null,
+                                rel:"noopener noreferrer"}, children()));
+                            break;
+                        }
                         let href = null;
                         try {
                             const candidate = new URL(token.href);
@@ -94,5 +104,8 @@ export function richText(value) {
         gfm: true,
         breaks: true
     })));
+    if (tooDeep || remaining < 0) {
+        root.replaceChildren(h("pre", {class:"code"}, String(value || "")));
+    }
     return root;
 }

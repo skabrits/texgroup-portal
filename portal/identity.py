@@ -3,10 +3,12 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 from urllib.parse import urlencode, urlsplit, parse_qsl
 import httpx
 import jwt
+from . import iam
 from .access import from_row
 from .config import cfg, secret, demo, base_url
 from .db import uid, epoch, pack, digest, Problem, require
@@ -51,18 +53,39 @@ def take(s,kind,value):
     return json.loads(row["payload"])
 
 
-def login_url(s):
+def equipment_route(equipment, room=""):
+    if room:
+        from urllib.parse import quote
+        require(not equipment and re.fullmatch(r"[\w .-]+", room) and room not in {".",".."},
+                "Некорректный код помещения")
+        return "/#/rooms/" + quote(room, safe="")
+    if not equipment:
+        return "/"
+    require(re.fullmatch(r"[0-9a-f]{20}(/[0-9a-f]{20})?", equipment), "Некорректный код оборудования")
+    return "/#/equipment/" + equipment
+
+
+def login_destination(equipment="", room="", page=""):
+    if not page:
+        return equipment_route(equipment, room)
+    require(not equipment and not room and re.fullmatch(r"(?:board|timeline|(?:guide|dev|tour|tasks)(?:/[a-z0-9-]{1,80})?)", page),
+            "Некорректный адрес страницы")
+    return "/#/" + page
+
+
+def login_url(s, equipment="", room="", page=""):
+    destination = login_destination(equipment, room, page)
     meta=metadata()
     nonce=secrets.token_urlsafe(30)
     verifier=secrets.token_urlsafe(64)
-    state=challenge(s,"oidc",{"nonce":nonce,"verifier":verifier},300)
+    state=challenge(s,"oidc",{"nonce":nonce,"verifier":verifier,"destination":destination},300)
     params=dict(client_id=os.environ["OIDC_CLIENT_ID"],response_type="code",scope="openid profile email portal_groups",
         redirect_uri=base_url()+"/auth/callback",state=state,nonce=nonce,code_challenge_method="S256",
         code_challenge=base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("="))
     return meta["authorization_endpoint"]+"?"+urlencode(params),state
 
 
-def callback(s,code,state,cookie):
+def callback(s,code,state,cookie,*,with_destination=False):
     require(cookie and hmac.compare_digest(state,cookie),"Вход начат в другом браузере",403)
     info=take(s,"oidc",state)
     m=metadata()
@@ -87,8 +110,9 @@ def callback(s,code,state,cookie):
     except (httpx.HTTPError,jwt.PyJWTError,ValueError,KeyError,StopIteration):
         raise Problem(403,"Проверка OIDC не пройдена") from None
     person=upsert(s,claims["iss"],claims["sub"],pk,claims.get("name",str(claims["sub"])),groups)
-    fresh_person(s,person["id"],True)
-    return session(s,person["id"])
+    fresh_person(s,person["id"],True,allow_pending=True)
+    value = session(s,person["id"])
+    return (value, info.get("destination", "/")) if with_destination else value
 
 
 def upsert(s,iss,sub,pk,name,groups,account_type="internal"):
@@ -100,14 +124,19 @@ def upsert(s,iss,sub,pk,name,groups,account_type="internal"):
     return s.one("SELECT * FROM principals WHERE id=?",(person,))
 
 
-def fresh_person(s,person,force=False):
+def fresh_person(s,person,force=False,*,allow_pending=False,service=False):
     row=s.one("SELECT * FROM principals WHERE id=?",(person,))
     require(row,"Учётная запись недоступна",401)
+    if row["issuer"]=="portal-service":
+        require(service, "Сервису требуется API-ключ", 403)
+        from .machines import active
+        return active(s, row)
     if row["issuer"]=="local-demo":
         require(demo() and row["active"],"Доступ отозван",403)
         return row
     require(row["issuer"]==issuer(),"Неизвестный источник учётной записи",403)
-    if force or epoch()-row["checked"]>=cfg().auth.membership_ttl:
+    managed = iam.managed()
+    if force or (managed and not row["iam_uuid"]) or epoch()-row["checked"]>=cfg().auth.membership_ttl:
         host=urlsplit(issuer())
         url=f"{host.scheme}://{host.netloc}/api/v3/core/users/{row['auth_pk']}/"
         try:
@@ -119,12 +148,23 @@ def fresh_person(s,person,force=False):
             require(isinstance(user["is_active"],bool),"Некорректный статус учётной записи",503)
             current_type=str(user["type"])
             require(current_type in {"internal","external","service_account","internal_service_account"},"Неизвестный тип пользователя",403)
+            if managed:
+                groups = iam.effective(s, user)
+                require(not row["iam_uuid"] or row["iam_uuid"] == user["uuid"], "Сменилась учётная запись", 403)
         except (httpx.HTTPError,KeyError,ValueError,TypeError):
             raise Problem(503,"Не удалось подтвердить актуальные права") from None
-        s.run("UPDATE principals SET groups_json=?,active=?,checked=?,account_type=? WHERE id=?",
-              (pack(groups),int(user["is_active"]),epoch(),current_type,person))
+        s.run("UPDATE principals SET groups_json=?,active=?,checked=?,account_type=?,iam_uuid=? WHERE id=?",
+              (pack(groups),int(user["is_active"]),epoch(),current_type,user.get("uuid",""),person))
         row=s.one("SELECT * FROM principals WHERE id=?",(person,))
     require(row["active"],"Доступ отозван",403)
+    if managed:
+        # Delivery jobs and Telegram also use this function without going through
+        # actor(). Ownership of an old record alone cannot keep delivery enabled.
+        grants = set(json.loads(row["groups_json"]))
+        if iam.WAITING in grants:
+            require(allow_pending, "Ожидается привязка учётной записи", 403)
+        else:
+            require(iam.MEMBER in grants or iam.ADMIN in grants, "Доступ к порталу отозван", 403)
     return row
 
 
@@ -134,6 +174,19 @@ def session(s,person,channel="web",binding=""):
     return token
 
 
+def job_actor(s, body, op):
+    token_id = body.get("token_id")
+    row = fresh_person(s, body["actor"], True, service=bool(token_id))
+    scope = None
+    if token_id:
+        token = s.one("SELECT scopes FROM tokens WHERE owner=? AND id=?", (row["id"], token_id))
+        require(token, "Ключ задания отозван", 403)
+        scope = json.loads(token["scopes"])
+    who = from_row(row, "worker", scope)
+    who.operation(op)
+    return who
+
+
 def actor(s,request,force=False):
     auth=request.headers.get("authorization","")
     if auth:
@@ -141,7 +194,7 @@ def actor(s,request,force=False):
         require(token!=auth,"Используйте Bearer",401)
         entry=s.one("SELECT * FROM tokens WHERE digest=?",(credential_digest("api",token),))
         require(entry,"Недействительный ключ API",401)
-        a=from_row(fresh_person(s,entry["owner"],force),"api",{**json.loads(entry["scopes"]),"token_id":entry["id"]})
+        a=from_row(fresh_person(s,entry["owner"],force,service=True),"api",{**json.loads(entry["scopes"]),"token_id":entry["id"]})
     else:
         mini_value=request.headers.get("x-mini-session","")
         key_value=mini_value or request.cookies.get("portal_session","")
@@ -152,8 +205,13 @@ def actor(s,request,force=False):
         if entry["channel"]=="mini":
             require(row["telegram_id"] and row["telegram_id"]==entry["binding"],"Привязка отозвана",403)
         a=from_row(row,entry["channel"])
-    require(a.organizer or a.stock or a.finance or a.integrations,"Нет доступа к порталу",403)
+    require_access(a)
     return a
+
+
+def require_access(a):
+    require(a.organizer or a.stock or a.finance or a.integrations or iam.is_admin(a)
+            or ((iam.managed() or demo()) and iam.MEMBER in a.groups), "Нет доступа к порталу",403)
 
 
 def telegram_actor(s,tgid,force=True):

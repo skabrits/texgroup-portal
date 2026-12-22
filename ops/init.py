@@ -35,13 +35,14 @@ def init(demo: bool, edit: str | None) -> None:
     settings = (ROOT / ".env.example").read_text()
     if demo:
         values = {
-            "COMPOSE_PROJECT_NAME": "techgroup-demo",
+            "COMPOSE_PROJECT_NAME": "texgroup-demo",
             "APP_MODE": "demo",
             "PUBLIC_URL": "http://127.0.0.1:8090",
             "PORTAL_PORT": "8090",
-            "PORTAL_IMAGE": "techgroup-portal:demo",
+            "BIND_IP": "127.0.0.1",
+            "PORTAL_IAM": "0",
             "SECRETS_DIR": "./runtime/demo-secrets",
-            "OIDC_ISSUER": "https://identity.invalid/application/o/techgroup/",
+            "OIDC_ISSUER": "https://identity.invalid/application/o/texgroup/",
             "INTEGRATION_ENV_FILE": "./runtime/demo-integrations.env",
         }
         settings = "\n".join(

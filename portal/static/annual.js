@@ -6,7 +6,7 @@ const hint = "Каждый год создаётся отдельный черн
 
 function settings(row, create = false) {
     const form = {
-        years_ahead:field("На сколько лет вперёд", "number", row.years_ahead || 1, {min:1,max:5,step:1,required:true}),
+        years_ahead:field("На сколько лет вперёд", "number", row.years_ahead || 1, {min:1,step:1,required:true}),
         through_year:field("Последний год включительно", "number", row.through_year || "", {placeholder:"Без ограничения",step:1}),
         leap_day:field("29 февраля в обычный год", "select", row.leap_day || "feb28", {choices:leap})
     };
@@ -34,7 +34,9 @@ function addYear(row) {
     let next = row.first_year + 1;
     while (occupied.has(next)) next++;
     const year = field("Год", "number", next, {min:row.first_year+1,max:row.through_year || 9998,step:1,required:true});
-    const action = field("Действие","select","series.generate",{choices:{"series.generate":"Подготовить заявку","series.skip":"Пропустить этот год"}});
+    const options = {"series.generate":"Подготовить заявку","series.skip":"Пропустить этот год"};
+    const choices = Object.fromEntries(Object.entries(options).filter(([op]) => can(op)));
+    const action = field("Действие", "select", Object.keys(choices)[0], {choices});
     formDialog("Выбрать год",[grid(year,action),h("p",{},"Пропущенный год не создаётся повторно. Дату отдельного выпуска можно изменить в его заявке.")],
         key=>{
             if (occupied.has(year.read())) throw Error("Этот год уже есть в списке.");
@@ -53,7 +55,7 @@ export async function seriesPage(id) {
     }
     const r=await record("series",id), active=r.status==="active", own=r.owner===session.me.id;
     const change=own && can("series.update");
-    const buttons=actions(own && active && can("series.generate") && act("Выбрать год",()=>addYear(r),"primary","plus"),
+    const buttons=actions(own && active && (can("series.generate") || can("series.skip")) && act("Выбрать год",()=>addYear(r),"primary","plus"),
         change && act("Настройки",()=>settings(r)),
         can("series.update") && (own || active) && confirmAction(active ? "Приостановить" : "Возобновить",
             active ? "Создание новых заявок остановится. Все текущие заявки и брони сохранятся." : "Планировщик снова будет создавать заявки.",
@@ -66,7 +68,7 @@ export async function seriesPage(id) {
             table(["Год","Начало","Состояние","Заявка","Мероприятие",""],r.editions.map(e=>[
                 e.year,e.start && when(e.start),status(e.status),e.project && link(e.title,"requests",e.project),
                 e.event ? link("Открыть","events",e.event) : "—",
-                e.status==="draft" && active && own ? confirmAction("Пропустить","Черновик за "+e.year+" год будет закрыт. Остальные годы сохранятся.",
+                e.status==="draft" && active && own && can("series.skip") ? confirmAction("Пропустить","Черновик за "+e.year+" год будет закрыт. Остальные годы сохранятся.",
                     "series.skip",{id:r.id,year:e.year},"small") : ""
             ]),"Выпусков пока нет")],status(r.status))];
 }

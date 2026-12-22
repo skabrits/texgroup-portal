@@ -1,6 +1,6 @@
 BEGIN:VCALENDAR
 VERSION:2.0
-PRODID:-//Techgroup//Calendar Demo//RU
+PRODID:-//TeXgroup//Calendar Demo//RU
 CALSCALE:GREGORIAN
 BEGIN:VEVENT
 UID:stage-rehearsal@example.invalid

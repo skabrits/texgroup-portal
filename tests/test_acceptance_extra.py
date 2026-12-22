@@ -48,7 +48,7 @@ class FeatureChecks(PortalFixture):
         self.cmd("chief","calendar.export",{"id":ev,"source_id":"lab"})
         remote=[]
         def put(url,**kw):
-            self.assertTrue(url.endswith("/techgroup-"+ev+".ics"))
+            self.assertTrue(url.endswith("/texgroup-"+ev+".ics"))
             self.assertEqual(kw["headers"]["If-None-Match"],"*")
             remote.append(kw["content"])
             return httpx.Response(201,headers={"ETag":'"one"'})
@@ -119,6 +119,27 @@ class FeatureChecks(PortalFixture):
         self.assertEqual(self.get("store","equipment/"+item)["qty"],5)
         self.assertEqual(self.browsers["finance"].post("/api/v1/files",params={"kind":"purchases","id":q["id"]},
             files={"file":("receipt.pdf",b"ordinary plain text","application/pdf")}).status_code,422)
+
+    def test_telegram_setup_and_managed_chat_boundary(self):
+        start = {"message": {"chat": {"type": "private", "id": 981}, "from": {"id": 981}, "text": "/start"}}
+        self.assertFalse(self.hook(start)["linked"])
+        foreign = {"chat": {"id": -100998}, "from": {"id": 981}}
+        self.assertTrue(self.hook({"chat_join_request": foreign})["ignored"])
+        foreign["new_chat_member"] = {"status": "member", "user": {"id": 981}}
+        self.assertTrue(self.hook({"chat_member": foreign})["ignored"])
+        with transaction() as s, patch.object(delivery, "tg") as api:
+            self.assertIsNone(s.one("SELECT id FROM outbox WHERE kind IN ('member.remove','member.join')"))
+            job = {"kind": "member.remove", "target": "", "body": pack({"chat": "-100998", "tgid": "981"})}
+            delivery.deliver(s, job)
+            api.assert_not_called()
+            job["body"] = pack({"chat": "-1003", "tgid": "981"})
+            for status in ("left", "kicked", "creator", "administrator"):
+                api.return_value = {"status": status}
+                delivery.deliver(s, job)
+            self.assertEqual([c.args[0] for c in api.call_args_list], ["getChatMember"] * 4)
+            api.return_value = {"status": "member"}
+            delivery.deliver(s, job)
+            api.assert_called_with("unbanChatMember", {"chat_id": "-1003", "user_id": 981})
 
     def test_link_confirm_replay_and_unlink_old_codes(self):
         self.cmd("sound","telegram.unlink")

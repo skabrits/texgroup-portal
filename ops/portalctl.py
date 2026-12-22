@@ -28,7 +28,16 @@ OPS_ENV = ("PORTAL_IMAGE", "POSTGRES_IMAGE", "PORTAL_CONFIG_HOST",
            "PORTAL_PG_VOLUME", "PORTAL_FILES_VOLUME", "PORTAL_DB", "PORTAL_DB_USER")
 
 
+USE_SUDO = False
+
+
 def run(args, **kwargs):
+    if USE_SUDO and args[0] == "docker":
+        # Only pass the explicit image, database and volume overrides. In particular,
+        # the disposable restore must never resolve to the live database volume.
+        overrides = kwargs.get("env", {})
+        values = [f"{key}={overrides[key]}" for key in OPS_ENV if key in overrides]
+        args = ["sudo", *values, *args]
     return subprocess.run([str(x) for x in args], check=True, **kwargs)
 
 
@@ -78,7 +87,7 @@ class Stack:
 
     def running_writers(self):
         names = self.out("ps", "--status", "running", "--services").splitlines()
-        return [s for s in ("worker", "web") if s in names]
+        return [s for s in ("iam", "worker", "web") if s in names]
 
 
 def digest(path):
@@ -93,7 +102,7 @@ def image_for(stack, service):
     identifier = output(["docker", "inspect", "--format", "{{.Image}}", container])
     if not re.fullmatch(r"sha256:[a-f0-9]{64}", identifier):
         raise ValueError("Не удалось определить образ работающего контейнера.")
-    tag = f"techgroup-recovery-{service}:{identifier[7:27]}"
+    tag = f"texgroup-recovery-{service}:{identifier[7:27]}"
     run(["docker", "image", "tag", identifier, tag])
     return {"id": identifier, "tag": tag}
 
@@ -118,7 +127,8 @@ def backup(stack, destination, *, hold=False):
         config = stack.configuration()
         web = image_for(stack, "web")
         pg = image_for(stack, "db")
-        run(["docker", "image", "save", "--output", stage / "images.tar", web["tag"], pg["tag"]])
+        with (stage / "images.tar").open("xb") as images:
+            run(["docker", "image", "save", web["tag"], pg["tag"]], stdout=images)
         with (stage / "portal.yaml").open("wb") as target:
             stack.do("exec", "-T", "web", "cat", "/app/config/portal.yaml", stdout=target)
         cid = stack.out("ps", "-q", "web")
@@ -130,7 +140,7 @@ def backup(stack, destination, *, hold=False):
         writers = stack.running_writers()
         if "web" not in writers:
             raise ValueError("Веб-процесс остановлен до создания снимка.")
-        stack.do("stop", "--timeout", "45", *writers)
+        stack.do("stop", "--timeout", "300" if "iam" in writers else "45", *writers)
         with (stage / "db.dump").open("wb") as target:
             stack.do("exec", "-T", "db", "sh", "-ec",
                      'exec pg_dump --format=custom --no-owner --no-acl -U "$POSTGRES_USER" -d "$POSTGRES_DB"',
@@ -172,7 +182,7 @@ def checked_manifest(path):
             raise ValueError(f"Контрольная сумма не совпала: {name}")
     for key in ("portal_image", "pg_image"):
         tag = manifest[key]["tag"]
-        if not re.fullmatch(r"techgroup-recovery-(web|db):[a-f0-9]{20}", tag):
+        if not re.fullmatch(r"(?:texgroup|techgroup)-recovery-(web|db):[a-f0-9]{20}", tag):
             raise ValueError("Неизвестный идентификатор образа.")
     return manifest
 
@@ -253,6 +263,8 @@ def restore(stack, path, *, switch=False, resume_worker=False):
             shutil.copy2(path / "portal.yaml", config_file)
             config_file.chmod(0o444)
             settings["PORTAL_CONFIG_HOST"] = str(config_file)
+            if "iam" in stack.configuration()["services"]:
+                stack.do("stop", "--timeout", "300", "iam")
             stack.do("stop", "--timeout", "45", "worker", "web", "db")
             # After selection, preserve both the old and recovered volumes even if startup fails.
             keep = True
@@ -277,7 +289,7 @@ def update(stack, path, image):
     if image == current or not re.fullmatch(r"[A-Za-z0-9][a-z0-9_./:-]*:[A-Za-z0-9_.-]+", image):
         raise ValueError("Укажите новое полное имя образа с отдельным тегом версии.")
     candidate = stack.with_settings(PORTAL_IMAGE=image)
-    candidate.do("build", "web")
+    candidate.do("pull", "web")
     candidate.do("run", "--rm", "--no-deps", "-T", "migrate", "python", "-m", "portal.cli", "check")
     writers = backup(stack, path, hold=True)
     try:
@@ -285,6 +297,8 @@ def update(stack, path, image):
         wait_web(candidate)
         if "worker" in writers:
             candidate.do("up", "-d", "--no-deps", "--no-build", "--force-recreate", "worker")
+        if "iam" in writers:
+            candidate.do("start", "iam")
         persist_settings(stack.env_file, {"PORTAL_IMAGE": image})
     except BaseException:
         candidate.do("stop", "--timeout", "45", "worker", "web")
@@ -312,6 +326,13 @@ def main():
         parser.error("Настройки образов, томов, роли и config задаются в выбранном --env-file. Снимите export этих переменных перед обслуживанием.")
     state = args.env_file.resolve().parent / "runtime"
     state.mkdir(exist_ok=True, mode=0o700)
+    settings = args.env_file.read_text().splitlines()
+    if any(line.startswith("IAM_UID_GID=") and line.partition("=")[2].strip() for line in settings):
+        overlay = ROOT / "compose.iam.yaml"
+        if overlay not in [p.resolve() for p in args.overlay]:
+            args.overlay.append(overlay)
+    global USE_SUDO
+    USE_SUDO = bool(subprocess.run(["docker", "info"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode)
     stack = Stack(args.env_file, args.overlay)
     with (state / (args.env_file.name + ".operations.lock")).open("a") as lock:
         try:

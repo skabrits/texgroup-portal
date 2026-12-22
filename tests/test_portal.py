@@ -193,6 +193,24 @@ class PortalCase(PortalFixture):
             self.cmd("store","stock.reserve",{"item":row["id"],"start":lo,"end":hi,"qty":2})
         self.cmd("store","stock.reserve",{"item":row["id"],"start":START,"end":END,"qty":1})
 
+    def test_add_receipt_to_draft_before_confirming_latest_preview(self):
+        purchase = self.cmd("finance","purchase.save",{"title":"Доставка","amount":"320.00",
+            "lines":[{"title":"Доставка","service":True}]})
+        draft = self.cmd("finance","compensation.create",{"purchases":[purchase["id"]]})
+        send = {"id":draft["id"], "version":draft["version"]}
+        self.cmd("finance","compensation.send",send,422)
+        image = io.BytesIO()
+        Image.new("RGB",(4,4)).save(image,format="PNG")
+        def upload():
+            return self.browsers["finance"].post("/api/v1/files",params={"kind":"purchases","id":purchase["id"]},
+                files={"file":("receipt.png",image.getvalue(),"image/png")})
+        receipt = upload().json()
+        updated = self.get("finance","compensations/"+draft["id"])
+        self.assertEqual(updated["files"], [receipt["id"]])
+        self.cmd("finance","compensation.send",send,409)
+        self.cmd("finance","compensation.send",{**send,"version":updated["version"]})
+        self.assertEqual(upload().status_code,409)
+
     def test_receiving_consumption_finance_and_archive(self):
         r=self.apply_request(); ev=self.approve(r)["event"]
         purchase=self.cmd("finance","purchase.save",{"title":"Сценическое оборудование","amount":"5000.00","date":"2031-03-05","lines":[
@@ -262,7 +280,7 @@ class PortalCase(PortalFixture):
     def test_actual_oidc_callback_refresh_and_fail_closed(self):
         private=rsa.generate_private_key(public_exponent=65537,key_size=2048)
         jwk=json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(private.public_key())); jwk["kid"]="test"
-        issuer="https://id.example.test/application/o/techgroup/"
+        issuer="https://id.example.test/application/o/texgroup/"
         meta={"issuer":issuer,"authorization_endpoint":"https://id.example.test/authorize","token_endpoint":"https://id.example.test/token","jwks_uri":"https://id.example.test/jwks"}
         with patch.dict(os.environ,{"OIDC_ISSUER":issuer,"OIDC_CLIENT_ID":"portal","OIDC_CLIENT_SECRET":"test","AUTHENTIK_API_TOKEN":"readonly"}):
             flags={"groups":["tg-team","tg-chief","tg-verified"],"down":False}
@@ -289,6 +307,16 @@ class PortalCase(PortalFixture):
                         return httpx.Response(200,json={"id_token":signed},request=httpx.Request("POST",url))
                     with patch("portal.identity.httpx.post",side_effect=exchange):
                         session=identity.callback(s,"sample-code",state,state)
+                tag = self.mic["id"] + "/" + self.mic["instances"][1]
+                phone = self.browsers["sound"]
+                started = phone.get("/auth/login", params={"equipment":tag})
+                params = parse_qs(urlsplit(started.headers["location"]).query)
+                claims["nonce"] = params["nonce"][0]
+                signed = jwt.encode(claims,private,algorithm="RS256",headers={"kid":"test"})
+                with patch("portal.identity.httpx.post",side_effect=exchange):
+                    response = phone.get("/auth/callback", params={"code":"sample-code", "state":params["state"][0]})
+                self.assertEqual(response.status_code,303,response.text)
+                self.assertEqual(response.headers["location"],"/#/equipment/"+tag)
                 client=self.browsers["other"]; client.cookies.clear(); client.cookies.set("portal_session",session)
                 self.assertIn("request.decide",client.get("/api/v1/me").json()["permissions"])
                 flags["groups"]=["tg-team","tg-sound"]

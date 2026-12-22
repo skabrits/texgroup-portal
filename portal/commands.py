@@ -2,24 +2,12 @@ import json
 import os
 import secrets
 from . import events, sources, stock, work
-from .access import STOCK, FINANCE, INTEGRATE, readable, can_read, present
+from .access import readable, present
+from .permissions import ACTIONS, KINDS, SELF_SERVICE, STOCK
 from .config import cfg, demo
 from .db import Problem, require, digest, uid, now, pack
 from .fields import directions, name, short, interval
 from .identity import challenge, credential_digest
-
-ACTIONS={
- "series.create":"series","series.generate":"series","series.skip":"series","series.update":"series",
- "request.create":"requests","request.edit":"requests","request.submit":"requests","request.change":"requests","request.decide":"requests",
- "message.send":"messages","message.reply":"messages","room.save":"rooms","equipment.save":"equipment","calendar.block":"events","calendar.unblock":"events",
- "stock.reserve":"bookings","stock.approval":"bookings","stock.issue":"bookings","stock.return":"bookings","stock.consume":"bookings",
- "stock.move":"bookings","stock.cancel":"bookings","task.save":"tasks","task.comment":"tasks","document.save":"documents",
- "purchase.save":"purchases","purchase.receive":"purchases","purchase.correct":"purchases","compensation.create":"compensations",
- "compensation.send":"compensations","event.archive":"events","event.restore":"events","event.delete":"events",
- "source.save":"sources","source.activate":"sources","source.test":"sources","source.preview":"sources","source.sync":"sources",
- "external.convert":"external","external.note":"external","telegram.link":"profile","telegram.unlink":"profile",
- "token.create":"tokens","token.revoke":"tokens","job.retry":"jobs","job.resolve":"jobs","calendar.export":"events"}
-KINDS={"series","rooms","equipment","requests","events","bookings","tasks","documents","purchases","compensations","sources","external","messages","movements","files","jobs","tokens"}
 
 
 def token(s,a,p):
@@ -33,6 +21,7 @@ def token(s,a,p):
     require(isinstance(ops,list) and set(ops)<=a.operations()-{"token.create","token.revoke","telegram.link","telegram.unlink"} and set(ops)<=set(ACTIONS)|{"source.code"},
         "Ключ не может получить эти операции",403)
     require(isinstance(kinds,list) and kinds and set(kinds)<=KINDS-{"tokens","jobs"},"Некорректные сущности ключа")
+    require(all(a.group_allows(k) for k in kinds),"Группы запрещают доступ к выбранным разделам",403)
     require(not dirs or set(dirs)<=a.directions(),"Область ключа выходит за направления владельца",403)
     raw=secrets.token_urlsafe(40)
     key=uid()
@@ -44,7 +33,10 @@ def token(s,a,p):
 def publish(s,a,op,row):
     ident=row.get("id","")
     version=row.get("version",0)
-    s.audit(a.id,op,ident,{"version":version,"channel":a.channel})
+    detail = {"version": version, "channel": a.channel}
+    if op == "equipment.autoapprove":
+        detail["enabled"] = bool(row.get("auto_approval"))
+    s.audit(a.id,op,ident,detail)
     if row.get("kind") in KINDS:
         project=row.get("project")
         for t in cfg().task_templates:
@@ -63,6 +55,17 @@ def publish(s,a,op,row):
                     s.enqueue("mattermost","mm:"+row["id"],row["id"],{"direction":d})
 
 
+def check_payload(actor, op, payload):
+    if op == "request.change":
+        actor.action("request.rehearsal" if payload.get("change_type") == "rehearsal" else op)
+    elif op == "document.save":
+        status = payload.get("status", "draft")
+        if status in ("sent", "confirmed", "declined"):
+            actor.action("document." + status)
+        else:
+            actor.action("document.save")
+
+
 def execute(s,a,op,p):
     require(op in ACTIONS,"Операция не найдена",404)
     require(isinstance(p,dict),"Ожидается JSON-объект")
@@ -71,6 +74,7 @@ def execute(s,a,op,p):
         root=s.get(p.get("id",""),"requests")
         if root["owner"]!=a.id or p.get("as_team"): op="message.reply"
     a.operation(op)
+    check_payload(a,op,p)
     require(a.allows_kind(ACTIONS[op]),"Сущность вне области ключа",403)
     if a.scope and a.scope.get("directions"):
         dirs=p.get("directions")
@@ -109,7 +113,9 @@ def execute(s,a,op,p):
     elif op=="calendar.export":
         from .writeback import queue
         row=queue(s,a,p)
-    elif op in STOCK: row=stock.change(s,a,op,p)
+    elif op=="equipment.autoapprove": row=stock.set_auto_approval(s,a,p)
+    elif op in SELF_SERVICE: row=stock.self_service(s,a,op,p)
+    elif op in STOCK or op=="stock.consent": row=stock.change(s,a,op,p)
     elif op.startswith("event."): row=events.lifecycle(s,a,op,p)
     elif op.startswith("task."): row=work.task(s,a,op,p)
     elif op=="document.save": row=work.document(s,a,p)
@@ -119,6 +125,7 @@ def execute(s,a,op,p):
     elif op.startswith("source."): row=sources.command(s,a,op,p)
     elif op=="external.note":
         old=readable(s,a,p.get("id",""),"external")
+        sources.permit(s.get(old["source"],"sources"), op)
         links=[]
         for target in p.get("local_links",[]):
             links.append(readable(s,a,target)["id"])
@@ -127,6 +134,7 @@ def execute(s,a,op,p):
         a.operation("request.create")
         require(a.allows_kind("requests"),"Требуется доступ к заявкам",403)
         old=readable(s,a,p.get("id",""),"external")
+        sources.permit(s.get(old["source"],"sources"), op)
         require(old["entity"]=="calendar" and old["status"]=="active","Выберите календарное событие")
         src=s.get(old["source"],"sources")
         require(not any(r.get("external_origin")==old["id"] and r["status"] not in {"rejected","skipped"} for r in s.all("requests")),
@@ -157,9 +165,9 @@ def execute(s,a,op,p):
     else:
         job=s.one("SELECT * FROM outbox WHERE id=?",(p.get("id",""),))
         require(job and job["status"] in {"uncertain","failed","disabled"},"Задание не требует восстановления",409)
+        if job["kind"]=="compensation": a.operation("compensation.send")
         if op=="job.resolve":
             require(job["status"]=="uncertain","Сначала проверьте неопределённую внешнюю доставку",409)
-            if job["kind"]=="compensation": require(a.finance,"Сверка финансовой отправки требует права закупок",403)
             from .delivery import resolved
             resolved(s,job,p.get("external_id",""))
             row={"id":job["id"],"status":"done"}

@@ -2,7 +2,7 @@
 services:
   web:
     volumes:
-      - ${RUNNER_HOST_DIR:-/var/lib/techgroup-runtime/runner}:/data/runner
+      - ${RUNNER_HOST_DIR:-/var/lib/texgroup-runtime/runner}:/data/runner
   worker:
     volumes:
-      - ${RUNNER_HOST_DIR:-/var/lib/techgroup-runtime/runner}:/data/runner
+      - ${RUNNER_HOST_DIR:-/var/lib/texgroup-runtime/runner}:/data/runner

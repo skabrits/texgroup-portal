@@ -1,11 +1,14 @@
 import {
     session, labels, h, act, actions, asyncButton, url, link, nav, firstName, getName, opts, mapped, categories,
-    can, status, isExternal, exBadge, sectionHead, panel, empty, dl, table, itemRow, back, when, dayKey, interval,
-    notice, records, record, command, formDialog, field, grid, readFields, repeater, confirmAction, refresh, filters, upload, associatedFiles, attachmentLinks, nonce, safeLink
+    can, creationHint, status, isExternal, exBadge, sectionHead, panel, empty, dl, table, itemRow, back, when, dayKey, interval,
+    notice, api, records, record, command, formDialog, field, grid, readFields, repeater, confirmAction, refresh, filters, upload, associatedFiles, attachmentLinks, nonce, safeLink
 } from "./ui.js";
+import { checkout, collectButton, deliverButton, loanActions, myLoans, takeScanner } from "./checkout.js";
+import { equipmentRoute, labelButton, scannerButton, tagNumber } from "./equipment-qr.js";
 const ops = {
     opening: "Начальный остаток",
     reserve: "Резерв",
+    consent: "Решение владельца",
     issue: "Выдача",
     move: "Перемещение",
     return: "Возврат",
@@ -65,7 +68,10 @@ const match = (r, q)=>!q || [
         r.note
     ].filter(Boolean).join(" ").toLowerCase().includes(q.toLowerCase());
 export async function equipmentEditor(r = {}) {
-    const rooms = await records("rooms", true);
+    const [rooms, people] = await Promise.all([records("rooms", true), api("/api/v1/people/owners")]);
+    const defaultOwner = category => ["free", "dean"].includes(category) ? "texgroup" : "other";
+    const hasOwnerType = r.owner_type === "texgroup" || r.owner_type === "other";
+    let ownerSelected = hasOwnerType;
     const f = {
         title: field("Название", "text", r.title, {
             required: true,
@@ -73,6 +79,16 @@ export async function equipmentEditor(r = {}) {
         }),
         category: field("Правила выдачи", "select", r.category || "free", {
             choices: categories()
+        }),
+        owner_type: field("Владелец", "select", hasOwnerType ? r.owner_type : defaultOwner(r.category || "free"), {
+            choices: {texgroup: "TeXgroup (организация)", other: "Другой или не указан"}
+        }),
+        owner_name: field("Имя или название владельца", "text", r.owner_type === "other" ? r.owner_name : ""),
+        owner_id: field("Кто согласует выдачу", "select", r.owner_id || "", {
+            choices: {"": "Выберите владельца", ...opts(people)},
+            hint: r.owner_type === "person" && !r.owner_id && r.owner_name
+                ? "Прежняя запись владельца · " + r.owner_name
+                : "Автосогласование включено по умолчанию. Владелец может выключить его в карточке."
         }),
         tracking: field("Вид учёта", "select", r.tracking || "serial", {
             choices: labels.tracking
@@ -91,9 +107,8 @@ export async function equipmentEditor(r = {}) {
         }),
         shelf: field("Полка или зона", "text", r.shelf),
         inventory: field("Инвентарный номер", "text", r.inventory),
-        owner_name: field("Владелец", "text", r.owner_name),
         condition: field("Состояние", "text", r.condition || "Исправно"),
-        responsible: field("Ответственный", "text", r.responsible),
+        ...(!r.responsible_id && {responsible: field("Ответственный до первой выдачи", "text", r.responsible)}),
         links: field("Инструкции и материалы", "lines", r.links || [], {
             hint: "По одной ссылке http(s) в строке.",
             wide: true
@@ -103,16 +118,32 @@ export async function equipmentEditor(r = {}) {
         }),
         visible: field("Показывать организаторам", "check", r.visible ?? true)
     };
+    function showOwner() {
+        const needsOwner = (session.me.config.owner_categories || ["personal"]).includes(f.category.read());
+        if (!ownerSelected) f.owner_type.control.value = defaultOwner(f.category.read());
+        f.owner_id.el.hidden = !needsOwner;
+        f.owner_id.control.required = needsOwner;
+        f.owner_type.el.hidden = needsOwner;
+        f.owner_name.el.hidden = needsOwner || f.owner_type.read() !== "other";
+    }
+    f.owner_type.control.addEventListener("change", () => {
+        ownerSelected = true;
+        showOwner();
+    });
+    f.category.control.addEventListener("change", showOwner);
+    showOwner();
     if (r.id) {
         f.qty.control.disabled = true;
         f.tracking.control.disabled = true;
     }
-    formDialog(r.id ? "Изменить оборудование" : "Добавить оборудование", grid(Object.values(f)), (key)=>command("equipment.save", {
-            ...readFields(f),
-            ...r.id ? {
-                id: r.id
-            } : {}
-        }, key), "Сохранить", {
+    formDialog(r.id ? "Изменить оборудование" : "Добавить оборудование", grid(Object.values(f)), key => {
+        const values = readFields(f);
+        if (f.owner_id.control.required) values.owner_type = "person";
+        else delete values.owner_id;
+        if (values.owner_type !== "other") delete values.owner_name;
+        if (r.id) Object.assign(values, {id: r.id, version: r.version});
+        return command("equipment.save", values, key);
+    }, "Сохранить", {
         wide: true,
         after: after("equipment")
     });
@@ -121,78 +152,121 @@ function roomEditor(r = {}) {
     const title = field("Название", "text", r.title, {
         required: true
     }), visible = field("Доступно организаторам", "check", r.visible ?? true);
+    const warehouse = field("Склад", "check", !!r.warehouse);
     formDialog(r.id ? "Изменить помещение" : "Новое помещение", [
         title.el,
-        visible.el
+        visible.el, warehouse.el,
+        h("div", {class:"muted"}, "В режиме «Взять по QR» код склада возвращает все вещи с рук на хранение.")
     ], (key)=>command("room.save", {
             ...r.id ? {
-                id: r.id
+                id: r.id, version:r.version
             } : {},
             title: title.read(),
-            visible: visible.read()
+            visible: visible.read(), warehouse:warehouse.read()
         }, key));
 }
 export async function roomsPage(id) {
     const all = await records("rooms");
     if (id) {
         const r = await record("rooms", id);
+        const [bookings, items] = await Promise.all([records("bookings", true), records("equipment", true)]);
+        const here = items.flatMap(item => (item.positions || []).filter(p => p.room === id).map(p =>
+            positionRow(item, p, link(firstName(item), "equipment", item.id),
+                [p.status === "stored" ? "На хранении" : "В работе", p.shelf].filter(Boolean).join(" · "))));
         return [
             back("Все помещения", "rooms"),
-            sectionHead(firstName(r), null, can("room.save", r) && act("Изменить", ()=>roomEditor(r), "primary", "edit")),
-            panel("Помещение", dl({
-                "Название": r.title,
-                "Видно организаторам": r.visible ? "Да" : "Нет"
-            }))
+            sectionHead(firstName(r), r.warehouse ? "Склад" : r.visible ? "Доступно организаторам" : "Внутреннее помещение",
+                actions(!isExternal(r) && deliverButton(bookings, all, r),
+                    !isExternal(r) && can("room.save", r) && labelButton(() => [r], true),
+                    can("room.save", r) && act("Изменить", ()=>roomEditor(r), "", "edit"))),
+            (session.me.registries.team || session.me.registries.warehouse) && session.me.resources.includes("equipment")
+                && panel("Оборудование в помещении", here.length ? here : empty("Здесь пока нет оборудования"))
         ];
     }
     return [
-        sectionHead("Помещения", "Площадки мероприятий, рабочие и складские помещения.", can("room.save") && act("Добавить помещение", ()=>roomEditor(), "primary", "plus")),
+        sectionHead("Помещения", creationHint("room.save", "Редактировать помещения", "Склад"),
+            actions(scannerButton(), can("room.save") && labelButton(() => all, true),
+            can("room.save") && act("Добавить помещение", ()=>roomEditor(), "primary", "plus"))),
         h("div", {
             class: "panel"
         }, table([
             "Помещение",
             "Видимость"
         ], all.map((r)=>[
-                link(firstName(r), "rooms", r.id),
+                link(firstName(r) + (r.warehouse ? " · склад" : ""), "rooms", r.id),
                 r.visible ? "Доступно организаторам" : "Внутреннее"
             ]), "Помещений пока нет"))
     ];
 }
-export async function equipmentPage(id) {
-    const [all, rooms] = await Promise.all([
-        records("equipment"),
-        records("rooms", true)
-    ]);
+function autoApprovalButton(item) {
+    if (!item.my_equipment || !can("equipment.autoapprove", item)) return null;
+    if (!item.auto_approve && !can("stock.consent")) return null;
+    const title = item.auto_approve ? "Выключить автосогласование" : "Включить автосогласование";
+    const message = item.auto_approve
+        ? "Новые брони потребуют вашего согласия. Уже согласованные автоматически брони снова будут ждать вашего решения, если выдача ещё не началась. Ручные решения сохранятся."
+        : "Все новые брони этой вещи получат ваше согласие автоматически. Ожидающие брони нужно подтвердить отдельно. Согласие на конкретную бронь можно отозвать до выдачи.";
+    return confirmAction(title, firstName(item) + ". " + message, "equipment.autoapprove",
+        {id:item.id, version:item.version, enabled:!item.auto_approve});
+}
+
+async function related(kind, id) {
+    if (!session.me.resources.includes(kind)) return [];
+    return api("/api/v1/" + kind + "?item=" + encodeURIComponent(id));
+}
+
+export async function equipmentPage(id, item) {
     if (id) {
-        const r = await record("equipment", id), [bk, moves] = await Promise.all([
-            records("bookings", true),
-            records("movements", true)
+        const r = item || await record("equipment", id);
+        const route = equipmentRoute(location.hash);
+        const instance = route?.instance || "";
+        if ((!route && location.hash.split("/").length > 3) || (instance && r.instances && !r.instances.includes(instance))) {
+            throw Error("Эта этикетка больше не соответствует экземпляру. Проверьте оборудование в каталоге.");
+        }
+        const [rooms, b, m] = await Promise.all([
+            records("rooms", true), related("bookings", id),
+            session.me.registries.warehouse ? related("movements", id) : []
         ]);
-        const b = bk.filter((x)=>x.item === id), m = moves.filter((x)=>x.item === id);
+        const positions = (r.positions || []).filter(p => !instance || p.instances?.includes(instance));
+        const single = instance || r.instances?.length === 1;
+        const loan = myLoans(b, rooms, instance, false);
+        const take = checkout(r, rooms, instance);
+        const collecting = positions.length === 1 && positions[0].pickup;
         const notes = (r.links || []).map((x)=>typeof x === "string" ? {
                 url: x,
                 title: x
             } : x).filter((x)=>safeLink(x.url));
         return [
-            back("Каталог", "equipment"),
+            h("div", {class:"gear-navigation"}, back("Каталог", "equipment"), scannerButton()),
             sectionHead(firstName(r), [
+                instance && !take && "Экземпляр " + tagNumber(instance),
                 mapped(categories(), r.category),
                 mapped(labels.tracking, r.tracking)
-            ].join(" · "), actions(!isExternal(r) && can("stock.reserve", r) && asyncButton("Забронировать", ()=>reserveEditor(r), "primary", "calendar"), !isExternal(r) && can("equipment.save", r) && asyncButton("Изменить", ()=>equipmentEditor(r), "", "edit"))),
+            ].filter(Boolean).join(" · ")),
+            loan,
+            take && !(instance && loan && r.busy_instances.includes(instance) && !collecting) && h("div", {class:"gear-pickup panel"},
+                h("div", {}, h("strong", {}, collecting ? positionName(positions[0], rooms)
+                    : instance ? "Экземпляр " + tagNumber(instance) : "Доступно · " + numeric(r.available, r.unit)),
+                    h("div", {class:"muted"}, collecting ? responsibleName(positions[0]) : pickupRule(r))), take),
+            h("div", {class:"gear-tools"}, actions(autoApprovalButton(r),
+                !isExternal(r) && can("stock.reserve", r) && asyncButton("Забронировать", ()=>reserveEditor(r, instance), "", "calendar"),
+                !isExternal(r) && can("equipment.save", r) && labelButton(() => [r]),
+                !isExternal(r) && can("equipment.save", r) && asyncButton("Изменить", ()=>equipmentEditor(r), "", "edit"))),
             h("div", {
                 class: "detail-grid"
             }, h("div", {}, panel("Карточка", dl({
-                "Происхождение": isExternal(r) && exBadge(),
+                "Происхождение": isExternal(r) ? exBadge() : null,
                 "Учётное количество": numeric(r.qty, r.unit),
                 "На складе": numeric(r.on_hand ?? r.qty, r.unit),
                 "Доступно сейчас": numeric(r.available, r.unit),
-                "Выдача": mapped(policies, r.issue_policy || "none"),
-                "Владелец": r.owner_name,
-                "Ответственный": r.responsible,
+                "Выдача": pickupRule(r),
+                "Владелец": r.my_equipment ? "Вы" : r.owner_type === "texgroup" ? "TeXgroup (организация)" : r.owner_name,
+                "Согласование новых броней": r.issue_policy === "owner" && r.auto_approve !== undefined
+                    ? (r.auto_approve ? "Автоматически" : "Вручную") : null,
+                "Ответственный": single ? positions[0]?.responsible : positions.length <= 1 ? r.responsible : null,
                 "Состояние": r.condition,
                 "Инвентарный номер": r.inventory,
                 "Место по умолчанию": r.room && getName(rooms, r.room),
-                "Текущее помещение": r.current_room && getName(rooms, r.current_room),
+                "Следующая бронь": r.next_booking && when(r.next_booking),
                 "Полка или зона": r.shelf,
                 "Служебный комментарий": r.private_note
             })), panel("Брони", b.length ? h("div", {
@@ -203,68 +277,153 @@ export async function equipmentPage(id) {
                     href: safeLink(x.url),
                     target: "_blank",
                     rel: "noopener noreferrer"
-                }, x.title || x.url))) : empty("Ссылок пока нет")), r.locations && panel("Остатки по местам", table([
-                "Место",
-                "Количество"
-            ], Object.entries(r.locations).map(([place, qty])=>{
-                const [room, shelf] = place.split("|");
-                return [
-                    [
-                        getName(rooms, room),
-                        shelf
-                    ].filter(Boolean).join(" · "),
-                    numeric(qty, r.unit)
-                ];
-            }), "Остатки отсутствуют")))),
-            m.length && h("div", {
+                }, x.title || x.url))) : empty("Ссылок пока нет")), r.positions && panel("Где сейчас", positions.length
+                    ? positions.map(p => positionRow(r, p, positionName(p, rooms), "", instance, !collecting))
+                    : empty("Остатки отсутствуют")))),
+            m.length > 0 && h("div", {
                 class: "sectiongap"
-            }, panel("Последние операции", movementTable(m.slice(0, 15), all)))
+            }, panel("Последние операции", movementTable(m.slice(0, 15), [r], rooms)))
         ];
     }
-    const p = filtered(all, {
-        q: {
-            label: "Поиск по каталогу"
-        },
-        cat: {
-            label: "Правила выдачи",
-            options: {
-                "": "Все категории",
-                ...categories()
-            }
-        },
-        t: {
-            label: "Вид учёта",
-            options: {
-                "": "Все виды учёта",
-                ...labels.tracking
-            }
-        },
-        r: {
-            label: "Помещение",
-            options: {
-                "": "Все помещения",
-                ...opts(rooms)
-            }
+    return catalog();
+}
+
+function responsibleName(position) {
+    return position.responsible ? "Ответственный · " + position.responsible : "";
+}
+
+function positionRow(item, position, title, detail, instance = "", allowPickup = true) {
+    const codes = instance ? [instance] : position.instances || [];
+    return h("div", {class:"loan-row"},
+        h("div", {}, h("strong", {}, title),
+            h("div", {class:"muted"}, [detail, numeric(instance ? 1 : position.qty, item.unit),
+                codes.map(tagNumber).join(", ")].filter(Boolean).join(" · ")),
+            position.responsible && h("div", {class:"gear-place"}, responsibleName(position))),
+        allowPickup && collectButton(item, position, instance));
+}
+
+function positionName(p, rooms) {
+    if (p.status === "carried") return p.holder === session.me.id ? "У меня" : "На руках · " + (p.holder_name || "Участник");
+    return [getName(rooms,p.room), p.shelf, p.status === "issued" && "В работе"].filter(Boolean).join(" · ");
+}
+
+function pickupRule(item) {
+    if (item.issue_policy === "owner" && item.auto_approve) return "Автосогласование";
+    if (item.issue_policy === "none" && can("stock.take")) return "Свободная выдача";
+    return mapped(policies, item.issue_policy || "none");
+}
+
+function catalogRow(item, rooms, query) {
+    const external = isExternal(item);
+    const codes = item.instances || [];
+    const exact = codes.filter(id => id === query || tagNumber(id) === query.toUpperCase());
+    const instance = exact.length === 1 ? exact[0] : "";
+    const positions = (item.positions || []).filter(p => !instance || p.instances?.includes(instance));
+    const location = [...new Set(positions.map(p => positionName(p, rooms)))].join(", ");
+    const identity = [item.inventory, instance && "Экз. " + tagNumber(instance), location].filter(Boolean).join(" · ");
+    const rule = [item.my_equipment && "Моя вещь", mapped(categories(), item.category), pickupRule(item)].filter(Boolean).join(" · ");
+    const path = url("equipment", item.id) + (instance ? "/" + instance : "");
+    return h("article", {class:"gear-row"},
+        h("div", {class:"gear-name"},
+            h("a", {href:path}, firstName(item)), external && exBadge(),
+            identity && h("div", {class:"gear-place"}, identity),
+            positions.length === 1 && positions[0].responsible && h("div", {class:"muted"}, responsibleName(positions[0])),
+            !external && h("div", {class:"muted"}, rule)),
+        !external && h("div", {class:"gear-count"},
+            h("strong", {class:item.available ? "free" : "busy"},
+                item.available ? "Доступно " + numeric(item.available, item.unit) : "Занято"),
+            h("span", {class:"muted"}, "На складе " + numeric(item.on_hand, item.unit))),
+        checkout(item, rooms, instance));
+}
+
+let catalogState = {};
+async function catalog() {
+    if (catalogState.user !== session.me.id) catalogState = {user:session.me.id};
+    const current = catalogState;
+    const [rooms, bookings, initial] = await Promise.all([
+        records("rooms", true), records("bookings", true), searchEquipment(current.q)
+    ]);
+    let results = initial;
+    let visible = [];
+    const list = h("div", {class:"panel gear-list"});
+    const count = h("span", {class:"muted", role:"status"});
+    const search = h("input", {type:"search", class:"standalone", value:current.q || "", maxlength:500,
+        placeholder:"Название, номер, полка или код", "aria-label":"Поиск оборудования", enterkeyhint:"search"});
+    const available = field("Только доступное", "check", current.available || false);
+    const select = filters({
+        category:{label:"Правила выдачи", value:current.category, options:{"":"Все категории", ...categories()}},
+        tracking:{label:"Вид учёта", value:current.tracking, options:{"":"Все виды учёта", ...labels.tracking}},
+        room:{label:"Помещение", value:current.room, options:{"":"Все помещения", ...opts(rooms)}}
+    }, draw);
+    const filtersBox = h("details", {class:"gear-filters", open:!!(current.category || current.tracking || current.room)},
+        h("summary", {}, "Фильтры"), select.el);
+    const print = can("equipment.save") && labelButton(() => visible);
+    function draw() {
+        Object.assign(current, select.values, {available:available.read()});
+        visible = results.filter(x =>
+            (!current.category || x.category === current.category) &&
+            (!current.tracking || x.tracking === current.tracking) &&
+            (!current.room || (x.positions ? x.positions.some(p => p.room === current.room) : x.room === current.room)) &&
+            (!current.available || x.available > 0));
+        count.textContent = "Найдено " + visible.length;
+        if (print) print.disabled = !visible.length;
+        list.replaceChildren();
+        if (!visible.length) {
+            const filtering = current.q || current.category || current.tracking || current.room || current.available;
+            list.append(filtering ? empty("Ничего не найдено", "Измените запрос или фильтры.")
+                : empty("Доступного оборудования пока нет", can("equipment.save") ? "В карточке укажите основное помещение и начальный остаток." : ""));
+            return;
         }
-    }, (x, v)=>match(x, v.q) && (!v.cat || x.category === v.cat) && (!v.t || x.tracking === v.t) && (!v.r || x.room === v.r), (rows)=>table([
-            "Оборудование",
-            "Правила выдачи",
-            "Вид учёта",
-            "Физический остаток",
-            "Доступно сейчас"
-        ], rows.map((x)=>[
-                h("div", {}, link(firstName(x), "equipment", x.id), " ", isExternal(x) && exBadge()),
-                mapped(categories(), x.category),
-                mapped(labels.tracking, x.tracking),
-                numeric(x.on_hand ?? x.qty, x.unit),
-                numeric(x.available, x.unit)
-            ]), "Оборудование по этому фильтру не найдено"));
+        let offset = 0;
+        function showNext() {
+            list.append(...visible.slice(offset, offset + 50).map(item => catalogRow(item, rooms, current.q || "")));
+            offset += 50;
+            if (offset < visible.length) list.append(act("Показать ещё", event => {
+                event.currentTarget.remove();
+                showNext();
+            }, "subtle"));
+        }
+        showNext();
+    }
+    let timer;
+    let revision = 0;
+    search.addEventListener("input", () => {
+        current.q = search.value.trim();
+        const version = ++revision;
+        clearTimeout(timer);
+        results = [];
+        visible = [];
+        count.textContent = "Ищем…";
+        list.replaceChildren();
+        if (print) print.disabled = true;
+        timer = setTimeout(async () => {
+            if (!search.isConnected) return;
+            try {
+                const data = await searchEquipment(current.q);
+                if (version !== revision) return;
+                results = data;
+                draw();
+            } catch (error) {
+                if (version === revision) count.textContent = error.message;
+            }
+        }, 160);
+    });
+    available.control.addEventListener("change", draw);
+    draw();
     return [
-        sectionHead("Каталог оборудования", "Экземпляры, количественный учёт и расходные материалы.", can("equipment.save") && asyncButton("Добавить оборудование", ()=>equipmentEditor(), "primary", "plus")),
-        ...p
+        sectionHead("Оборудование", creationHint("equipment.save", "Вести каталог", "Склад"),
+            actions(print, can("equipment.save") && asyncButton("Добавить оборудование", () => equipmentEditor(), "primary", "plus"))),
+        h("div", {class:"gear-find"}, search, actions(takeScanner(), scannerButton())),
+        h("div", {class:"gear-tools"}, filtersBox, available.el, count),
+        myLoans(bookings, rooms), list
     ];
 }
-async function reserveEditor(initial = null) {
+
+function searchEquipment(query) {
+    return query ? api("/api/v1/equipment?q=" + encodeURIComponent(query)) : records("equipment");
+}
+
+async function reserveEditor(initial = null, instance = "") {
     const [items, tasks, events] = await Promise.all([
         records("equipment", true),
         records("tasks", true),
@@ -297,17 +456,35 @@ async function reserveEditor(initial = null) {
         start: field("Получение · " + session.zone, "dt", "", {
             required: true
         }),
-        end: field("Возврат", "dt", "", {
+        end: field("Конец брони", "dt", "", {
             required: true
         }),
         note: field("Пояснение", "textlong", "", {
             wide: true
         })
     };
-    formDialog("Новая бронь", grid(Object.values(f)), (key)=>command("stock.reserve", readFields(f), key), "Забронировать", {
+    if (instance) {
+        f.item.control.disabled = true;
+        f.qty.control.disabled = true;
+    }
+    const title = instance ? "Бронь экземпляра " + tagNumber(instance) : "Новая бронь";
+    formDialog(title, grid(Object.values(f)), (key)=>command("stock.reserve",
+        {...readFields(f), instance:instance || undefined}, key), "Забронировать", {
         after: after("bookings")
     });
 }
+function consentAction(r, decision, title) {
+    const decline = decision === "unavailable";
+    return act(title, () => {
+        const note = field("Комментарий", "text", "");
+        note.control.maxLength = 500;
+        formDialog(title, [h("strong", {}, firstName(r) + " · " + numeric(r.qty, r.unit)),
+            h("p", {}, interval(r)), decline && h("p", {}, "Отказ отменит бронь."), note.el],
+            key => command("stock.consent", {id:r.id, version:r.version, status:decision, note:note.read()}, key),
+            title, {danger:decline, after:after("bookings")});
+    }, decline ? "danger" : "primary");
+}
+
 function stockAction(r, op, rooms, item) {
     const names = {
         issue: "Выдать",
@@ -349,7 +526,7 @@ function stockAction(r, op, rooms, item) {
                 }),
                 shelf: field("Полка или зона", "text", op === "move" ? r.shelf : item.shelf)
             });
-            if (op === "issue") f.holder = field("Получатель", "text", r.holder || session.me.name, {
+            if (op === "issue" && !r.self_service) f.holder = field("Получатель", "text", r.holder || session.me.name, {
                 required: true
             });
             if (op === "move") f.qty.control.disabled = true;
@@ -372,7 +549,13 @@ export async function bookingsPage(id) {
             "issued",
             "awaiting"
         ].includes(r.status), out = Number(r.issued || 0) - Number(r.returned || 0) - Number(r.consumed || 0);
-        const btns = actions(active && Number(r.issued || 0) < Number(r.qty) && r.approval === "confirmed" && can("stock.issue", r) && stockAction(r, "issue", rooms, item), active && out > 0 && can("stock.return", r) && stockAction(r, "return", rooms, item), active && out > 0 && can("stock.move", r) && stockAction(r, "move", rooms, item), active && out > 0 && item.tracking === "consumable" && can("stock.consume", r) && stockAction(r, "consume", rooms, item), active && !r.issued && can("stock.approval", r) && stockAction(r, "approval", rooms, item), active && !out && can("stock.cancel", r) && confirmAction("Отменить бронь", "Зарезервированное количество станет доступно для других заявок.", "stock.cancel", {
+        const decide = active && !Number(r.issued) && r.my_equipment && can("stock.consent", r);
+        const btns = actions(
+            loanActions(r),
+            decide && (r.needs_consent ? consentAction(r, "confirmed", "Разрешить выдачу") :
+                consentAction(r, "pending", "Отозвать согласие")),
+            decide && consentAction(r, "unavailable", "Отказать"),
+            active && !r.needs_consent && Number(r.issued || 0) < Number(r.qty) && r.approval === "confirmed" && can("stock.issue", r) && stockAction(r, "issue", rooms, item), active && out > 0 && can("stock.return", r) && stockAction(r, "return", rooms, item), active && out > 0 && can("stock.move", r) && stockAction(r, "move", rooms, item), active && out > 0 && item.tracking === "consumable" && can("stock.consume", r) && stockAction(r, "consume", rooms, item), active && r.policy !== "owner" && !r.issued && can("stock.approval", r) && stockAction(r, "approval", rooms, item), active && !out && can("stock.cancel", r) && confirmAction("Отменить бронь", "Зарезервированное количество станет доступно для других заявок.", "stock.cancel", {
             id: r.id
         }, "danger"));
         return [
@@ -381,7 +564,8 @@ export async function bookingsPage(id) {
             panel("Бронь", dl({
                 "Оборудование": link(getName(items, r.item), "equipment", r.item),
                 "Статус": status(r.status),
-                "Согласование": mapped(labels.approvals, r.approval),
+                "Согласование": r.needs_consent ? "Нужно согласие владельца" : mapped(labels.approvals, r.approval),
+                "Решение владельца": r.consent && [r.consent.automatic && "Автосогласование", when(r.consent.at), r.consent.note].filter(Boolean).join(" · "),
                 "Документы": r.document_state && r.document_state !== "none" ? status(r.document_state) : null,
                 "При переносе события": r.anchor_event ? (r.follow_event ? "Сдвинуть бронь" : "Сохранить даты") : null,
                 "Оценка выдачи": r.assessment,
@@ -391,9 +575,12 @@ export async function bookingsPage(id) {
                 "Выдано": numeric(r.issued, r.unit),
                 "Возвращено": numeric(r.returned, r.unit),
                 "Израсходовано": numeric(r.consumed, r.unit),
-                "На руках": numeric(out, r.unit),
-                "Получатель": r.holder,
-                "Место": r.room && getName(rooms, r.room),
+                "К возврату": numeric(out, r.unit),
+                "С собой": r.carried > 0 && numeric(r.carried, r.unit),
+                "Получатель": r.self_service && r.issued && r.owner === session.me.id ? "Вы" : r.holder_name || r.holder,
+                "Экземпляры": r.self_service && r.instances?.length ? r.instances.map(tagNumber).join(", ") : null,
+                "Место": r.room ? getName(rooms, r.room) : r.carried ? "У получателя" : null,
+                "На мероприятии": r.placed_events?.length ? r.placed_events.map(id => link("Открыть", "events", id)) : null,
                 "Полка": r.shelf,
                 "Пояснение": r.note,
                 "Заявка": r.project && link("Открыть заявку", "requests", r.project),
@@ -428,21 +615,23 @@ export async function bookingsPage(id) {
                 interval(r),
                 numeric(r.qty, r.unit),
                 status(r.status),
-                mapped(labels.approvals, r.approval)
+                r.my_equipment && r.needs_consent && r.status === "awaiting" ? link("Ждёт вашего решения", "bookings", r.id) :
+                    r.consent?.automatic ? "Согласовано автоматически" : mapped(labels.approvals, r.approval)
             ]), "По этому фильтру броней нет"));
     return [
         sectionHead("Брони и выдача", "Резервирование, согласования и движение оборудования.", can("stock.reserve") && asyncButton("Новая бронь", ()=>reserveEditor(), "primary", "plus")),
         ...vals
     ];
 }
-function stateString(s) {
+function stateString(s, rooms) {
     return s === null || s === undefined ? "—" : typeof s === "object" ? [
         mapped(labels.statuses, s.status),
-        s.room,
-        s.out != null ? "на руках " + s.out : null
+        s.room && getName(rooms, s.room),
+        s.carried_by,
+        s.out > 0 ? "к возврату " + s.out : null
     ].filter(Boolean).join(", ") : mapped(labels.statuses, s);
 }
-function movementTable(rows, items) {
+function movementTable(rows, items, rooms) {
     return table([
         "Дата",
         "Оборудование",
@@ -453,18 +642,21 @@ function movementTable(rows, items) {
         "Автор"
     ], rows.map((m)=>[
             when(m.at || m.updated),
-            link(getName(items, m.item), "equipment", m.item),
+            h("div", {}, link(getName(items, m.item), "equipment", m.item),
+                m.placed_event && h("div", {class:"tiny"}, link("Мероприятие", "events", m.placed_event)),
+                m.instances?.length > 0 && h("div", {class:"tiny"}, m.instances.map(tagNumber).join(", "))),
             mapped(ops, m.action || m.status),
             numeric(m.qty),
-            stateString(m.before),
-            stateString(m.after),
+            stateString(m.before, rooms),
+            stateString(m.after, rooms),
             m.actor_name || m.actor
         ]), "Складских операций пока нет");
 }
 export async function movementsPage() {
-    const [all, items] = await Promise.all([
+    const [all, items, rooms] = await Promise.all([
         records("movements"),
-        records("equipment", true)
+        records("equipment", true),
+        records("rooms", true)
     ]);
     const parts = filtered(all, {
         q: {
@@ -477,7 +669,7 @@ export async function movementsPage() {
                 ...ops
             }
         }
-    }, (r, v)=>match(r, v.q) && (!v.op || v.op === r.action), (rows)=>movementTable(rows, items));
+    }, (r, v)=>match(r, v.q) && (!v.op || v.op === r.action), (rows)=>movementTable(rows, items, rooms));
     return [
         sectionHead("Складской журнал", "Хронология приёмки, резервов и фактических движений."),
         ...parts
@@ -639,7 +831,8 @@ export async function purchasesPage(id) {
                 "Компенсация": r.need_comp ? r.compensation ? link(mapped(labels.statuses, r.compensation_status), "compensations", r.compensation) : "Требуется" : "Не требуется",
                 "Мероприятие": r.project && link("Заявка мероприятия", "requests", r.project),
                 "Задача": r.task && link("Открыть задачу", "tasks", r.task)
-            })), panel("Чеки", files.length ? attachmentLinks(files) : empty("Чеки ещё не приложены"), !r.compensation && can("purchase.save", r) && upload("purchases", r.id, "Загрузить чек"))),
+            })), panel("Чеки", files.length ? attachmentLinks(files) : empty("Чеки ещё не приложены"),
+                (!r.compensation || r.compensation_status === "draft") && can("purchase.save", r) && upload("purchases", r.id, "Загрузить чек"))),
             h("div", {
                 class: "sectiongap"
             }, panel("Позиции и приёмка", table([
@@ -704,11 +897,10 @@ async function compensationCreate() {
         ids.el,
         h("p", {
             class: "muted"
-        }, "В пакет войдут чеки, уже приложенные к выбранным закупкам.")
+        }, "Чеки можно добавить к закупкам до отправки пакета.")
     ], (key)=>{
         const chosen = ids.read();
         if (!chosen.length) throw Error("Выберите хотя бы одну закупку");
-        if (!files.some(f => chosen.includes(f.parent))) throw Error("Сначала приложите чек к выбранной закупке");
         return command("compensation.create", {
             title: title.read(),
             purchases: chosen
@@ -717,6 +909,25 @@ async function compensationCreate() {
         after: after("compensations")
     });
 }
+function compensationSend(row) {
+    if (!row.private_delivery && row.recipient !== "0/0") {
+        return confirmAction("Подтвердить отправку", "Пакет поступит в очередь доставки адресату " + row.recipient + ".",
+            "compensation.send", {id: row.id, version: row.version});
+    }
+    return asyncButton("Отправить в Telegram", async ()=>{
+        const people = await api("/api/v1/telegram/finance-recipients");
+        if (!people.length) throw Error("Сначала привяжите Telegram в профиле получателя с доступом к закупкам и чекам.");
+        const choices = Object.fromEntries(people.map(p=>[p.id, p.name + (p.id === session.me.id ? " · вы" : "") +
+            (people.some(other=>other.id !== p.id && other.name === p.name) ? " · " + p.id.slice(-6) : "")]));
+        const recipient = field("Кому отправить пакет и чеки", "select", "", {
+            choices: {"": "Выберите получателя", ...choices}, required: true
+        });
+        formDialog("Личное сообщение в Telegram", [recipient.el], (key)=>command("compensation.send", {
+            id: row.id, version: row.version, recipient_id: recipient.read()
+        }, key), "Отправить");
+    }, "primary");
+}
+
 export async function compensationsPage(id) {
     const all = await records("compensations");
     if (id) {
@@ -728,9 +939,7 @@ export async function compensationsPage(id) {
         const files = (r.files || []).map((i)=>fs.find((f)=>f.id === i) || i);
         return [
             back("Компенсации", "compensations"),
-            sectionHead(firstName(r), null, r.status === "draft" && can("compensation.send", r) && confirmAction("Подтвердить отправку", "Пакет поступит в очередь доставки адресату " + r.recipient + ".", "compensation.send", {
-                id: r.id
-            })),
+            sectionHead(firstName(r), null, r.status === "draft" && files.length > 0 && can("compensation.send", r) && compensationSend(r)),
             panel("Предварительный просмотр", dl({
                 "Адресат Telegram": r.recipient || "Из настроек",
                 "Статус отправки": status(r.status),
@@ -738,7 +947,7 @@ export async function compensationsPage(id) {
                 "Закупки": h("div", {
                     class: "attachment-list"
                 }, (r.purchases || []).map((i)=>link(getName(ps, i), "purchases", i))),
-                "Чеки": files.length ? attachmentLinks(files) : "Чеков в пакете нет"
+                "Чеки": files.length ? attachmentLinks(files) : "Откройте закупку и добавьте чек перед отправкой"
             }))
         ];
     }

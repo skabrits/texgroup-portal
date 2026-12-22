@@ -45,7 +45,12 @@ def feed(s, a, after, limit, kind, project):
         row = s.get(change["target"], required=False)
         if row is None or (project and row["project"] != project) or not can_read(s,a,row):
             continue
-        result.append(dict(seq=cursor, id=row["id"], kind=row["kind"], project=row["project"],
+        project_id = row["project"]
+        if row["kind"] == "bookings":
+            from .access import present
+            project_id = present(s,a,row).get("project", "")
+            if project and not project_id: continue
+        result.append(dict(seq=cursor, id=row["id"], kind=row["kind"], project=project_id,
                            action=change["action"], version=change["version"], at=change["changed"]))
         if len(result) == limit:
             break

@@ -1,0 +1,141 @@
+.iam-status, .iam-status span, .iam-tabs, .iam-tabs a, .iam-person, .iam-tags, .iam-avatar {
+  display: flex;
+  align-items: center;
+  gap: .6rem;
+}
+
+.iam-status {
+  gap: 1rem;
+  flex-wrap: wrap;
+  color: var(--green);
+  font-size: .88rem;
+  margin: -.25rem 0 1.1rem;
+}
+.iam-status i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #319467;
+  box-shadow: 0 0 0 4px #dbece4;
+  margin-left: 4px;
+}
+.iam-status.problem i {background: var(--red); box-shadow: 0 0 0 4px #f5e3df}
+.iam-status.queued i {background: #94651f; box-shadow: 0 0 0 4px #f5ecdb}
+.iam-status button {margin-left: auto}
+.iam-tabs {
+  gap: 1.4rem;
+  flex-wrap: wrap;
+  margin: 0 0 1.2rem;
+  border-bottom: 1px solid #c8d6d3;
+}
+.iam-tabs a {
+  font-weight: 600;
+  font-size: .94rem;
+  color: var(--muted);
+  text-decoration: none;
+  border-bottom: 3px solid transparent;
+  padding: .6rem 0 .65rem;
+}
+.iam-tabs a:hover, .iam-tabs [aria-current] {color: var(--ink); border-color: var(--teal)}
+.iam-tabs span, .iam-badge {
+  font-size: .78rem;
+  font-weight: 540;
+  background: #edf2f2;
+  border-radius: .5rem;
+  padding: .24rem .52rem;
+  line-height: 1.32;
+  color: #334e5a;
+  overflow-wrap: anywhere;
+}
+.iam-tabs [aria-current] span {background: var(--lime); color: var(--ink)}
+.iam-badge.ok {color: #1c6447; background: #e1f3e9}
+.iam-badge.wait {color: #825413; background: #fff1d1}
+.iam-badge.off {color: var(--red); background: #f7e3e2}
+.iam-panel .panel-head {flex-wrap: wrap; gap: .75rem}
+.iam-panel input {width: min(16rem, 100%)}
+.iam-panel .iam-hint {padding: .8rem 1.3rem; background: #f9fbfa}
+.iam-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr) minmax(0, .77fr) auto;
+  gap: 1rem;
+  align-items: center;
+  font-size: .93rem;
+  overflow-wrap: anywhere;
+  min-height: 78px;
+  padding: 1rem 1.3rem;
+}
+.iam-row + .iam-row, .iam-grant + .iam-grant {border-top: 1px solid var(--line)}
+.iam-row:hover {background: #f8fbf9}
+.iam-row.group-row {grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) auto}
+.iam-row > .iam-badge {justify-self: start}
+.iam-row small, .iam-grant small, .iam-hint, .iam-preview small, .iam-status small {
+  display: block;
+  font-size: .83rem;
+  color: var(--muted);
+  line-height: 1.5;
+}
+.iam-person {gap: .9rem}
+.iam-avatar {
+  flex: 0 0 40px;
+  height: 40px;
+  justify-content: center;
+  border-radius: 50%;
+  font-weight: 660;
+  font-size: .88rem;
+  background: #dbece7;
+  color: #25534a;
+}
+.iam-row:nth-child(3n + 2) .iam-avatar {background: #e4e7f6; color: #485180}
+.iam-row:nth-child(3n + 3) .iam-avatar {background: #f5e7d6; color: #805123}
+.iam-tags {flex-wrap: wrap; gap: .3rem}
+.iam-preview, .iam-matrix, .iam-id, .iam-roles {
+  background: white;
+  padding: 1rem;
+  border: 1px solid var(--line);
+  border-radius: .7rem;
+  font-size: .9rem;
+  overflow-wrap: anywhere;
+}
+.iam-roles summary {cursor: pointer; font-weight: 650}
+.iam-roles .field {margin-top: .75rem}
+.iam-roles .check {min-width: 0; overflow-wrap: anywhere}
+.iam-roles .check input {flex: 0 0 1rem}
+.iam-roles .check:has(:checked) {background: #e1f3e9; border-color: #71a38e}
+.iam-roles .checks {max-height: 16rem; overflow-y: auto}
+.iam-roles .iam-hint {margin: .75rem 0}
+.iam-preview {display: grid; gap: .35rem; border-left: 3px solid var(--teal)}
+.iam-text {justify-self: start; color: var(--red)}
+.iam-operations > .actions {justify-content: flex-start; margin: .85rem 0; gap: .5rem}
+.iam-operations .actions strong {margin-right: auto; font-size: .88rem; color: var(--green)}
+.iam-operations .checks {display: grid; grid-template-columns: repeat(auto-fit, minmax(min(14rem, 100%), 1fr)); max-height: none}
+.iam-operations .check {line-height: 1.35; font-size: .88rem}
+.iam-service + .iam-service {border-top: 1px solid var(--line)}
+.iam-service > .iam-row + .iam-row {background: #f8fbf9}
+.iam-service .actions {flex-wrap: wrap}
+.field[hidden], .alert[hidden] {display: none}
+.iam-grant {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, .9fr) auto;
+  gap: .65rem;
+  align-items: center;
+  padding: .55rem 0;
+}
+.iam-grant .check {border: 0}
+.iam-grant .check:has(:disabled) {color: var(--muted)}
+.iam-grant:first-child {padding-top: 0}
+.iam-grant:last-child {padding-bottom: 0}
+@media (max-width: 1100px) {
+  .iam-row, .iam-row.group-row {grid-template-columns: minmax(0, 1fr) auto; gap: .7rem}
+  .iam-row > :first-child {grid-column: 1}
+  .iam-row > .btn, .iam-row.group-row > :last-child {grid-row: 1; grid-column: 2}
+  .iam-row > :nth-child(2) {grid-column: 1 / -1}
+}
+@media (max-width: 680px) {
+  .iam-tabs {gap: .35rem 1rem}
+  .iam-tabs a {font-size: .86rem; gap: .35rem}
+  .iam-row {padding: .9rem}
+  .iam-avatar {display: none}
+  .iam-grant {grid-template-columns: 1fr}
+  .iam-panel input {width: 100%}
+  .iam-status {gap: .5rem}
+}

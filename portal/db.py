@@ -124,7 +124,7 @@ def transaction(write=True):
         import psycopg
         from psycopg.rows import dict_row
         params = {} if url else dict(host=os.environ["POSTGRES_HOST"], port=os.environ.get("POSTGRES_PORT",5432),
-               dbname=os.environ.get("POSTGRES_DB","techgroup"),user=os.environ.get("POSTGRES_USER","techgroup"),
+               dbname=os.environ.get("POSTGRES_DB","texgroup"),user=os.environ.get("POSTGRES_USER","texgroup_app"),
                password=secret("POSTGRES_PASSWORD"))
         conn = psycopg.connect(url or "",row_factory=dict_row,**params)
     else:
@@ -163,7 +163,17 @@ def migrate():
                 if path.name=="003_series_changes.sql":
                     from .upgrade import project_links
                     project_links(s)
+                if path.name=="006_custody.sql":
+                    from .upgrade import open_loans
+                    open_loans(s)
+                if path.name=="007_responsibility.sql":
+                    from .upgrade import responsibility
+                    responsibility(s)
+                if path.name == "009_wiki.sql":
+                    from .wiki import seed
+                    seed(s)
                 s.run("INSERT INTO schema_migrations VALUES(?,?)",(path.name,now()))
         for room in cfg().rooms:
             if not s.get(room.id,required=False):
-                s.put("rooms",{"visible":room.visible},key=room.id,title=room.title)
+                warehouse = room.id == "store" if room.warehouse is None else room.warehouse
+                s.put("rooms",{"visible":room.visible,"warehouse":warehouse},key=room.id,title=room.title)

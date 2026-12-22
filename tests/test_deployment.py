@@ -36,7 +36,7 @@ class DeploymentTests(unittest.TestCase):
             self.assertIn("APP_MODE=production\n", (root / ".env").read_text())
             demo_env = (root / ".env.demo").read_text()
             self.assertIn("PUBLIC_URL=http://127.0.0.1:8090\n", demo_env)
-            self.assertIn("COMPOSE_PROJECT_NAME=techgroup-demo\n", demo_env)
+            self.assertIn("COMPOSE_PROJECT_NAME=texgroup-demo\n", demo_env)
             self.assertNotIn(original.strip(), demo_env)
 
     def test_files_roundtrip_permissions_and_media_integrity(self):
@@ -67,8 +67,8 @@ class DeploymentTests(unittest.TestCase):
                 (root / part).write_bytes(part.encode())
             sha = {part: portalctl.digest(root / part) for part in portalctl.SNAPSHOT_FILES}
             manifest = {"format": 1, "sha256": sha,
-                        "portal_image": {"tag": "techgroup-recovery-web:" + "a" * 20},
-                        "pg_image": {"tag": "techgroup-recovery-db:" + "b" * 20}}
+                        "portal_image": {"tag": "texgroup-recovery-web:" + "a" * 20},
+                        "pg_image": {"tag": "texgroup-recovery-db:" + "b" * 20}}
             (root / "manifest.json").write_text(json.dumps(manifest))
             self.assertEqual(manifest, portalctl.checked_manifest(root))
             (root / "db.dump").write_bytes(b"changed")

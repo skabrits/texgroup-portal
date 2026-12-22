@@ -43,7 +43,9 @@ def upload(s,a,kind,ident,filename,data):
         require(parent["owner"]==a.id and parent["status"] in {"draft","revision","submitted"},"Версия заявки закрыта",403)
     elif kind=="purchases":
         a.operation("purchase.save")
-        require(not parent.get("compensation"),"Чеки зафиксированы в компенсации",409)
+        if parent.get("compensation"):
+            package = s.get(parent["compensation"], "compensations")
+            require(package["status"] == "draft", "Пакет уже передан на отправку", 409)
     elif kind=="messages":
         require(parent["owner"]==a.id,"Выберите собственное сообщение",403)
         a.operation("message.reply" if parent["as_team"] else "message.send")
@@ -52,7 +54,7 @@ def upload(s,a,kind,ident,filename,data):
         ev=s.get(root.get("event",""),"events",False)
         require(not ev or ev["status"]=="confirmed","Обсуждение закрыто",409)
     elif kind=="tasks": a.operation("task.save")
-    elif kind=="documents": a.operation("document.save")
+    elif kind=="documents": a.action("document.save")
     else: raise Problem(422,"К этой сущности нельзя прикрепить файл")
     require(0<len(data)<=cfg().max_upload_mb*1024**2,"Превышен размер вложения",413)
     filename=short(Path(filename or "file").name,180)
@@ -64,6 +66,8 @@ def upload(s,a,kind,ident,filename,data):
     row=s.put("files",dict(parent=ident,parent_kind=kind,storage_key=key,size=len(data),mime=mime),
         owner=a.id,project=parent["project"],directions=parent["directions"],title=filename)
     s.audit(a.id,"file.upload",row["id"],{"parent":ident})
+    if kind == "purchases" and parent.get("compensation"):
+        s.update(package, files=[*package["files"], row["id"]])
     if kind=="messages":
         updated=s.update(parent,files=[*parent.get("files",[]),row["id"]])
         if (parent["as_team"] and cfg().notifications.messages_to_organizer) or (not parent["as_team"] and cfg().notifications.direction_topics):
