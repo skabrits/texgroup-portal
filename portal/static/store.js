@@ -1,7 +1,7 @@
 import {
     session, labels, h, act, actions, asyncButton, url, link, nav, firstName, getName, opts, mapped, categories,
     can, creationHint, status, isExternal, exBadge, sectionHead, panel, empty, dl, table, itemRow, back, when, dayKey, interval,
-    notice, api, records, record, command, formDialog, field, grid, readFields, repeater, confirmAction, refresh, filters, upload, associatedFiles, attachmentLinks, nonce, safeLink
+    notice, api, records, record, command, orderButton, invalidate, formDialog, field, grid, readFields, repeater, confirmAction, refresh, filters, upload, associatedFiles, attachmentLinks, nonce, safeLink
 } from "./ui.js";
 import { checkout, collectButton, deliverButton, loanActions, myLoans, takeScanner } from "./checkout.js";
 import { equipmentRoute, labelButton, scannerButton, tagNumber } from "./equipment-qr.js";
@@ -21,7 +21,7 @@ const ops = {
 const policies = {
     none: "Можно запросить",
     owner: "Согласие владельца",
-    dean: "Заявка в деканат и приказ",
+    dean: "Приказ при переносе между зданиями",
     urm: "Бронь и получение в УРМ",
     venue: "Согласование с площадкой"
 };
@@ -101,7 +101,7 @@ export async function equipmentEditor(r = {}) {
         unit: field("Единица измерения", "text", r.unit || "шт.", {
             required: true
         }),
-        room: field("Основное помещение", "select", r.room || "", {
+        room: field("Постоянное место хранения", "select", r.room || "", {
             required: true,
             choices: choose(rooms, "Выберите помещение")
         }),
@@ -148,20 +148,40 @@ export async function equipmentEditor(r = {}) {
         after: after("equipment")
     });
 }
-function roomEditor(r = {}) {
+function buildingsButton() {
+    return asyncButton("Здания", async () => {
+        const list = await records("buildings");
+        const title = field("Новое здание", "text", "", {required:true, placeholder:"Название или сокращение"});
+        title.control.maxLength = 100;
+        formDialog("Здания", [
+            list.length ? h("ul", {class:"building-list"}, list.map(value => h("li", {}, value))) :
+                h("p", {class:"muted"}, "Добавьте здание, затем выберите его в карточках помещений."),
+            title.el
+        ], async () => {
+            await api("/api/v1/buildings", {method:"POST", body:{title:title.read()}});
+            invalidate();
+        }, "Добавить");
+    });
+}
+async function roomEditor(r = {}) {
+    const buildings = await records("buildings");
+    const building = field("Здание", "text", r.building || "", {placeholder:"Выберите или впишите новое"});
+    building.control.maxLength = 100;
+    building.control.setAttribute("list", "room-buildings");
+    const choices = h("datalist", {id:"room-buildings"}, buildings.map(value => h("option", {value})));
     const title = field("Название", "text", r.title, {
         required: true
     }), visible = field("Доступно организаторам", "check", r.visible ?? true);
     const warehouse = field("Склад", "check", !!r.warehouse);
     formDialog(r.id ? "Изменить помещение" : "Новое помещение", [
-        title.el,
+        title.el, building.el, choices,
         visible.el, warehouse.el,
         h("div", {class:"muted"}, "В режиме «Взять по QR» код склада возвращает все вещи с рук на хранение.")
     ], (key)=>command("room.save", {
             ...r.id ? {
                 id: r.id, version:r.version
             } : {},
-            title: title.read(),
+            title: title.read(), building:building.read(),
             visible: visible.read(), warehouse:warehouse.read()
         }, key));
 }
@@ -178,7 +198,7 @@ export async function roomsPage(id) {
             sectionHead(firstName(r), r.warehouse ? "Склад" : r.visible ? "Доступно организаторам" : "Внутреннее помещение",
                 actions(!isExternal(r) && deliverButton(bookings, all, r),
                     !isExternal(r) && can("room.save", r) && labelButton(() => [r], true),
-                    can("room.save", r) && act("Изменить", ()=>roomEditor(r), "", "edit"))),
+                    can("room.save", r) && asyncButton("Изменить", ()=>roomEditor(r), "", "edit"))),
             (session.me.registries.team || session.me.registries.warehouse) && session.me.resources.includes("equipment")
                 && panel("Оборудование в помещении", here.length ? here : empty("Здесь пока нет оборудования"))
         ];
@@ -186,7 +206,8 @@ export async function roomsPage(id) {
     return [
         sectionHead("Помещения", creationHint("room.save", "Редактировать помещения", "Склад"),
             actions(scannerButton(), can("room.save") && labelButton(() => all, true),
-            can("room.save") && act("Добавить помещение", ()=>roomEditor(), "primary", "plus"))),
+            can("room.save") && buildingsButton(),
+            can("room.save") && asyncButton("Добавить помещение", ()=>roomEditor(), "primary", "plus"))),
         h("div", {
             class: "panel"
         }, table([
@@ -249,7 +270,7 @@ export async function equipmentPage(id, item) {
                     h("div", {class:"muted"}, collecting ? responsibleName(positions[0]) : pickupRule(r))), take),
             h("div", {class:"gear-tools"}, actions(autoApprovalButton(r),
                 !isExternal(r) && can("stock.reserve", r) && asyncButton("Забронировать", ()=>reserveEditor(r, instance), "", "calendar"),
-                !isExternal(r) && can("equipment.save", r) && labelButton(() => [r]),
+                !isExternal(r) && (can("equipment.save", r) || session.me.qr_print) && labelButton(() => [r], false, instance),
                 !isExternal(r) && can("equipment.save", r) && asyncButton("Изменить", ()=>equipmentEditor(r), "", "edit"))),
             h("div", {
                 class: "detail-grid"
@@ -265,7 +286,7 @@ export async function equipmentPage(id, item) {
                 "Ответственный": single ? positions[0]?.responsible : positions.length <= 1 ? r.responsible : null,
                 "Состояние": r.condition,
                 "Инвентарный номер": r.inventory,
-                "Место по умолчанию": r.room && getName(rooms, r.room),
+                "Постоянное место хранения": r.room && getName(rooms, r.room),
                 "Следующая бронь": r.next_booking && when(r.next_booking),
                 "Полка или зона": r.shelf,
                 "Служебный комментарий": r.private_note
@@ -308,6 +329,7 @@ function positionName(p, rooms) {
 }
 
 function pickupRule(item) {
+    if (item.category === "dean") return "Свободно внутри здания";
     if (item.issue_policy === "owner" && item.auto_approve) return "Автосогласование";
     if (item.issue_policy === "none" && can("stock.take")) return "Свободная выдача";
     return mapped(policies, item.issue_policy || "none");
@@ -357,7 +379,7 @@ async function catalog() {
     }, draw);
     const filtersBox = h("details", {class:"gear-filters", open:!!(current.category || current.tracking || current.room)},
         h("summary", {}, "Фильтры"), select.el);
-    const print = can("equipment.save") && labelButton(() => visible);
+    const print = (can("equipment.save") || session.me.qr_print) && labelButton(() => visible);
     function draw() {
         Object.assign(current, select.values, {available:available.read()});
         visible = results.filter(x =>
@@ -555,7 +577,7 @@ export async function bookingsPage(id) {
             decide && (r.needs_consent ? consentAction(r, "confirmed", "Разрешить выдачу") :
                 consentAction(r, "pending", "Отозвать согласие")),
             decide && consentAction(r, "unavailable", "Отказать"),
-            active && !r.needs_consent && Number(r.issued || 0) < Number(r.qty) && r.approval === "confirmed" && can("stock.issue", r) && stockAction(r, "issue", rooms, item), active && out > 0 && can("stock.return", r) && stockAction(r, "return", rooms, item), active && out > 0 && can("stock.move", r) && stockAction(r, "move", rooms, item), active && out > 0 && item.tracking === "consumable" && can("stock.consume", r) && stockAction(r, "consume", rooms, item), active && r.policy !== "owner" && !r.issued && can("stock.approval", r) && stockAction(r, "approval", rooms, item), active && !out && can("stock.cancel", r) && confirmAction("Отменить бронь", "Зарезервированное количество станет доступно для других заявок.", "stock.cancel", {
+            active && !r.needs_consent && Number(r.issued || 0) < Number(r.qty) && r.approval === "confirmed" && can("stock.issue", r) && stockAction(r, "issue", rooms, item), active && out > 0 && can("stock.return", r) && stockAction(r, "return", rooms, item), active && out > 0 && can("stock.move", r) && stockAction(r, "move", rooms, item), active && out > 0 && item.tracking === "consumable" && can("stock.consume", r) && stockAction(r, "consume", rooms, item), active && item.category !== "dean" && r.policy !== "owner" && !r.issued && can("stock.approval", r) && stockAction(r, "approval", rooms, item), active && !out && can("stock.cancel", r) && confirmAction("Отменить бронь", "Зарезервированное количество станет доступно для других заявок.", "stock.cancel", {
             id: r.id
         }, "danger"));
         return [
@@ -645,7 +667,8 @@ function movementTable(rows, items, rooms) {
             h("div", {}, link(getName(items, m.item), "equipment", m.item),
                 m.placed_event && h("div", {class:"tiny"}, link("Мероприятие", "events", m.placed_event)),
                 m.instances?.length > 0 && h("div", {class:"tiny"}, m.instances.map(tagNumber).join(", "))),
-            mapped(ops, m.action || m.status),
+            h("div", {}, mapped(ops, m.action || m.status),
+                m.crossings?.length > 0 && h("div", {}, orderButton([m.id]))),
             numeric(m.qty),
             stateString(m.before, rooms),
             stateString(m.after, rooms),

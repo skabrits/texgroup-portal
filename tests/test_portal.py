@@ -8,7 +8,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, urlencode, urlsplit
 import httpx
 import jwt
 import yaml
@@ -277,6 +277,86 @@ class PortalCase(PortalFixture):
             result=delivery.deliver(s,{"kind":"webhook","target":r["id"],"id":"d","body":pack({"key":"private","action":"request.edit","version":2})})
             self.assertIsNone(result)
 
+    def test_switch_account_retry_and_stale_tabs(self):
+        client = self.browsers["chief"]
+        original = client.cookies.get("portal_session")
+        provider = {"authorization_endpoint": "https://id.example.test/authorize"}
+        issuer = "https://id.example.test/application/o/texgroup/"
+        with patch.dict(os.environ, OIDC_CLIENT_ID="portal", OIDC_ISSUER=issuer), \
+                patch.object(identity, "metadata", return_value=provider) as discovery:
+            self.assertTrue(client.get("/api/v1/public").json()["has_session_cookie"])
+            screen = client.get("/auth/switch")
+            self.assertIn('method="post" action="/auth/switch"', screen.text)
+            self.assertEqual(screen.headers["referrer-policy"], "same-origin")
+            self.assertEqual(client.post("/auth/switch", headers={"Origin":"https://other.test"}).status_code, 403)
+            self.assertEqual(client.post("/auth/switch?page=//example.org").status_code, 422)
+            self.assertEqual(client.cookies.get("portal_session"), original)
+            first = parse_qs(urlsplit(client.get("/auth/login").headers["location"]).query)
+            self.assertNotIn("prompt", first)
+            request = client.post("/auth/switch?page=guide/tasks")
+            self.assertEqual(request.status_code, 303)
+            self.assertEqual(request.headers["location"], "/auth/switch?page=guide%2Ftasks")
+            self.assertNotIn("oidc_state", client.cookies)
+            self.assertNotIn("portal_session", client.cookies)
+            screen = client.get(request.headers["location"])
+            self.assertEqual(screen.status_code, 200)
+            self.assertIn('href="https://id.example.test/flows/-/default/invalidation/"', screen.text)
+            self.assertIn('target="_blank"', screen.text)
+            self.assertIn('href="/auth/login?page=guide%2Ftasks"', screen.text)
+            self.assertEqual(discovery.call_count, 1)
+            with transaction() as s:
+                self.assertFalse(s.one("SELECT * FROM sessions WHERE digest=?",
+                                       (identity.credential_digest("session", original),)))
+            retry = client.get("/auth/login?page=guide%2Ftasks")
+            second = parse_qs(urlsplit(retry.headers["location"]).query)
+            for field in ("nonce", "state", "code_challenge"):
+                self.assertNotEqual(first[field], second[field])
+            stale = client.get("/auth/callback", params={"code":"old", "state":first["state"][0]})
+            self.assertEqual(stale.headers["location"], "/?login=stale")
+            self.assertEqual(client.cookies.get("oidc_state"), second["state"][0])
+            params = {"code":"denied", "state":second["state"][0]}
+            with patch.object(identity, "finish_login", side_effect=Problem(403,"Доступ к порталу отозван")):
+                response = client.get("/auth/callback", params=params)
+            self.assertEqual(response.status_code, 303)
+            self.assertEqual(response.headers["location"], "/auth/switch?denied=1&page=guide%2Ftasks")
+            self.assertEqual(response.headers["referrer-policy"], "no-referrer")
+            self.assertNotIn("oidc_state", client.cookies)
+            denied = client.get(response.headers["location"])
+            self.assertIn("нет доступа", denied.text)
+            self.assertNotIn(params["state"], denied.text)
+            self.assertIn('href="/auth/login?page=guide%2Ftasks"', denied.text)
+            self.assertEqual(client.get("/api/v1/me").status_code, 401)
+            fresh = client.get("/auth/login")
+            state = parse_qs(urlsplit(fresh.headers["location"]).query)["state"][0]
+            with transaction() as s:
+                token = identity.session(s, self.people["sound"])
+            with patch.object(identity, "finish_login", return_value=(token, "/")):
+                result = client.get("/auth/callback", params={"code":"next", "state":state})
+            self.assertEqual(result.headers["location"], "/")
+            self.assertEqual(client.get("/auth/callback", params=params).headers["location"], "/?login=stale")
+            self.assertEqual(client.get("/api/v1/me").json()["id"], self.people["sound"])
+            stale = client.get("/api/v1/me", headers={"X-Portal-Actor":self.people["chief"]})
+            self.assertEqual(stale.status_code, 409)
+
+    def test_switch_screen_is_available_without_session_or_discovery(self):
+        client = self.browsers["chief"]
+        client.cookies.clear()
+        self.assertFalse(client.get("/api/v1/public").json()["has_session_cookie"])
+        tag = self.mic["id"] + "/" + self.mic["instances"][1]
+        with patch.dict(os.environ, OIDC_ISSUER="https://id.example.test/application/o/texgroup/"), \
+                patch.object(identity, "metadata", side_effect=AssertionError("Unexpected discovery")):
+            for params in ({"equipment": tag}, {"room": "Зал 1"}, {"page": "guide/tasks"}):
+                response = client.get("/auth/switch", params=params)
+                self.assertEqual(response.status_code, 200)
+                self.assertIn('href="/auth/login?' + urlencode(params) + '"', response.text)
+                self.assertIn("no-store", response.headers["cache-control"])
+                self.assertFalse(response.cookies)
+            for params in ({"page": "//example.com"}, {"room": "'><a"}, {"page": "board", "room": "A"}):
+                self.assertEqual(client.get("/auth/switch", params=params).status_code, 422)
+            self.assertEqual(identity.switch_url("/auth/apps/fusion?state=secret"), "/auth/switch")
+        with patch.dict(os.environ, OIDC_ISSUER="https://bad@id.example.test/"):
+            self.assertEqual(client.get("/auth/switch").status_code, 503)
+
     def test_actual_oidc_callback_refresh_and_fail_closed(self):
         private=rsa.generate_private_key(public_exponent=65537,key_size=2048)
         jwk=json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(private.public_key())); jwk["kid"]="test"
@@ -295,7 +375,6 @@ class PortalCase(PortalFixture):
             claims={"iss":issuer,"sub":"subject-7","email":"x@example.invalid","aud":"portal","iat":epoch(),"exp":epoch()+600,"ak_pk":"7","portal_groups":flags["groups"]}
             with patch("portal.identity.httpx.get",side_effect=get):
                 with transaction() as s:
-                    from urllib.parse import urlsplit,parse_qs
                     to,state=identity.login_url(s)
                     params=parse_qs(urlsplit(to).query)
                     claims["nonce"]=params["nonce"][0]

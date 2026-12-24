@@ -182,6 +182,12 @@ class Config(Schema):
                 audiences[chat] = None
         if set(self.categories) != {"personal","free","dean","urm","venue"}:
             raise ValueError("Требуются пять категорий выдачи")
+        # Read existing portal.yaml installations with the previous approval label.
+        dean = self.categories["dean"]
+        if dean.approval == "dean":
+            dean.approval = "none"
+        if dean.name == "Вынос по приказу":
+            dean.name = "ТГ · приказ между зданиями"
         if len({r.id for r in self.rooms}) != len(self.rooms):
             raise ValueError("Повтор ID помещения")
         for s in self.services:

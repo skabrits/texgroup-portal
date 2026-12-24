@@ -169,10 +169,12 @@ def migrate():
                 if path.name=="007_responsibility.sql":
                     from .upgrade import responsibility
                     responsibility(s)
-                if path.name == "009_wiki.sql":
-                    from .wiki import seed
-                    seed(s)
+                if path.name == "013_buildings.sql":
+                    from .upgrade import internal_loans
+                    internal_loans(s)
                 s.run("INSERT INTO schema_migrations VALUES(?,?)",(path.name,now()))
+        from .wiki import update_pages
+        update_pages(s)
         for room in cfg().rooms:
             if not s.get(room.id,required=False):
                 warehouse = room.id == "store" if room.warehouse is None else room.warehouse

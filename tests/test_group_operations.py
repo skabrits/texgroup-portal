@@ -246,7 +246,7 @@ class GroupOperations(PortalFixture):
 
     def test_no_quick_take_for_external_approval_or_event_reservation(self):
         for item in self.catalog:
-            if item.get("category") in {"dean","urm","venue"}:
+            if item.get("category") in {"urm","venue"}:
                 data = {"item":item["id"],"version":item["version"]}
                 self.cmd("sound","stock.take",data,409)
                 self.cmd("sound","stock.ask",data,409)
@@ -543,16 +543,13 @@ class GroupOperations(PortalFixture):
     def test_organization_ownership_keeps_the_issue_policy(self):
         fields = {"title":"Проектор", "room":"hall", "owner_type":"texgroup", "responsible":"Вера"}
         self.cmd("store","equipment.save",{**fields, "category":"personal"},422)
-        for category, expected in [("free", "reserved"), ("dean", "awaiting")]:
+        for category in ("free", "dean"):
             item = self.cmd("store","equipment.save",{**fields, "category":category})
             self.assertEqual((item["owner_name"], item["owner_id"]), ("TeXgroup", ""))
             self.assertEqual(item["responsible"], "Вера")
             self.cmd("store","equipment.autoapprove",{"id":item["id"],"version":item["version"],"enabled":True},403)
             booking = self.cmd("store","stock.reserve",{"item":item["id"],"start":START,"end":END})
-            self.assertEqual(booking["status"], expected)
-            if category == "dean":
-                self.cmd("store","stock.issue",{"id":booking["id"]},409)
-                self.cmd("store","stock.approval",{"id":booking["id"],"status":"confirmed"})
+            self.assertEqual(booking["status"], "reserved")
             self.cmd("store","stock.issue",{"id":booking["id"]})
         external = self.cmd("store","equipment.save",{"title":"Свет","room":"hall","owner_name":"СК"})
         self.assertEqual((external["owner_type"], external["owner_name"]), ("other", "СК"))

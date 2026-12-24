@@ -3,6 +3,7 @@ import hmac
 import io
 import json
 import os
+from html import escape
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -13,15 +14,22 @@ from fastapi.responses import JSONResponse, Response, RedirectResponse, FileResp
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from . import machines, permissions, commands, events, files, iam, identity, sources, stock, telegram, wiki
+from . import apps, assistant, agent, registry, access_help, workspace, drive, transfers, form_docs, qr_print
 from .access import can_read, readable, present, from_row
 from .config import SOURCE_OPERATIONS, source_limits, cfg, demo, data_dir, enabled, secret, base_url, check_runtime
 from .db import transaction, Problem, require, digest, uid, now, pack, epoch
 
-app=FastAPI(title="Техгруппа физфака",version="1.8.0",docs_url=None,redoc_url=None,openapi_url="/api/v1/openapi.json",
+app=FastAPI(title="Техгруппа физфака",version="1.20.1",docs_url=None,redoc_url=None,openapi_url="/api/v1/openapi.json",
     description="Права владельца и области программного ключа проверяются для каждой команды. Все интервалы — ISO 8601 с часовым поясом.")
 STATIC=Path(__file__).with_name("static")
 app.mount("/static",StaticFiles(directory=STATIC),name="static")
 app.include_router(wiki.router)
+app.include_router(apps.router)
+app.include_router(assistant.router)
+app.include_router(agent.router)
+app.include_router(drive.router)
+app.include_router(form_docs.router)
+app.include_router(qr_print.router)
 
 
 @app.exception_handler(Problem)
@@ -36,6 +44,10 @@ async def guard(request,call_next):
             if request.headers.get("origin","")!=base_url():
                 return JSONResponse({"detail":"Неизвестный источник запроса"},status_code=403)
         maximum=(cfg().max_upload_mb+1)*1024**2 if request.url.path=="/api/v1/files" else 2*1024**2
+        if request.url.path == "/api/v1/drive/upload":
+            maximum = drive.upload_limit()
+        if request.url.path == "/api/v1/agent/ask":
+            maximum = 9 * 1024**2
         size=request.headers.get("content-length","")
         if size and (not size.isdigit() or int(size)>maximum):
             return JSONResponse({"detail":"Запрос слишком велик"},status_code=413)
@@ -53,7 +65,9 @@ async def guard(request,call_next):
         request._receive=bounded
     response=await call_next(request)
     response.headers["X-Content-Type-Options"]="nosniff"
-    response.headers["Referrer-Policy"]="same-origin"
+    # Same-origin POSTs from the account screen need a non-null Origin.
+    sensitive = request.url.path.startswith("/auth/") and request.url.path != "/auth/switch"
+    response.headers["Referrer-Policy"]="no-referrer" if sensitive else "same-origin"
     response.headers["Cache-Control"]="no-store" if not request.url.path.startswith("/static/") else "no-cache"
     camera = "(self)" if request.url.path in {"/", "/static/index.html"} else "()"
     response.headers["Permissions-Policy"]=f"camera={camera}, microphone=(), geolocation=()"
@@ -80,19 +94,105 @@ def set_session(response,value):
     return response
 
 
-@app.get("/auth/login",include_in_schema=False)
-def login(equipment:str="", room:str="", page:str=""):
-    with transaction() as s: url,state=identity.login_url(s, equipment, room, page)
+@app.get("/auth/login", include_in_schema=False)
+def login(equipment: str = "", room: str = "", page: str = ""):
+    with transaction() as s:
+        try:
+            url, state = identity.login_url(s, equipment, room, page)
+        except Problem as exc:
+            if exc.status != 503:
+                raise
+            return RedirectResponse("/?login=unavailable", 303)
     response=RedirectResponse(url,303)
     response.set_cookie("oidc_state",state,max_age=300,secure=not demo(),httponly=True,samesite="lax",path="/auth/callback")
     return response
 
 
-@app.get("/auth/callback",include_in_schema=False)
-def callback(request:Request,code:str,state:str):
+@app.get("/auth/switch", include_in_schema=False)
+def account_screen(request: Request, equipment: str = "", room: str = "", page: str = "", denied: bool = False):
+    """Works even with a stale app bundle, blocked JS, or failed OIDC discovery."""
+    destination = identity.login_destination(equipment, room, page)
+    path = identity.switch_url(destination)
+    if request.cookies.get("portal_session"):
+        content = f"""
+        <p>Сначала завершите текущую сессию портала в этом браузере.</p>
+        <form method="post" action="{escape(path)}">
+          <button class="btn primary" type="submit">Выйти из портала и продолжить</button>
+          <a class="btn" href="/">Отмена</a>
+        </form>"""
+    else:
+        origin = escape(identity.authentik_origin())
+        login_path = escape(path.replace("/auth/switch", "/auth/login", 1))
+        message = ("У выбранной учётной записи нет доступа к порталу. Используйте адрес из приглашения TeXgroup."
+                   if denied else "Войдите под другой учётной записью TeXgroup.")
+        content = f"""
+        <p>{message}</p>
+        <script defer src="/static/switch.js"></script>
+        <section>
+          <h2>1. Завершите сеанс в Authentik</h2>
+          <p>Откроется новая вкладка. Подтвердите выход, если потребуется.
+             Это может затронуть другие приложения с единым входом.</p>
+          <a class="btn primary" href="{origin}/flows/-/default/invalidation/" target="_blank"
+             rel="noopener noreferrer">Выйти из Authentik ↗</a>
+          <p class="fallback">Если выход не сработал, <a href="{origin}/" target="_blank"
+             rel="noopener noreferrer">откройте Authentik</a> и выйдите через меню пользователя.</p>
+        </section>
+        <section>
+          <h2>2. Вернитесь в эту вкладку</h2>
+          <p>Выберите нужный аккаунт Google или Mail.ru. Если уже вышли из Authentik, начните с этого шага.</p>
+          <a class="btn primary" href="{login_path}">Продолжить вход</a>
+        </section>"""
+    return HTMLResponse(f"""<!doctype html>
+    <html lang="ru"><head><meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Смена аккаунта · TeXgroup</title>
+    <script src="/static/theme.js"></script>
+    <link rel="stylesheet" href="/static/app.css"><link rel="stylesheet" href="/static/theme.css"></head>
+    <body class="switch-screen"><main>
+      <a class="switch-home" href="/">← Портал TeXgroup</a>
+      <h1>Смена аккаунта</h1>{content}
+    </main></body></html>""")
+
+
+@app.post("/auth/switch", include_in_schema=False)
+def switch_account(request: Request, equipment: str = "", room: str = "", page: str = ""):
+    require(request.headers.get("origin") == base_url(), "Неизвестный источник запроса", 403)
+    destination = identity.login_destination(equipment, room, page)
     with transaction() as s:
-        value, destination = identity.callback(s,code,state,request.cookies.get("oidc_state",""),with_destination=True)
-    response=set_session(RedirectResponse(destination,303),value)
+        identity.end_browser_session(s, request)
+    response = RedirectResponse(identity.switch_url(destination), 303)
+    response.delete_cookie("portal_session", path="/")
+    response.delete_cookie("oidc_state", path="/auth/callback")
+    return response
+
+
+@app.get("/auth/callback",include_in_schema=False)
+def callback(request: Request, code: str = "", state: str = "", error: str = ""):
+    # Commit consumption before exchange. A stale callback must not clear a newer
+    # login in another tab, even when a provider reuses the same browser session.
+    try:
+        with transaction() as s:
+            info = identity.consume_login(s, state, request.cookies.get("oidc_state", ""))
+            identity.end_browser_session(s, request)
+    except Problem:
+        return RedirectResponse("/?login=stale", 303)
+
+    try:
+        require(code and not error, "Вход отменён", 400)
+        with transaction() as s:
+            value, destination = identity.finish_login(s, code, info, with_destination=True)
+        response = set_session(RedirectResponse(destination, 303), value)
+    except Problem as exc:
+        reason = {400: "cancelled", 403: "denied", 503: "unavailable"}.get(exc.status, "stale")
+        if isinstance(exc, identity.InvalidLogin):
+            reason = "verification"
+        destination = info.get("destination", "/")
+        route = destination[1:] if destination.startswith("/#/") else ""
+        if reason == "denied":
+            response = RedirectResponse(identity.switch_url(destination, denied=True), 303)
+        else:
+            response = RedirectResponse("/?login=" + reason + route, 303)
+        response.delete_cookie("portal_session", path="/")
     response.delete_cookie("oidc_state",path="/auth/callback")
     return response
 
@@ -125,12 +225,14 @@ def logout(request:Request):
         s.run("DELETE FROM sessions WHERE digest=?",(identity.credential_digest("session",value),))
     resp=JSONResponse({"ok":True})
     resp.delete_cookie("portal_session",path="/")
+    resp.delete_cookie("oidc_state",path="/auth/callback")
     return resp
 
 
 @app.get("/api/v1/public",tags=["Вход"])
-def public():
-    return {"demo":demo(),"bot_name":os.environ.get("BOT_NAME",""),"timezone":cfg().timezone}
+def public(request: Request):
+    return {"demo":demo(),"bot_name":os.environ.get("BOT_NAME",""),"timezone":cfg().timezone,
+            "has_session_cookie": bool(request.cookies.get("portal_session"))}
 
 
 @app.get("/api/v1/me",tags=["Вход"])
@@ -139,21 +241,58 @@ def me(request:Request):
         a=identity.actor(s,request)
         config=cfg()
         services=[v.model_dump() for v in sorted(config.services,key=lambda v:v.order) if not v.groups or a.groups & set(v.groups)]
-        return {"id":a.id,"name":a.name,"iam_admin":iam.is_admin(a),"groups":sorted(g for g in a.groups if not g.startswith(permissions.LIMIT)),"directions":sorted(a.directions()),"permissions":sorted(a.operations()),
+        applications = registry.catalog(s)
+        services = apps.dashboard(a, services, applications)
+        titles = iam.roles(applications)
+        return {**workspace.options(s, a), "id":a.id,"name":a.name,"iam_admin":iam.is_admin(a),"groups":sorted(g for g in a.groups if not g.startswith(permissions.LIMIT)),"directions":sorted(a.directions()),"permissions":sorted(a.operations()),
             "actions":sorted(a.actions()),
             "iam_access":iam.is_admin(a) or bool(iam.delegation(a)),
-            "wiki":wiki.spaces(a),
+            "wiki":wiki.spaces(a), "agent":agent.profile(a), "agent_context":assistant.local_context(),
             "resources":sorted(k for k in permissions.RESOURCE_KINDS if a.allows_kind(k)),
             "registries":{"warehouse":a.stock,"finance":a.finance,"integrations":a.integrations,"team":a.team},
             "decisions":{op.split(".")[1]:sorted(a.directions("decisions", op)) for op in permissions.DECISIONS} if a.trusted else {},
-            "portal_roles": [title for key, title in iam.roles().items() if key in a.groups] if iam.managed() or demo() else None,
+            "access_help": access_help.personal(a, titles, applications),
+            "portal_roles": [title for key, title in titles.items() if key in a.groups] if iam.managed() or demo() else None,
             "reply_directions":sorted(a.directions("replies")) if a.trusted else [],
             "decision_directions":sorted(a.directions("decisions")) if a.trusted else [],
             "services":services,"timezone":config.timezone,"demo":demo(),"telegram_id":a.telegram_id,
-            "public_url":base_url(),
+            "public_url":base_url(), "qr_print":qr_print.permitted(a),
             "telegram_enabled":enabled("TELEGRAM_ENABLED") or demo(),
             "telegram_chats":telegram.chat_options(a),
             "config":{"source_operations":SOURCE_OPERATIONS,"new_source_operations":sorted(source_limits("")),"owner_categories":[k for k,v in config.categories.items() if v.approval=="owner"],"directions":{k:v.name for k,v in config.directions.items()},"categories":{k:v.name for k,v in config.categories.items()}}}
+
+
+@app.get("/api/v1/buildings", tags=["Помещения"])
+def buildings(request: Request):
+    with transaction() as s:
+        return transfers.directory(s, identity.actor(s, request))
+
+
+@app.post("/api/v1/buildings", tags=["Помещения"])
+def add_building(request: Request, title: Annotated[str, Body(embed=True, max_length=100)]):
+    with transaction() as s:
+        return {"title":transfers.register(s, identity.actor(s, request, True), title)}
+
+
+class OrderDraft(BaseModel):
+    refs: list[str]
+    target: str = ""
+
+
+@app.post("/api/v1/stock/order-draft", tags=["Склад"])
+def order_draft(request: Request, data: OrderDraft):
+    with transaction() as s:
+        actor = identity.actor(s, request, True)
+        rows = transfers.draft_rows(s, actor, data.refs, data.target)
+    return Response(transfers.order_file(rows, actor.name if data.target else "_____________________"),
+                    media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    headers={"Content-Disposition":"attachment; filename=order-draft.docx"})
+
+
+@app.post("/api/v1/task-directions", tags=["Центр доступа"])
+def task_direction(request: Request, data: dict):
+    with transaction() as s:
+        return workspace.save_direction(s, identity.actor(s, request, True), data)
 
 
 class IAMCommand(BaseModel):
@@ -178,6 +317,8 @@ def iam_directory(request: Request):
 def iam_command(request: Request, body: IAMCommand):
     with transaction() as s:
         actor = identity.actor(s, request, True)
+        if body.action.startswith("application."):
+            return registry.submit(s, actor, body.action, body.data, body.revision, body.key)
         if body.action.startswith("service."):
             return machines.submit(s, actor, body.action, body.data, body.revision, body.key)
         return iam.submit(s, actor, body.action, body.data, body.revision, body.key)

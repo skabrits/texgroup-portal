@@ -1,4 +1,4 @@
-import { session, h, act, actions, api, modal, asyncButton, firstName, refresh, url } from "./ui.js";
+import { session, h, act, actions, api, modal, asyncButton, firstName, refresh, url, can } from "./ui.js";
 
 export const tagNumber = id => id.slice(-6).toUpperCase();
 
@@ -22,12 +22,18 @@ function tagPath(item, instance) {
     return url("equipment", item) + (instance ? "/" + instance : "");
 }
 
-export function labelButton(getItems, rooms = false) {
-    return asyncButton("QR-этикетки", async () => {
+export function labelButton(getItems, rooms = false, current = "") {
+    const only3D = !rooms && !can("equipment.save");
+    return asyncButton(only3D ? "3D-бирки" : "QR-этикетки", async () => {
         const items = getItems().filter(item => !item.source && item.kind === (rooms ? "rooms" : "equipment"));
         const labels = items.flatMap(item => (item.tracking === "serial" ? item.instances || [] : [""])
             .map(instance => ({item, instance})));
         if (!labels.length) throw Error("Нет этикеток для печати.");
+        async function openPlate() {
+            const {printPlate} = await import("./qr-print.js");
+            printPlate(labels, current);
+        }
+        if (only3D) return openPlate();
         const {default: qrcode} = await import("./vendor/qrcode.mjs");
         const grid = h("div", {class:"qr-sheet"});
         const bar = h("div", {class:"qr-print-bar"});
@@ -52,10 +58,10 @@ export function labelButton(getItems, rooms = false) {
                 start > 0 && act("Назад", () => draw(start - perSheet), "", "left"),
                 h("span", {}, (start + 1) + "–" + (start + page.length) + " из " + labels.length),
                 start + page.length < labels.length && act("Далее", () => draw(start + perSheet), "", "right")
-            ), asyncButton("Печатать", async () => {
+            ), actions(!rooms && asyncButton("3D-бирки", openPlate, "", "box"), asyncButton("Печатать", async () => {
                 await Promise.all([...grid.querySelectorAll("img")].map(el => el.decode()));
                 window.print();
-            }, "primary", "print"));
+            }, "primary", "print")));
         }
         draw(0);
         modal("QR-этикетки", [bar, grid], true, () => document.body.classList.remove("print-labels"));
@@ -66,9 +72,17 @@ export function labelButton(getItems, rooms = false) {
 async function resolveCode(raw) {
     const value = raw.trim();
     if (!value || value.length > 500) throw Error("Неизвестный код.");
+    async function shortTag(code) {
+        const tag = await api("/api/v1/qr-print/resolve/" + code);
+        return tagPath(tag.item, tag.instance);
+    }
+    if (/^TG-[A-Z2-7]{16}$/.test(value)) return shortTag(value);
     if (/^[a-z][\w+.-]*:|^\/\//i.test(value)) {
         let target;
         try { target = new URL(value); } catch { throw Error("Неверный адрес в QR-коде."); }
+        const short = /^\/Q\/(TG-[A-Z2-7]{16})$/.exec(target.pathname);
+        if (short && !target.hash && !target.search && !target.username && !target.password &&
+            [location.origin, new URL(session.me.public_url).origin].includes(target.origin)) return shortTag(short[1]);
         const route = equipmentRoute(target.hash);
         const room = roomRoute(target.hash);
         if ((!route && !room) || target.username || target.password || target.pathname !== "/" || target.search ||

@@ -20,7 +20,7 @@ services:
 categories:
   personal: {name: Личное, approval: owner}
   free: {name: Оборудование техгруппы, approval: none}
-  dean: {name: Вынос по приказу, approval: dean}
+  dean: {name: ТГ · приказ между зданиями, approval: none}
   urm: {name: Оборудование УРМ, approval: urm}
   venue: {name: Оборудование площадки, approval: venue}
 rooms:

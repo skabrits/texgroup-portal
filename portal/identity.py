@@ -5,7 +5,7 @@ import json
 import os
 import re
 import secrets
-from urllib.parse import urlencode, urlsplit, parse_qsl
+from urllib.parse import urlencode, urlsplit, parse_qsl, unquote
 import httpx
 import jwt
 from . import iam
@@ -68,13 +68,39 @@ def equipment_route(equipment, room=""):
 def login_destination(equipment="", room="", page=""):
     if not page:
         return equipment_route(equipment, room)
-    require(not equipment and not room and re.fullmatch(r"(?:board|timeline|(?:guide|dev|tour|tasks)(?:/[a-z0-9-]{1,80})?)", page),
+    require(not equipment and not room and re.fullmatch(r"(?:board|timeline|(?:guide|dev|tour|tasks|drive|support)(?:/[a-z0-9-]{1,80})?)", page),
             "Некорректный адрес страницы")
     return "/#/" + page
 
 
-def login_url(s, equipment="", room="", page=""):
+def switch_url(destination, *, denied=False):
+    """Carry only local portal destinations. Never pass an OIDC or gateway token."""
+    params = {"denied": "1"} if denied else {}
+    if destination.startswith("/#/equipment/"):
+        params["equipment"] = destination.removeprefix("/#/equipment/")
+    elif destination.startswith("/#/rooms/"):
+        params["room"] = unquote(destination.removeprefix("/#/rooms/"))
+    elif destination.startswith("/#/"):
+        params["page"] = destination.removeprefix("/#/")
+    return "/auth/switch" + ("?" + urlencode(params) if params else "")
+
+
+def authentik_origin():
+    endpoint = urlsplit(issuer())
+    require(endpoint.scheme == "https" and endpoint.hostname and endpoint.username is None
+            and "\\" not in endpoint.netloc, "Проверьте OIDC_ISSUER", 503)
+    return "https://" + endpoint.netloc
+
+
+def login_url(s, equipment="", room="", page="", *, app_return=None):
     destination = login_destination(equipment, room, page)
+    if app_return:
+        app, state_hash = app_return
+        from .registry import enabled_app
+        enabled_app(s, app)
+        require(re.fullmatch("[a-f0-9]{64}", state_hash),
+                "Неверный адрес сервиса")
+        destination = f"/auth/apps/{app}?state={state_hash}"
     meta=metadata()
     nonce=secrets.token_urlsafe(30)
     verifier=secrets.token_urlsafe(64)
@@ -85,9 +111,29 @@ def login_url(s, equipment="", room="", page=""):
     return meta["authorization_endpoint"]+"?"+urlencode(params),state
 
 
+def consume_login(s, state, cookie):
+    require(cookie and cookie.isascii() and state.isascii() and hmac.compare_digest(state, cookie),
+            "Вход начат в другом браузере", 403)
+    return take(s, "oidc", state)
+
+
+def end_browser_session(s, request):
+    value = request.cookies.get("portal_session")
+    if value:
+        s.run("DELETE FROM sessions WHERE digest=? AND channel='web'",
+              (credential_digest("session", value),))
+
+
 def callback(s,code,state,cookie,*,with_destination=False):
-    require(cookie and hmac.compare_digest(state,cookie),"Вход начат в другом браузере",403)
-    info=take(s,"oidc",state)
+    info = consume_login(s, state, cookie)
+    return finish_login(s, code, info, with_destination=with_destination)
+
+
+class InvalidLogin(Problem):
+    """The identity provider response could not be verified."""
+
+
+def finish_login(s, code, info, *, with_destination=False):
     m=metadata()
     client=os.environ["OIDC_CLIENT_ID"]
     try:
@@ -107,8 +153,10 @@ def callback(s,code,state,cookie,*,with_destination=False):
         require(isinstance(groups,list) and all(isinstance(g,str) for g in groups),"Некорректный claim групп",403)
         pk=str(claims["ak_pk"])
         require(pk.isdigit(),"Некорректный claim ak_pk",403)
-    except (httpx.HTTPError,jwt.PyJWTError,ValueError,KeyError,StopIteration):
-        raise Problem(403,"Проверка OIDC не пройдена") from None
+    except httpx.RequestError:
+        raise Problem(503, "Сервис входа временно недоступен") from None
+    except (httpx.HTTPStatusError, jwt.PyJWTError, ValueError, TypeError, KeyError, StopIteration, Problem):
+        raise InvalidLogin(403, "Проверка OIDC не пройдена") from None
     person=upsert(s,claims["iss"],claims["sub"],pk,claims.get("name",str(claims["sub"])),groups)
     fresh_person(s,person["id"],True,allow_pending=True)
     value = session(s,person["id"])
@@ -201,6 +249,9 @@ def actor(s,request,force=False):
         entry=s.one("SELECT * FROM sessions WHERE digest=? AND expires>?",(credential_digest("session",key_value),epoch()))
         require(entry,"Войдите в портал",401)
         require(not mini_value or entry["channel"]=="mini","Некорректный тип сессии",401)
+        expected = request.headers.get("x-portal-actor")
+        if expected:
+            require(expected == entry["principal"], "Аккаунт сменился в другой вкладке", 409)
         row=fresh_person(s,entry["principal"],force)
         if entry["channel"]=="mini":
             require(row["telegram_id"] and row["telegram_id"]==entry["binding"],"Привязка отозвана",403)

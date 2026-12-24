@@ -53,7 +53,9 @@ def upload(s,a,kind,ident,filename,data):
         root=s.get(parent["project"],"requests")
         ev=s.get(root.get("event",""),"events",False)
         require(not ev or ev["status"]=="confirmed","Обсуждение закрыто",409)
-    elif kind=="tasks": a.operation("task.save")
+    elif kind=="tasks":
+        from .workspace import can_edit_task
+        require(can_edit_task(s, a, parent), "Нет права изменять задачу", 403)
     elif kind=="documents": a.action("document.save")
     else: raise Problem(422,"К этой сущности нельзя прикрепить файл")
     require(0<len(data)<=cfg().max_upload_mb*1024**2,"Превышен размер вложения",413)

@@ -26,7 +26,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import UUID
 
-VERSION = "1.8.0"
+VERSION = "1.20.1"
 BASE = Path("/home/texgroup")
 ROOT = BASE / "texgroup-portal"
 VAULT = BASE / "vault"
@@ -73,6 +73,71 @@ PRIOR_172 = {
     ".env.example": "f9014cf6e371c9660fdd91a25140166ed6fe878c9613c38ada494d0333a5db61",
     "compose.yaml": "9d8bf4906301d5735362c1e5f9271847f2010404b9cb61b37243e42775d20f73",
     "compose.telegram.yaml": "55942b5ace9a60ca87a511abe6195b0d250f58f22026858a646b35a7860c5699",
+}
+PRIOR_180 = {
+    ".env.example": "df65033056b954b966eb9e8a0e37d904ffb28dda14c4bfdd28681969cbff38fe",
+    "compose.yaml": "4ec02a3c4eae64d0689107b6aabb648dc746937ba310c812e1a3f2b0a37b260e",
+    "compose.telegram.yaml": "e96af9052cf9f1cd9e4ab0256035699255c1dc1acaa9306d30e746c24acd4055",
+}
+PRIOR_110 = {
+    ".env.example": "3d2b2c2025a55f840c93533eee2b7d93a4a6a2511158e4e181fa182b54ed00b4",
+    "compose.yaml": "779c1137fc5e0085283d5be9259cde72602913ccc141b4fc2423efc960adfc09",
+    "compose.telegram.yaml": "9368e553364a661fba6dc91a53f573f774bcff25084a1a354807c24306a9809e",
+}
+PRIOR_111 = {
+    ".env.example": "7b5d132de17523b861114c0a8ca55c748983a31bd223e5de81c1abae66d7e76f",
+    "compose.yaml": "fa4cf212986b53161c6fd591ea2c46596423c2b151f6ed802617fcadd540155d",
+    "compose.telegram.yaml": "233e22d8a30465bf72bf16612b06437f4cba51b94720605445ef065e6392e0ef",
+}
+PRIOR_112 = {
+    ".env.example": "473e47e7439070b13bee65d18aae6f5a03bcde6bf8c00240f6244e2ec470ecf0",
+    "compose.yaml": "775b29ca08ea073e12896e94d3b7827894bd2d38ec728ce9de2cad6b209a8615",
+    "compose.telegram.yaml": "7009e347f532bc785004e98580804eb48fa21dbebd8ffc81940dd4cf48d22c3c",
+}
+PRIOR_113 = {
+    ".env.example": "8e1903174a480bd434192ed511dec817abe375a7f7dbdfa9048db81a7e370d9b",
+    "compose.yaml": "e40b042ede33a790d2114055aa044e2ec1e015b16e8ee58d41b09b595a72c8a5",
+    "compose.telegram.yaml": "4ba762829567d163f95bf050441f3dcd8314dafec59d3fee28789bb37bffc902"
+}
+PRIOR_114 = {
+    ".env.example": "3847397fed3b0dc695ab187f3f4b8dacde18e23ff30d9508ec26bde55ed148d2",
+    "compose.yaml": "6f3558dcbde7b9c89db2fd87566a2a6a76df2345ae27cb1fed4614cdf117e80a",
+    "compose.telegram.yaml": "93bdc3ffd504779b3f1eac01cf85492e5e8c8d0f53f79116ec1aa20ddde415ba",
+}
+PRIOR_115 = {
+    ".env.example": "4cf89ba0f4a0bf62439659f2df7d5dc4339cd3695653db80df9aab1c06ebc654",
+    "compose.yaml": "3fd266acb0ca6b36bb65ac2280386c95fd08f3ee3517ac2d2de36154e80e6c1a",
+    "compose.telegram.yaml": "641c0a32bc1df0b13c11eff0e5a9c43695747b92848561a0a28e98463683d9cb"
+}
+PRIOR_116 = {
+    ".env.example": "0318166dc3b59588862a05e2446c8277bea9630382f435926d64378624f3d1f1",
+    "compose.yaml": "5360074384038e9fa80c817293f5b9d5dc27858f2143938649ebddca5e08c342",
+    "compose.telegram.yaml": "acfae1413104957f799253f27ddf1a2481db4818046eb0f9fad49b48ac5ad86d"
+}
+PRIOR_117 = {
+    ".env.example": "24467aae66669358f5944c089262cfcb13e493d8e5520c25238c580db87ecaf9",
+    "compose.yaml": "4a3b718daf7c948688852148aa39ca5fd1b08324875a76586ee44a4f87f79850",
+    "compose.telegram.yaml": "e3fcea284f900b5062af83534bfab7b91535c133fd02bbe58bca1bb3c592e5ec",
+}
+PRIOR_118 = {
+    ".env.example": "79e5ddfe6244d196be32674eeb0cd08af3cdd46a23638f69058e1a62e1c823bc",
+    "compose.yaml": "2800f48dd4aee1a2cc52219954aa28ca6a122becdc02c5da44cab2d16256245f",
+    "compose.telegram.yaml": "68e7052754af865bd60c63799338b11185e912d500b6874e27f4e33dbb373309",
+}
+PRIOR_1181 = {
+    ".env.example": "08dad3f797026e920b37ffc67714f87f8155a4ef775b410e39755577c5c3e78a",
+    "compose.yaml": "6d2ebb2c4135d7e655030b1abc880b28f903c6feec88bf85fbaf4d744a03ad06",
+    "compose.telegram.yaml": "1829b4f963a76d50499983cbf2d40a6c3ae61460e7ac86f7e13fb8a7252e058e"
+}
+PRIOR_119 = {
+    ".env.example": "a67bbbfb286593c2be90df58804a87408ea372889eeae2e3fc5c1cb2d11ab322",
+    "compose.yaml": "c9e778a1c1a92a32f20179c207aabdadca0f5d4dd68c9f6931a1aa0a837139d3",
+    "compose.telegram.yaml": "52b28c6980d6ec0a42f9bea85a71f0c5f9dc847d2f8962d43958e0c3ec676eb2"
+}
+PRIOR_120 = {
+    ".env.example": "8de285ab9accd0e3d9f9ad95ca6f3f0951a7be0cd8e0b7f2704c0cf1f337b7a4",
+    "compose.yaml": "280d2469a53ed16e88bbd884c0f163237150d41fda3f7065cbce8810c7581484",
+    "compose.telegram.yaml": "e4e6a98b29de944e0f359d14e09e73c0fd8fbf9913c2acfbbbe0de56ab5a9e4e"
 }
 TEMPLATES = ("compose.yaml", "compose.iam.yaml", "compose.runner.yaml", "compose.telegram.yaml", ".env.example")
 
@@ -963,9 +1028,16 @@ def telegram_settings(action):
     if env:
         stack_files(env)
         current = parse_env((ROOT / ".env").read_text())
-        # A completed 1.7.2 installation can update just the portal image via Compose.
-        upgraded = (RECORD.get("complete") and RECORD.get("version") == "1.7.2"
-                    and current == {**env, "PORTAL_IMAGE": PORTAL})
+        # Preserve the optional service overlays installed by texgroup-connect.
+        compose_files = current.get("COMPOSE_FILE", "").split(":")
+        extra = {"compose.assistant.yaml", "compose.apps.yaml", "compose.agent.yaml",
+                 "compose.texgroup-gpu.yaml", "compose.qwen4b.yaml", "compose.qr-print.yaml"}
+        base_files = ":".join(f for f in compose_files if f not in extra)
+        upgraded = (RECORD.get("complete") and base_files == env.get("COMPOSE_FILE")
+                    and current == {**env, "PORTAL_IMAGE": PORTAL, "COMPOSE_FILE": current["COMPOSE_FILE"]})
+        if upgraded:
+            env = current
+            stack_files(env)
         need(current == env or upgraded, "Сверьте параметры .env с установкой.")
     services = ["web", "worker", "telegram"]
     if action == "proxy":
@@ -1069,7 +1141,7 @@ print(json.dumps(data))
         if path.exists() and path.read_text() != pack[name]:
             previous = hashlib.sha256(path.read_text().encode()).hexdigest()
             need(
-                previous in (PREVIOUS.get(name), PRIOR_171.get(name), PRIOR_172.get(name)),
+                previous in (PREVIOUS.get(name), PRIOR_171.get(name), PRIOR_172.get(name), PRIOR_180.get(name), PRIOR_110.get(name), PRIOR_111.get(name), PRIOR_112.get(name), PRIOR_113.get(name), PRIOR_114.get(name), PRIOR_115.get(name), PRIOR_116.get(name), PRIOR_117.get(name), PRIOR_118.get(name), PRIOR_1181.get(name), PRIOR_119.get(name), PRIOR_120.get(name)),
                 f"Файл {path} изменён вручную. Сверьте с шаблоном {VERSION} и сохраните свою версию отдельно.",
             )
     return pack
@@ -1094,7 +1166,7 @@ def stack_files(env):
     FLAGS.clear()
     for f in env["COMPOSE_FILE"].split(":"):
         need(
-            f in (*TEMPLATES[:-1], "compose.integrations.yaml"),
+            f in (*TEMPLATES[:-1], "compose.integrations.yaml", "compose.apps.yaml", "compose.assistant.yaml"),
             "Проверьте список файлов Compose.",
         )
         FLAGS.extend(["-f", f])
@@ -1126,6 +1198,22 @@ def config_for(pack, network, runner):
                     default.replace(VERSION, "1.7.0"),
                     default.replace(VERSION, "1.7.1"),
                     default.replace(VERSION, "1.7.2"),
+                    default.replace(VERSION, "1.8.0"),
+                    default.replace(VERSION, "1.9.0"),
+                    default.replace(VERSION, "1.9.1"),
+                    default.replace(VERSION, "1.9.2"),
+                    default.replace(VERSION, "1.10.0"),
+                    default.replace(VERSION, "1.11.0"),
+                    default.replace(VERSION, "1.12.0"),
+                    default.replace(VERSION, "1.13.0"),
+                    default.replace(VERSION, "1.14.0"),
+                    default.replace(VERSION, "1.15.0"),
+                    default.replace(VERSION, "1.16.0"),
+                    default.replace(VERSION, "1.17.0"),
+                    default.replace(VERSION, "1.18.0"),
+                    default.replace(VERSION, "1.18.1"),
+                    default.replace(VERSION, "1.19.0"),
+                    default.replace(VERSION, "1.20.0"),
                     default.replace("1.7.2", "1.7.0"),
                     default.replace("1.7.2", "1.7.1"),
                     ISSUER.replace("/texgroup/", "/techgroup/") if k == "OIDC_ISSUER" else default,

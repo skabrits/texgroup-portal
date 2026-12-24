@@ -1,4 +1,5 @@
-import { h, url, icon, ds, isExternal, can, firstName, getName, exBadge, mapped, labels, when } from "./ui.js";
+import {taskDirections} from "./task-access.js";
+import { h, url, icon, isExternal, can, firstName, getName, exBadge, mapped, labels, when } from "./ui.js";
 
 export const taskStatus = {
     todo: "К выполнению",
@@ -39,7 +40,7 @@ export function taskBoard(rows, people, events, move, pending, practice = false)
         }, title)));
         const card = h("article", {class:"ticket", "data-task":task.id, draggable:editable ? "true" : "false"},
             h("div", {class:"ticket-top"},
-                h("span", {class:"tiny"}, ds(task.directions) || "Общая задача"), isExternal(task) && exBadge()),
+                h("span", {class:"tiny"}, task.visibility === "groups" ? "Группы · " + task.audience_names.join(", ") : taskDirections(task) || "Без направления"), isExternal(task) && exBadge()),
             practice ? h("strong", {class:"ticket-title"}, firstName(task))
                 : h("a", {class:"ticket-title", href:url("tasks",task.id), draggable:"false"}, firstName(task)),
             project && h("div", {class:"tiny"}, firstName(project)),
@@ -50,8 +51,10 @@ export function taskBoard(rows, people, events, move, pending, practice = false)
                 parts.length > 0 && h("span", {class:"tiny",title:"Чек-лист и подзадачи"},
                     icon("check"), " ", parts.filter(p => p.done).length, "/", parts.length),
                 task.comments?.length > 0 && h("span", {class:"tiny",title:"Комментарии"}, icon("chat"), " ", task.comments.length)),
-            h("div", {class:"ticket-owner"}, icon("user"), assignees.join(", ") || "Без исполнителя"),
-            select);
+            h("div", {class:"ticket-base"},
+                h("div", {class:"ticket-owner"}, icon("user"), assignees.join(", ") || "Без исполнителя"),
+                select && h("label", {class:"ticket-change", title:"Изменить статус"},
+                    "Статус", icon("right"), select)));
         if (editable) {
             card.addEventListener("dragstart", event => {
                 if (event.target !== card) return;

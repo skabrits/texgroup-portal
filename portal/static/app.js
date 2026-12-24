@@ -1,5 +1,5 @@
 import {
-    session, h, act, asyncButton, url, link, icon, firstName, getName, ds, can, status, sectionHead, panel,
+    session, h, act, actions, switchAccount, asyncButton, url, link, icon, firstName, getName, ds, can, status, sectionHead, panel,
     empty, itemRow, when, dayKey, interval, api, records, record, invalidate, safeLink, closeDialog, notice
 } from "./ui.js";
 import { requestEditor, requestsPage, eventsPage, messagesPage, calendarPage, tasksPage, timelinePage } from "./work.js";
@@ -7,7 +7,40 @@ import { roomsPage, equipmentPage, bookingsPage, movementsPage, purchasesPage, c
 import { equipmentRoute, roomRoute, scannerButton } from "./equipment-qr.js";
 import { myLoans, takeScanner } from "./checkout.js";
 import { docsPage, sourcesPage, externalPage, profilePage, jobsPage, formErrorView } from "./settings.js";
+import {drivePage} from "./drive.js";
+import {SUPPORT} from "./task-access.js";
+
+function themeControl() {
+    const theme = window.portalTheme;
+    if (!theme) return null;
+    const control = h("select", {class:"theme-select", title:"Тема оформления", "aria-label":"Тема оформления",
+        onchange:event => theme.set(event.target.value)},
+        h("option", {value:"auto"}, "Как в системе"),
+        h("option", {value:"light"}, "Светлая"),
+        h("option", {value:"dark"}, "Тёмная"));
+    control.value = theme.mode;
+    return h("label", {class:"theme-button btn icon"}, h("span", {"aria-hidden":"true"}, "◐"), control);
+}
 const portal = document.querySelector("#app");
+const loginMessages = {
+    denied: "У выбранного аккаунта нет доступа к порталу. Войдите под аккаунтом, приглашённым в TeXgroup.",
+    cancelled: "Вход отменён. Можно войти снова или выбрать другой аккаунт.",
+    verification: "Порталу не удалось проверить ответ Authentik. Начните вход заново.",
+    stale: "Попытка входа устарела. Начните вход заново в этой вкладке.",
+    unavailable: "Не удалось подтвердить доступ через Authentik. Повторите вход чуть позже."
+};
+const loginReason = new URLSearchParams(location.search).get("login");
+const loginMessage = Object.hasOwn(loginMessages, loginReason) ? loginMessages[loginReason] : null;
+if (loginMessage) history.replaceState(null, "", "/" + location.hash);
+const accountTabs = typeof BroadcastChannel === "function" ? new BroadcastChannel("texgroup-portal") : null;
+accountTabs?.addEventListener("message", ({data}) => {
+    if (session.miniSession) return;
+    if (session.me && data !== session.me.id) location.reload();
+    else if (!session.me && data && document.querySelector(".login-shell")) location.reload();
+});
+window.addEventListener("pageshow", event => {
+    if (event.persisted && !session.miniSession) location.reload();
+});
 const personas = {
     organizer: "Организатор",
     rookie: "Новый участник",
@@ -20,12 +53,15 @@ const personas = {
 import { seriesPage } from "./annual.js";
 import { iamPage } from "./iam.js";
 import { wikiPage, helpLink } from "./wiki.js";
+import { assistantButton, resetAssistant } from "./assistant.js";
 import { tourPage } from "./tour.js";
 const pages = {
     tour: ["С чего начать", "help", tourPage],
     guide: ["Инструкции", "book", id => wikiPage("guide", id)],
     dev: ["Разработчикам", "book", id => wikiPage("dev", id)],
-    board: ["Задачи · Канбан", "board", () => tasksPage("", "board")],
+    drive: ["Диск", "folder", drivePage],
+    support: ["Задачи", "board", () => [empty("Нет доступа к техподдержке")]],
+    board: ["Задачи", "board", () => tasksPage("", "board")],
     iam: ["Центр доступа", "key", iamPage],
     series: ["Ежегодные мероприятия","calendar",seriesPage],
     desk: [
@@ -147,6 +183,7 @@ const navGroups = [
             "movements",
             "purchases",
             "compensations",
+            "drive",
             "documents"
         ]
     ],
@@ -164,6 +201,8 @@ const navGroups = [
 ];
 const accessible = page => {
     const resources = session.me.resources;
+    if (page === "drive") return !!session.me.drive?.includes("drive.read");
+    if (page === "support") return !!session.me.task_directions?.[SUPPORT];
     if (["tour", "guide", "dev"].includes(page)) return !!session.me.wiki?.[page === "dev" ? "dev" : "guide"];
     if (!resources || ["desk", "profile", "iam"].includes(page)) return true;
     if (page === "calendar") return resources.includes("events");
@@ -176,7 +215,7 @@ const navAllowed = (id)=>accessible(id) && (({
         movements: session.me.registries?.warehouse || can("stock.issue"),
         purchases: session.me.registries?.finance || can("purchase.save"),
         compensations: session.me.registries?.finance || can("compensation.create"),
-        documents: (session.me.directions || []).length > 0 || can("document.save"),
+        documents: session.me.registries?.team || (session.me.directions || []).length > 0 || can("document.save"),
         tasks: session.me.registries?.team || can("task.save"),
         board: session.me.registries?.team || can("task.save"),
         timeline: session.me.registries?.team || can("task.save"),
@@ -206,7 +245,7 @@ function login(error = null) {
     let destination = "";
     if (route) destination = "?equipment=" + [route.item, route.instance].filter(Boolean).join("/");
     else if (room) destination = "?room=" + encodeURIComponent(room);
-    else if (/^(?:board|timeline|(?:guide|dev|tour|tasks)(?:\/[a-z0-9-]{1,80})?)$/.test(page)) {
+    else if (/^(?:board|timeline|(?:guide|dev|tour|tasks|drive|support)(?:\/[a-z0-9-]{1,80})?)$/.test(page)) {
         destination = "?page=" + encodeURIComponent(page);
     }
     document.title = "Вход · Техгруппа";
@@ -259,12 +298,12 @@ function login(error = null) {
     }), "Техгруппа физфака")), h("main", {
         class: "login-main",
         id: "content"
-    }, h("h2", {}, "Вход в портал"), h("p", {}, "Используйте свою учётную запись Authentik. Доступные разделы зависят от ваших групп."), error && h("p", {
+    }, h("div", {class:"login-heading"}, h("h2", {}, "Вход в портал"), themeControl()), h("p", {}, "Используйте свою учётную запись Authentik. Доступные разделы зависят от ваших групп."), error && h("p", {
         class: "alert"
-    }, error), h("a", {
-        class: "btn primary",
+    }, error), actions(h("a", {
+        class: error ? "btn" : "btn primary",
         href: "/auth/login" + destination
-    }, icon("key"), "Войти через Authentik"), demo && h("details", {
+    }, icon("key"), "Войти через Authentik"), switchAccount(destination, !!error)), demo && h("details", {
         open: true
     }, h("summary", {}, "Демонстрационный вход"), h("p", {}, "Выберите роль для проверки локального сценария."), h("div", {
         class: "demo-grid"
@@ -361,7 +400,7 @@ function scaffold(page) {
         class: "top-tools"
     }, h("span", {
         class: "clock"
-    }, icon("clock"), tzone), helpLink(page), h("a", {
+    }, icon("clock"), tzone), assistantButton(page, navAllowed), themeControl(), helpLink(page), h("a", {
         class: "btn icon",
         href: url("profile"),
         title: "Профиль",
@@ -482,7 +521,14 @@ let sequence = 0;
 async function render() {
     const seq = ++sequence;
     closeDialog();
-    const { page, id } = parseRoute();
+    let { page, id } = parseRoute();
+    // Existing bookmarks and assistant links select a direction on the shared board.
+    const supportLink = page === "support" && session.me.task_directions?.[SUPPORT];
+    if (supportLink) {
+        page = id === "list" ? "tasks" : "board";
+        id = "";
+        history.replaceState(null, "", url(page));
+    }
     const content = scaffold(page);
     const route = pages[page];
     document.title = (route?.[0] || "Страница") + " · Техгруппа";
@@ -499,13 +545,17 @@ async function render() {
             "movements"
         ];
         const item = page === "equipment" && id ? await api("/api/v1/equipment/" + encodeURIComponent(id)) : null;
-        const imported = id && extKinds.includes(page) && (item || await record(page, id)).kind === "external";
-        const parts = await (imported ? externalPage : route[2])(id, item || undefined);
+        const formRoute = page === "documents" && id.startsWith("wf-");
+        const imported = id && !formRoute && extKinds.includes(page) && (item || await record(page, id)).kind === "external";
+        const parts = supportLink
+            ? await tasksPage("", page === "tasks" ? "list" : "board", SUPPORT)
+            : await (imported ? externalPage : route[2])(id, item || undefined);
         if (seq !== sequence) return;
         content.replaceChildren(...parts.flat(Infinity).filter((v)=>v instanceof Node));
     } catch (e) {
         if (seq !== sequence) return;
         if (e.status === 401) {
+            resetAssistant();
             session.me = null;
             invalidate();
             login("Сессия завершена. Войдите снова.");
@@ -518,20 +568,27 @@ async function render() {
 }
 async function renew() {
     try {
+        const previous = session.me?.id;
+        const previousAccess = JSON.stringify([session.me?.agent, session.me?.actions, session.me?.groups]);
         session.me = await api("/api/v1/me");
+        const currentAccess = JSON.stringify([session.me.agent, session.me.actions, session.me.groups]);
+        if (previous && (session.me.id !== previous || previousAccess !== currentAccess)) resetAssistant();
+        if (!session.miniSession && session.me.id !== previous) accountTabs?.postMessage(session.me.id);
         session.zone = session.me.timezone || session.public.timezone || "Europe/Moscow";
         await render();
     } catch (e) {
         if (e.status === 401 || e.status === 403) {
+            resetAssistant();
             session.me = null;
             invalidate();
             if (e.status === 403 && e.message === "Ожидается привязка учётной записи") {
                 portal.replaceChildren(h("main", {class:"boot"}, h("div", {},
                     h("h2", {}, "Проверяем приглашение"),
                     h("p", {}, "Привязка через Authentik занимает до двух минут. Если страница не обновится, уточните адрес и способ входа у администратора."),
-                    act("Проверить", renew, "primary"))));
+                    actions(act("Проверить", renew, "primary"), switchAccount()))));
                 if (Date.now() - startedAt < 120000) setTimeout(renew, 10000);
-            } else login(e.status === 403 ? e.message : null);
+            } else login(e.status === 403 ? e.message : loginMessage);
+            if (!session.miniSession) accountTabs?.postMessage(null);
             return;
         }
         login(e.message);
@@ -555,6 +612,10 @@ async function start() {
             const candidate = String(start || "").replace(/^\//, "");
             history.replaceState(null, "", location.pathname + (candidate && pages[candidate.split("/")[0]] ? "#/" + candidate : url("desk")));
             window.Telegram?.WebApp?.ready?.();
+        } else if (session.public.has_session_cookie === false) {
+            login(loginMessage);
+            accountTabs?.postMessage(null);
+            return;
         }
         await renew();
     } catch (e) {
@@ -571,7 +632,7 @@ document.addEventListener("click", async (event)=>{
     const a=event.target.closest?.("a[href]");
     if (!session.miniSession || !a) return;
     const path=new URL(a.href, location.href);
-    if (path.origin!==location.origin || !/^\/api\/v1\/(files\/[^/]+\/download|documents\/[^/]+\/export)$/.test(path.pathname)) return;
+    if (path.origin!==location.origin || !/^\/api\/v1\/(files\/[^/]+\/download|documents\/[^/]+\/export|drive\/[a-z0-9]+\/download\/\d+)$/.test(path.pathname)) return;
     event.preventDefault();
     try {
         const res=await fetch(path.pathname,{headers:{"X-Mini-Session":session.miniSession},cache:"no-store"});

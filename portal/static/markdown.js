@@ -1,6 +1,6 @@
 import { marked } from "./vendor/marked.esm.js";
 import { h } from "./ui.js";
-export function richText(value) {
+export function richText(value, {passive = false} = {}) {
     const root = h("div", {
         class: "rich-text"
     });
@@ -61,8 +61,15 @@ export function richText(value) {
                         start: token.start
                     } : {}, token.items.map((item)=>h("li", {}, tokens(item.tokens, depth + 1)))));
                     break;
+                case "image":
+                    result.push(token.text || "");
+                    break;
                 case "link":
                     {
+                        if (passive) {
+                            result.push(...children());
+                            break;
+                        }
                         if (/^#\/[a-z]+(?:\/[a-zA-Z0-9_-]+)?$/.test(token.href) ||
                             ["/api/v1/me", "/api/v1/docs", "/api/v1/openapi.json"].includes(token.href)) {
                             result.push(h("a", {href:token.href, target:token.href.startsWith("/") ? "_blank" : null,
@@ -108,4 +115,31 @@ export function richText(value) {
         root.replaceChildren(h("pre", {class:"code"}, String(value || "")));
     }
     return root;
+}
+
+// Accept a small presentation-only HTML subset, without ever parsing a browser HTML document.
+// Unknown tags (including any attributes) remain text. Never build a link from model output.
+const tags = new Map([
+    ["b", "**"], ["strong", "**"], ["i", "*"], ["em", "*"], ["del", "~~"], ["s", "~~"],
+    ["code", "`"], ["pre", "\n```\n"], ["p", "\n\n"], ["br", "  \n"], ["ul", "\n"], ["ol", "\n"]
+]);
+function presentation(text) {
+    return text.replace(/\x60\x60\x60[\s\S]*?(?:\x60\x60\x60|$)|\x60[^\x60\n]*\x60|<(\/?)([a-z0-9]+)\s*\/?>/gi,
+        (raw, closing, name) => {
+            if (!name) return raw;
+            const tag = name.toLowerCase();
+            if (tag === "li") return closing ? "\n" : "\n- ";
+            if (tag === "blockquote") return closing ? "\n" : "\n> ";
+            if (/^h[1-6]$/.test(tag)) return closing ? "\n\n" : "\n\n## ";
+            return tags.get(tag) ?? raw;
+        });
+}
+
+export function passiveText(value) {
+    const text = String(value || "").slice(0, 26000);
+    try {
+        return richText(presentation(text), {passive:true});
+    } catch {
+        return h("div", {class:"help-answer"}, text);
+    }
 }

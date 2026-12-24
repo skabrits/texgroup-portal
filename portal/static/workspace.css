@@ -76,7 +76,20 @@
 }
 .view-switch a:hover,.wiki-tabs a:hover {background:#e9eeee}
 .view-switch .here,.wiki-tabs .here {color:var(--green);background:#d8eae3}
-.task-tabs .actions {gap:1rem}
+.task-tabs .actions {gap:.55rem;flex-wrap:wrap}
+.task-tabs .check {background:transparent;border:0;padding:.45rem .2rem;cursor:pointer}
+.task-tabs .check:has(input:checked) {color:var(--teal)}
+.task-filters {display:grid;grid-template-columns:minmax(14rem,1.7fr) repeat(4,minmax(0,1fr));gap:.55rem}
+.task-filters input[type=search],.task-filters select {min-width:0;width:100%;max-width:none}
+.task-filters select:has(option:checked:not([value=""])) {border-color:var(--teal);color:var(--teal)}
+@media (max-width:1370px) {
+  .task-filters {grid-template-columns:repeat(4,minmax(0,1fr))}
+  .task-filters input[type=search] {grid-column:1/-1}
+}
+@media (max-width:740px) {
+  .task-filters {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .task-tabs .actions {justify-content:flex-start;gap:.35rem .75rem}
+}
 .task-empty {color:var(--muted);margin:.5rem 0 1rem}
 .task-error:not(:empty) {margin:.8rem 0;color:var(--red)}
 .task-error .btn {margin-left:.6rem}
@@ -117,22 +130,20 @@
 }
 .ticket .ticket-title:hover {color:var(--teal);text-decoration:underline}
 .ticket .card-foot {font-size:.8rem;gap:.35rem}
+.ticket .card-foot:empty {display:none}
 .ticket .ico {height:1rem;width:1rem;flex:none}
 .ticket .priority {color:#675d50;font-weight:600}
 .ticket .priority.high {color:#995017}
 .overdue,.ticket .priority.urgent {color:var(--red);font-weight:600}
-.ticket-owner {display:flex;gap:.35rem;align-items:center;font-size:.83rem;color:var(--muted);margin:.7rem 0 .25rem}
-.ticket select {
-  padding:.4rem .48rem;
-  width:100%;
-  margin-top:.45rem;
-  color:var(--ink);
-  border-radius:.45rem;
-  background:#f6f9f8;
-  border:1px solid var(--line);
-  font-size:.84rem;
-  cursor:pointer
+.ticket-base {display:flex;flex-wrap:wrap;align-items:center;gap:.15rem .4rem;margin-top:.45rem}
+.ticket-owner {display:flex;flex:1 1 8.4rem;min-width:0;gap:.35rem;align-items:center;font-size:.83rem;color:var(--muted)}
+.ticket-change {
+  display:flex;align-items:center;position:relative;flex:none;gap:.18rem;margin-inline-start:auto;
+  padding:.4rem .35rem;border-radius:.4rem;font-size:.8rem;font-weight:550;color:var(--teal)
 }
+.ticket-change:hover,.ticket-change:focus-within {background:var(--paper);outline:1px solid var(--teal)}
+.ticket-change .ico {width:.85rem;transform:rotate(90deg)}
+.ticket-change select {position:absolute;inset:0;opacity:0;width:100%;height:100%;cursor:pointer}
 
 /* Handbook */
 .wiki-layout {
@@ -212,7 +223,8 @@
   .wiki-layout {display:block}
   .wiki-nav {position:static;padding:.87rem .5rem;margin-bottom:.7rem;max-height:65dvh}
   .board {grid-template-columns:repeat(4,minmax(min(76vw,280px),1fr))}
-  .ticket select {font-size:1rem;min-height:44px}
+  .ticket-change {min-height:44px}
+  .ticket-change select {font-size:1rem}
   .task-tabs .actions {gap:.65rem}
 }
 @media (max-width:620px) {
@@ -227,3 +239,14 @@
   .wiki-article {padding:1rem}
   .wiki-versions .btn {white-space:normal;text-align:left}
 }
+
+.help-form,.help-response {display:grid;gap:.9rem;min-width:0}
+.help-form [hidden] {display:none}
+.help-form > .actions {align-items:center;flex-wrap:wrap}
+.help-form textarea {resize:vertical;width:100%;min-height:5rem}
+.help-questions {display:flex;flex-wrap:wrap;gap:.45rem}
+.help-questions .btn {text-align:left;white-space:normal;height:auto}
+.help-response section {border-top:1px solid #d9e4e1;padding-top:.8rem;min-width:0}
+.help-response summary {cursor:pointer;margin-top:.35rem;color:var(--muted)}
+.help-answer {white-space:pre-wrap;overflow-wrap:anywhere;margin:.4rem 0;line-height:1.55}
+@media(max-width:700px){.ask-handbook span{display:none}.top-tools .ask-handbook{padding:.5rem}}

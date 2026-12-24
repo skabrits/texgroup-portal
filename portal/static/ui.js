@@ -55,7 +55,7 @@ export const labels = {
     categories: {
         personal: "Личное",
         free: "Свободная выдача",
-        dean: "По приказу деканата",
+        dean: "ТГ · приказ между зданиями",
         urm: "Оборудование УРМ",
         venue: "Оборудование площадки"
     },
@@ -227,6 +227,16 @@ export const act = (text, fn, variant = "", sym = null)=>h("button", {
 export const actions = (...items)=>h("div", {
         class: "actions"
     }, ...items);
+export function switchAccount(destination = "", primary = false) {
+    if (session.public.demo || session.miniSession) return null;
+    const path = "/auth/switch" + destination;
+    const cls = primary ? "btn primary" : "btn";
+    if (!session.me) {
+        return h("a", {href: path, class: cls}, icon("user"), "Сменить аккаунт");
+    }
+    return h("form", {method: "post", action: path},
+        h("button", {type: "submit", class: cls}, icon("user"), "Сменить аккаунт"));
+}
 export const url = (page, id = "")=>"#/" + encodeURIComponent(page) + (id ? "/" + encodeURIComponent(id) : "");
 export function nav(page, id = "") {
     location.hash = url(page, id);
@@ -247,6 +257,7 @@ export function safeLink(value) {
     }
 }
 export function firstName(r) {
+    if (r?.kind === "rooms" && r.building) return r.title + " · " + r.building;
     return r?.title ?? r?.name ?? r?.filename ?? r?.id ?? "—";
 }
 export const idOf = (v)=>typeof v === "object" && v !== null ? v.id : v;
@@ -269,7 +280,7 @@ export function directions() {
 export function categories() {
     return session.me?.config?.categories || labels.categories;
 }
-export const ds = (arr)=>(arr || []).map((d)=>mapped(directions(), d)).join(", ");
+export const ds = (arr)=>(arr || []).map((d)=>session.me?.task_directions?.[d] || mapped(directions(), d)).join(", ");
 export const canAction = action => (session.me.actions || session.me.permissions || []).includes(action);
 export function can(action, row) {
     const perms = session.me?.permissions || [];
@@ -472,7 +483,7 @@ export function interval(r) {
         r.end && when(r.end, dayKey(r.start) === dayKey(r.end) ? "time" : "short")
     ].filter(Boolean).join(" – ");
 }
-export function notice(s, category = "") {
+export function notice(s, category = "", duration = 5500) {
     const n = h("div", {
         class: "notice"
     }, s);
@@ -484,7 +495,7 @@ export function notice(s, category = "") {
         n.dataset.category = category;
     }
     box.append(n);
-    setTimeout(()=>n.remove(), 5500);
+    setTimeout(()=>n.remove(), duration);
 }
 export class ApiError extends Error {
     constructor(status, message){
@@ -492,10 +503,35 @@ export class ApiError extends Error {
         this.status = status;
     }
 }
-export async function api(path, options = {}) {
+async function readUpdates(response, onUpdate) {
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let pending = "";
+    try {
+        while (true) {
+            const {value, done} = await reader.read();
+            pending += decoder.decode(value, {stream: !done});
+            const lines = pending.split("\n");
+            pending = lines.pop();
+            for (const line of lines) if (line.trim()) onUpdate(JSON.parse(line));
+            if (done) {
+                if (pending.trim()) onUpdate(JSON.parse(pending));
+                return;
+            }
+        }
+    } finally {
+        reader.releaseLock();
+    }
+}
+
+export async function api(path, {onUpdate, download, ...options} = {}) {
     const headers = new Headers(options.headers);
+    if (onUpdate) headers.set("Accept", "application/x-ndjson");
     if (session.miniSession && path.startsWith("/") && !path.startsWith("//")) headers.set("X-Mini-Session", session.miniSession);
-    if (options.body && !(options.body instanceof FormData) && typeof options.body !== "string") {
+    if (session.me && !session.miniSession && path.startsWith("/api/")) {
+        headers.set("X-Portal-Actor", session.me.id);
+    }
+    if (options.body && !(options.body instanceof FormData) && !(options.body instanceof Blob) && typeof options.body !== "string") {
         headers.set("Content-Type", "application/json");
         options = {
             ...options,
@@ -514,9 +550,14 @@ export async function api(path, options = {}) {
         throw new ApiError(0, "Не удалось связаться с порталом. Проверьте соединение.");
     }
     const type = response.headers.get("content-type") || "";
+    if (onUpdate && response.ok && type.includes("application/x-ndjson")) {
+        return readUpdates(response, onUpdate);
+    }
+    if (download && response.ok) return response.blob();
     const payload = type.includes("json") ? await response.json() : await response.text();
     if (!response.ok) {
         let detail = payload?.detail ?? payload?.error ?? payload;
+        if (response.status === 409 && detail === "Аккаунт сменился в другой вкладке") location.reload();
         if (Array.isArray(detail)) detail = detail.map((x)=>[
                 x.loc?.slice(1).join("."),
                 x.msg
@@ -556,7 +597,42 @@ export async function command(action, data = {}, key = nonce()) {
         body: data
     });
     invalidate();
+    if (out?.order_moves) offerOrder(out.order_moves);
     return out;
+}
+export function orderButton(refs, target = "") {
+    const fileChoice = asyncButton("Черновик приказа · DOCX", async () => {
+        const file = await api("/api/v1/stock/order-draft", {
+            method:"POST", body:{refs, target}, download:true
+        });
+        const href = URL.createObjectURL(file);
+        const a = h("a", {href, download:"Приказ на перенос.docx"});
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(href), 60000);
+    }, "small", "file");
+    if (session.miniSession || !session.me.registries?.team || !canAction("document.save")) return fileChoice;
+    const box=actions(fileChoice);
+    const choose=asyncButton("По шаблону",async()=>{
+        const data=await api("/api/v1/forms/transfer",{method:"POST",body:{refs,target}});
+        const {openSuggestion}=await import("./forms.js");
+        if (!data.templates.length) {
+            box.append(link("Загрузите шаблон с полем {{ row.title }}","documents","wf-templates"));
+        } else {
+            const select=h("select",{"aria-label":"Шаблон приказа"},data.templates.map(t=>h("option",{value:t.id},t.title)));
+            box.append(select,act("Заполнить",()=>{
+                closeDialog();
+                openSuggestion({template:select.value,rows:data.rows,fields:[]});
+            },"small"));
+        }
+        choose.remove();
+    },"small");
+    box.append(choose);
+    return box;
+}
+export function offerOrder(refs) {
+    notice(h("div", {class:"order-offer"},
+        "Перенос между зданиями. Для вахты можно подготовить приказ.",
+        orderButton(refs)), "transfer", 25000);
 }
 export function closeDialog() {
     document.querySelector(".overlay")?.dispatchEvent(new Event("modal:close"));
@@ -575,6 +651,7 @@ export function modal(title, body, wide = false, onClose = null) {
         class: "overlay"
     }, d);
     const close = ()=>{
+        dismissTip?.();
         root.remove();
         document.removeEventListener("keydown", onKey);
         document.body.style.overflow = "";
@@ -647,6 +724,79 @@ export function asyncButton(label, fn, variant = "", sym = null) {
         }
     }, variant, sym);
 }
+let tipSerial = 0;
+let dismissTip;
+
+export function explainPermission(label, name, text, input) {
+    if (!text) return label;
+    const id = "permission-tip-" + ++tipSerial;
+    const tip = h("span", {id, role:"tooltip", class:"permission-tip", hidden:true}, text);
+    const help = h("button", {type:"button", class:"permission-info", "aria-describedby":id,
+        "aria-label":"Пояснение · " + name, "aria-expanded":"false"}, icon("help"));
+    if (input) input.setAttribute("aria-describedby", id);
+    const row = h("div", {class:"permission-row"}, label, help, tip);
+    let controller, timer, pinned = false;
+
+    function hide() {
+        clearTimeout(timer);
+        controller?.abort();
+        pinned = false;
+        tip.hidden = true;
+        help.setAttribute("aria-expanded", "false");
+        if (dismissTip === hide) dismissTip = null;
+    }
+    function show() {
+        clearTimeout(timer);
+        if (!tip.hidden || !row.isConnected) return;
+        dismissTip?.();
+        dismissTip = hide;
+        tip.hidden = false;
+        help.setAttribute("aria-expanded", "true");
+        const bounds = row.getBoundingClientRect();
+        const gap = 6;
+        const top = bounds.bottom + gap;
+        const width = tip.offsetWidth, height = tip.offsetHeight;
+        tip.style.left = Math.max(8, Math.min(bounds.left, innerWidth - width - 8)) + "px";
+        tip.style.top = Math.max(8, top + height + 8 <= innerHeight ? top : bounds.top - gap - height) + "px";
+        controller = new AbortController();
+        const options = {capture:true, signal:controller.signal};
+        document.addEventListener("keydown", event => {
+            if (event.key === "Escape") {
+                event.stopPropagation();
+                event.preventDefault();
+                hide();
+            }
+        }, options);
+        document.addEventListener("pointerdown", event => {
+            if (!help.contains(event.target) && !tip.contains(event.target)) hide();
+        }, options);
+        document.addEventListener("modal:close", hide, options);
+        document.addEventListener("scroll", event => {
+            if (event.target !== tip) hide();
+        }, options);
+        window.addEventListener("resize", hide, options);
+    }
+    row.addEventListener("pointerenter", event => {
+        if (event.pointerType === "mouse") timer = setTimeout(show, 270);
+    });
+    row.addEventListener("pointerleave", () => {
+        clearTimeout(timer);
+        if (!pinned) timer = setTimeout(hide, 120);
+    });
+    row.addEventListener("focusin", event => {
+        if (event.target.matches(":focus-visible")) show();
+    });
+    row.addEventListener("focusout", event => {
+        if (!row.contains(event.relatedTarget)) hide();
+    });
+    help.addEventListener("click", () => {
+        if (pinned) return hide();
+        show();
+        pinned = true;
+    });
+    return row;
+}
+
 export function field(label, type = "text", value = "", options = {}) {
     const { choices = {}, hint, required, wide, min, max, step, placeholder } = options;
     let control, read;
@@ -677,9 +827,9 @@ export function field(label, type = "text", value = "", options = {}) {
                 value: id,
                 checked: selected.has(id)
             });
-            control.append(h("label", {
-                class: "check"
-            }, input, typeof txt === "object" ? txt.name || txt.title || id : txt));
+            const name = typeof txt === "object" ? txt.name || txt.title || id : txt;
+            const description = options.descriptions?.[id];
+            control.append(explainPermission(h("label", {class:"check"}, input, name), name, description, input));
         }
         if (!Object.keys(choices).length) control.append(h("small", {}, "Нет доступных значений"));
         read = ()=>[
@@ -693,9 +843,9 @@ export function field(label, type = "text", value = "", options = {}) {
         });
         read = ()=>control.checked;
         return {
-            el: h("label", {
-                class: "check"
-            }, control, label),
+            el: explainPermission(h("label", {class:"check"}, control,
+                hint ? h("span", {class:"check-copy"}, label, h("small", {}, hint)) : label),
+                label, options.description, control),
             control,
             read
         };
@@ -711,10 +861,14 @@ export function field(label, type = "text", value = "", options = {}) {
         });
         read = ()=>type === "dt" ? localToISO(control.value) : type === "number" ? control.value === "" ? null : Number(control.value) : control.value.trim();
     }
+    const caption = h("span", {}, label);
+    const heading = type === "many" && options.description
+        ? explainPermission(caption, label, options.description, control)
+        : caption;
     return {
         el: h(type === "many" ? "div" : "label", {
             class: "field" + (wide ? " wide" : "")
-        }, h("span", {}, label), control, hint && h("small", {}, hint)),
+        }, heading, control, hint && h("small", {}, hint)),
         control,
         read
     };

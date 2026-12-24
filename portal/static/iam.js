@@ -1,4 +1,6 @@
-import { h, api, act, actions, asyncButton, labels, directions, modal, field, formDialog, grid, sectionHead, icon, empty, refresh, when, url, notice } from "./ui.js";
+import {appDialog, appRow, rolePicker} from "./iam-apps.js";
+import {directionManager} from "./task-access.js";
+import { h, api, act, actions, asyncButton, explainPermission, labels, directions, modal, field, formDialog, grid, sectionHead, icon, empty, refresh, when, url, notice } from "./ui.js";
 
 const endpoint = "/api/v1/iam";
 const sorted = (obj, title) => Object.entries(obj).sort((a, b) => title(a).localeCompare(title(b), "ru"));
@@ -38,7 +40,7 @@ function groupsField(data, selected = [], action = "invite") {
             small("Права через выбранные группы"),
             h("div", {}, "Портал · " + ([...roles].join(", ") || "без дополнительных ролей")),
             ...rows.filter(r => r.delegation).map(r => small("Делегировано управление приглашениями · " + r.name)),
-            restrictions.map(group => h("details", {}, h("summary", {}, group.name + " · ограничения"),
+            ...restrictions.map(group => h("details", {}, h("summary", {}, group.name + " · ограничения"),
                 group.resources && small("Разделы · " + (group.resources.map(k => labels.kinds[k]).join(", ") || "нет")),
                 group.operations && small("Действия · " + (group.operations.map(op => actionNames[op]).join(", ") || "только чтение")))),
             h("div", {}, "Vaultwarden · " + ([...resources].join(", ") || "без коллекций"))
@@ -126,8 +128,12 @@ function permissionPicker(data, selected) {
         const mode = !current ? "off" : current.manage ? "manage" : current.readOnly ? "read" : "write";
         const name = collection(data, id);
         const level = field(name, "select", mode, {choices: options});
-        const hidden = field("Скрыть пароли", "check", current?.hidePasswords);
+        const hidden = field("Скрыть пароли", "check", current?.hidePasswords, {description:"Скрывает отображение пароля в клиенте. Автозаполнение остаётся доступным."});
+        const note = h("span", {});
+        const help = {off:"Группа не даёт прав на эту коллекцию.", read:"Просмотр записей без изменения.",
+            write:"Просмотр и изменение записей.", manage:"Изменение записей и управление доступом к коллекции."};
         const update = () => {
+            note.textContent = help[level.read()];
             hidden.control.disabled = ["off", "manage"].includes(level.read());
         };
         level.control.addEventListener("change", update);
@@ -140,13 +146,15 @@ function permissionPicker(data, selected) {
                 manage: value === "manage"}];
         });
         return h("div", {class: "iam-grant"}, h("div", {title: id}, h("strong", {}, name),
-            data.collections[id] && small(id.slice(0, 8))), level.control, hidden.el);
+            data.collections[id] && small(id.slice(0, 8))), explainPermission(level.control, name, note, level.control), hidden.el);
     });
     return {el: h("div", {class: "iam-matrix"}, rows), read: () => controls.flatMap(fn => fn())};
 }
 
 function operationPicker(data, roles, initial, resources) {
-    const customize = field("Ограничить чтение по разделам", "check", resources != null);
+    const customize = field("Ограничить чтение по разделам", "check", resources != null, {
+        description:"Выберите разделы, доступные по этой группе. Если снять раздел, его действия тоже отключатся. Другие группы могут дать к нему доступ."
+    });
     const areas = h("div", {});
     let areaField;
     const kinds = () => new Set([...data.personal_resources, ...roles.read().flatMap(r => data.role_resources[r] || [])]);
@@ -155,7 +163,7 @@ function operationPicker(data, roles, initial, resources) {
     function drawAreas() {
         const names = Object.fromEntries([...kinds()].map(k => [k,labels.kinds[k]]));
         areaField = field("Доступные разделы", "many", [...currentAreas], {
-            choices:names, hint:"Права на конкретные записи зависят от роли и направления. Если снять раздел, его действия тоже отключатся."
+            choices:names, descriptions:data.explanations.resources, hint:"Права на конкретные записи зависят от роли и направления."
         });
         areaField.control.addEventListener("change", e => {
             if (e.target.checked) currentAreas.add(e.target.value);
@@ -169,7 +177,7 @@ function operationPicker(data, roles, initial, resources) {
         const selected = readAreas();
         const candidates = [...data.personal_operations, ...roles.read().flatMap(r => data.role_operations[r] || [])];
         return new Set(candidates.filter(op => !selected ||
-            (["tokens","profile","wiki",...selected].includes(data.action_kind[op]) &&
+            (["tokens","profile","wiki","agent","drive",...selected].includes(data.action_kind[op]) &&
             (!data.operation_sections["Самообслуживание"]?.[op] || selected.includes("equipment")) &&
             (!["stock.deliver","stock.collect"].includes(op) || selected.includes("rooms")))));
     };
@@ -194,11 +202,17 @@ function operationPicker(data, roles, initial, resources) {
     function draw() {
         const allowed = available();
         if (mode.read() === "preset") {
-            sections.replaceChildren(muted("Доступных действий по ролям · " + allowed.size));
+            const list = h("details", {class:"iam-help"}, h("summary", {}, "Все действия по ролям · " + allowed.size));
+            for (const [name, options] of Object.entries(data.operation_sections)) {
+                const items = Object.entries(options).filter(([op]) => allowed.has(op));
+                if (items.length) list.append(h("h4", {}, name), h("div", {class:"checks"}, items.map(([id, title]) =>
+                    explainPermission(h("span", {}, title), title, data.explanations.actions[id]))));
+            }
+            sections.replaceChildren(list);
             return;
         }
         if (mode.read() === "read") {
-            sections.replaceChildren(muted("Отключены действия этой группы. Можно отозвать свой ключ и отвязать Telegram."));
+            sections.replaceChildren(muted("Отключены рабочие операции группы. Сохраняются отзыв своего ключа и отвязка Telegram. Отдельно действуют права IAM, делегирование, приложения и коллекции."));
             return;
         }
         const views = [];
@@ -208,7 +222,7 @@ function operationPicker(data, roles, initial, resources) {
             let hint = "";
             if (choices["equipment.autoapprove"]) hint = "Для автосогласования владельцу нужно также право «Согласовывать выдачу своей вещи».";
             if (title === "Самообслуживание") hint = "Для проверенных участников и сотрудников склада. Для переноса по QR откройте также раздел «Помещения».";
-            const picker = field(title, "many", [...current], {choices, hint});
+            const picker = field(title, "many", [...current], {choices, hint, descriptions:data.explanations.actions});
             picker.control.addEventListener("change", e => {
                 if (e.target.checked) current.add(e.target.value);
                 else current.delete(e.target.value);
@@ -244,23 +258,22 @@ function operationPicker(data, roles, initial, resources) {
 function delegatedInvites(data, group, id) {
     const choices = groupChoices(data, data.assignable.filter(k => k !== id));
     const selectors = Object.entries(data.pending_actions).map(([action, label]) => [
-        action, field(label, "many", group?.delegation?.[action] || [], {choices})
+        action, field(label, "many", group?.delegation?.[action] || [], {choices, description:data.explanations.delegation[action]})
     ]);
     return {
         el: h("details", {class:"iam-roles", open: !!group?.delegation},
             h("summary", {}, "Делегировать приглашения"),
-            muted("Отметьте группы, куда участники этой группы смогут приглашать других. Координатор видит ожидающие приглашения в своей области. После первого входа доступом управляет администратор."),
-            muted("Проверьте права выбранных групп в портале и Vaultwarden. Делегирование действует отдельно от рабочих операций."),
+            muted("Выберите группы для каждого действия с приглашениями. Проверьте, какие права в портале и Vaultwarden получат приглашённые. После входа доступом управляет администратор."),
             ...selectors.map(([, field]) => field.el)),
         read: () => Object.fromEntries(selectors.map(([action, field]) => [action, field.read()]).filter(([, keys]) => keys.length))
     };
 }
 
-function editGroup(data, id = "") {
+function editGroup(data, id = "", focusApp = "") {
     const group = data.groups[id];
     const title = field("Название группы", "text", group?.name, {required: true, placeholder: "Например, Медиагруппа"});
     title.control.maxLength = 100;
-    const roles = field("Роли портала", "many", group?.roles || [], {choices: data.roles});
+    const roles = rolePicker(data, group?.roles || [], focusApp);
     const operations = operationPicker(data, roles, group?.operations, group?.resources);
     const matrix = permissionPicker(data, group?.collections || []);
     const delegation = delegatedInvites(data, group, id);
@@ -274,24 +287,24 @@ function editGroup(data, id = "") {
             return [key, label + detail];
         }))
     });
+    const memberCount = h("span", {class:"iam-badge"}, assigned.length);
+    members.control.addEventListener("change", () => { memberCount.textContent = members.read().length; });
     const privileged = h("div", {class: "alert", hidden: true}, "Администратор доступа сможет менять все группы, приглашения и права организации.");
     function showWarning() { privileged.hidden = !roles.read().includes("portal:iam-admin"); }
     roles.control.addEventListener("change", showWarning);
     showWarning();
     formDialog(group ? group.name : "Новая группа", [
-        group ? muted("Назначений в группе · " + assigned.length) : title.el,
+        !group && title.el,
         h("details", {class: "iam-roles", open: !group},
-            h("summary", {}, "Состав группы"), members.el),
+            h("summary", {}, "Состав группы ", memberCount), members.el),
         h("details", {class: "iam-roles", open: true},
-            h("summary", {}, "Права в портале"),
-            muted("«Склад» позволяет добавлять помещения и оборудование. «Организатор» подаёт заявки и видит свои мероприятия. Для внешних организаторов создайте отдельную группу с этой ролью и пустым списком коллекций."),
-            muted("Для чтения очереди выберите «Участник команды» и направление. Для решений добавьте «Доверенный участник» и право решения по направлению. «Глава техгруппы» с ролью «Доверенный участник» принимает решения по всем направлениям."),
+            h("summary", {}, "Роли и приложения"),
             roles.el, privileged, operations.el),
         delegation.el,
-        h("h3", {}, "Коллекции Vaultwarden"), matrix.el
+        h("details", {class:"iam-roles iam-vault"}, h("summary", {}, "Коллекции Vaultwarden"), matrix.el)
     ], key => save(data, "group", {id, name: title.read(), people: members.read(), roles: roles.read(),
         operations: operations.read(), resources: operations.readAreas(), delegation: delegation.read(), collections: matrix.read()}, key),
-    group ? "Сохранить права" : "Создать группу", {wide: true, after: after(data, "groups")});
+    group ? "Сохранить права" : "Создать группу", {wide: true, after: after(data, focusApp ? "applications" : "groups")});
 }
 
 function editAlias(data, id) {
@@ -360,11 +373,12 @@ function editService(data, id = "") {
     const service = data.services[id];
     const title = field("Название сервиса", "text", service?.name, {required:true, placeholder:"Например, импорт закупок"});
     const groups = field("Группы портала", "many", service?.groups || [], {choices:groupChoices(data)});
-    const active = field("Разрешить доступ", "check", service?.enabled ?? true);
+    const active = field("Разрешить доступ", "check", service?.enabled ?? true, {
+        hint:"Разрешает вызовы API от имени программы по ключу. Отключение отзывает все ключи этой учётки."
+    });
     formDialog(service?.name || "Новая сервисная учётка", [
         title.el, groups.el, active.el,
-        muted("Сервис получает права групп в API. Решения, ответы от техгруппы и вход в другие сервисы доступны только людям."),
-        service?.enabled && muted("Отключение отзовёт все ключи сервиса.")
+        muted("Сервис получает права групп в API. Решения, ответы от техгруппы и вход в другие сервисы доступны только людям.")
     ], key => save(data, "service.save", {
         id, name:title.read(), groups:groups.read(), enabled:active.read(), version:service?.version
     }, key), service ? "Сохранить" : "Создать", {after:refresh});
@@ -374,11 +388,11 @@ function keyDialog(data, id) {
     const service = data.services[id];
     const title = field("Имя ключа", "text", "", {required:true});
     const kinds = Object.fromEntries(Object.entries(labels.kinds).filter(([k]) => k !== "jobs" && service.resources.includes(k)));
-    const entities = field("Доступные разделы", "many", [], {choices:kinds, wide:true});
-    const names = Object.assign({}, ...Object.values(data.operation_sections), {"request.change":"Изменения и репетиции"});
+    const entities = field("Доступные разделы", "many", [], {choices:kinds, descriptions:data.explanations.resources, wide:true});
+    const names = Object.assign({}, ...Object.values(data.operation_sections), {"request.change":"Изменения и репетиции","request.decide":"Решения по заявкам", "document.save":"Документы и этапы согласования"});
     const operations = field("Действия", "many", [], {
         choices:Object.fromEntries(service.operations.map(op => [op,names[op] || op])),
-        hint:"Без выбранных действий ключ разрешает только чтение.", wide:true
+        descriptions:data.explanations.keys, hint:"Без выбранных действий ключ разрешает только чтение.", wide:true
     });
     const dirs = field("Ограничить направлениями", "many", [], {
         choices:Object.fromEntries(service.directions.map(d => [d, directions()[d]])),
@@ -401,7 +415,7 @@ function serviceRow(data, [id, service]) {
     const revoke = key => formDialog("Отозвать ключ", muted("Доступ по ключу «" + key.name + "» прекратится сразу."),
         nonce => save(data, "service.revoke", {id, version:service.version, token_id:key.id}, nonce),
         "Отозвать", {danger:true, after:refresh});
-    const names = Object.assign({}, ...Object.values(data.operation_sections), {"request.change":"Изменения и репетиции"});
+    const names = Object.assign({}, ...Object.values(data.operation_sections), {"request.change":"Изменения и репетиции","request.decide":"Решения по заявкам", "document.save":"Документы и этапы согласования"});
     return h("article", {class:"iam-service"},
         h("div", {class:"iam-row group-row"},
             h("div", {}, h("strong", {}, service.name), small(service.enabled ? "Ключей · " + service.keys.length : "Отключена")),
@@ -436,6 +450,8 @@ export async function iamPage(tab) {
         pending: ["Приглашения", users.filter(([id]) => !account(data, id).uuid), personRow],
         groups: ["Группы", sorted(data.groups, ([, g]) => g.name), groupRow],
         collections: ["Коллекции", sorted(data.collections, ([id]) => collection(data, id)), collectionRow],
+        applications: ["Приложения", sorted(data.applications || {}, ([, app]) => app.name),
+            (data, item) => appRow(data, item, save, editGroup)],
         services: ["Сервисные учётки", sorted(data.services, ([, service]) => service.name), serviceRow],
         audit: ["Журнал", data.events, (_, event) => h("article", {class: "iam-row group-row"},
             h("div", {}, h("strong", {}, event.label), event.address && small(event.address),
@@ -453,15 +469,28 @@ export async function iamPage(tab) {
         tab = "pending";
     } else if (!Object.hasOwn(tabs, tab)) tab = "people";
     const [name, items, render] = tabs[tab];
-    const nav = h("nav", {class: "iam-tabs", "aria-label": "Управление доступом"},
-        Object.entries(tabs).map(([key, [label, list]]) => h("a", {href: url("iam", key),
+    const sections = Object.entries(tabs);
+    const compact = sections.length > 1 && h("select", {
+        "aria-label":"Раздел центра доступа",
+        onchange:event => { location.hash = url("iam", event.currentTarget.value); }
+    }, sections.map(([key,[label,list]]) => h("option", {value:key, selected:key === tab},
+        key === "audit" ? label : label + " · " + list.length)));
+    const nav = h("nav", {class: "iam-tabs", "aria-label": "Управление доступом"}, compact,
+        sections.map(([key, [label, list]]) => h("a", {href: url("iam", key),
             "aria-current": key === tab ? "page" : null}, label, key !== "audit" && h("span", {}, list.length))));
-    const list = h("div", {class: "iam-list"});
-    const search = h("input", {class: "standalone", type: "search", "aria-label": "Поиск", placeholder: "Поиск по списку"});
+    const apps = tab === "applications";
+    const list = h("div", {class:apps ? "iam-app-list" : "iam-list"});
+    const search = h("input", {class: "standalone", type: "search", "aria-label": "Поиск",
+        placeholder:apps ? "Приложение или группа" : "Поиск по списку"});
     const rows = items.map(item => render(data, item, tab));
+    const index = rows.map(row => {
+        if (!apps) return row.textContent.toLocaleLowerCase();
+        return Array.from(row.children).filter(child => child.tagName !== "FOOTER")
+            .map(child => child.textContent).join(" ").toLocaleLowerCase();
+    });
     function update() {
         const query = search.value.toLocaleLowerCase().trim();
-        const matching = rows.filter(row => row.textContent.toLocaleLowerCase().includes(query));
+        const matching = rows.filter((row, i) => index[i].includes(query));
         list.replaceChildren(...(matching.length ? matching : [empty(query ? "Нет совпадений" : "Список пуст")]));
     }
     search.addEventListener("input", update);
@@ -483,10 +512,16 @@ export async function iamPage(tab) {
         setTimeout(poll, 9000);
     }
     return [sectionHead("Центр доступа", null, actions(
+        h("a", {href:url("guide","access"), class:"btn small"}, "Сравнить права"),
+        !data.delegation && act("Направления задач", directionManager, "small"),
+        tab === "applications" ? act("Подключить приложение", () => appDialog(data, save), "primary", "plus") :
         tab === "services" ? act("Создать учётку", () => editService(data), "primary", "plus") :
             [!data.delegation && act("Новая группа", () => editGroup(data), "", "plus"),
              (!data.delegation || data.delegation.invite) && act("Пригласить", () => invite(data), "primary", "user") ])),
         statusLine(data), data.failure && h("p", {class: "alert"}, data.failure),
-        nav, h("section", {class: "panel iam-panel"},
-            h("div", {class: "panel-head"}, h("h2", {}, name), search), hint && muted(hint), list)];
+        nav, apps ? h("section", {class:"iam-catalog", "aria-label":name},
+            h("div", {class:"iam-app-toolbar"}, search,
+                h("a", {href:url("guide","access-apps")}, icon("help"), "Как настроить доступ")), list)
+            : h("section", {class: "panel iam-panel"},
+                h("div", {class: "panel-head"}, h("h2", {}, name), search), hint && muted(hint), list)];
 }

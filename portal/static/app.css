@@ -1451,6 +1451,31 @@ time,.numeric {
   margin:.7rem 0
 }
 
+.switch-screen {
+  display:grid;
+  min-height:100dvh;
+  place-items:center;
+  padding:1rem;
+  background:var(--nav)
+}
+
+.switch-screen main {
+  width:min(100%, 32rem);
+  padding:clamp(1.25rem,5vw,2.25rem);
+  background:var(--white);
+  border-radius:var(--r);
+  border-top:.3rem solid var(--lime)
+}
+
+.switch-screen h1 {font-size:1.8rem; margin:1.25rem 0 .6rem}
+.switch-screen h2 {font-size:1.1rem; margin:0}
+.switch-screen p {line-height:1.5; color:var(--muted); margin:.5rem 0 1rem}
+.switch-screen .fallback {font-size:.88rem; margin:.85rem 0 0}
+.switch-screen .switch-home {font-size:.9rem; font-weight:600}
+.switch-screen section {border-top:1px solid var(--line); padding-top:1.2rem; margin-top:1.2rem}
+.switch-screen section .btn {width:100%; min-height:44px}
+.switch-screen form {display:flex; flex-wrap:wrap; gap:.5rem}
+
 .login-footer {
   font-size:.82rem;
   color:#c9d4cc

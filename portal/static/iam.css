@@ -22,8 +22,10 @@
 .iam-status.problem i {background: var(--red); box-shadow: 0 0 0 4px #f5e3df}
 .iam-status.queued i {background: #94651f; box-shadow: 0 0 0 4px #f5ecdb}
 .iam-status button {margin-left: auto}
+.page-head:has(+ .iam-status) {flex-wrap:wrap;gap:.8rem}
+.iam-tabs select {display:none}
 .iam-tabs {
-  gap: 1.4rem;
+  gap: .2rem 1.4rem;
   flex-wrap: wrap;
   margin: 0 0 1.2rem;
   border-bottom: 1px solid #c8d6d3;
@@ -131,11 +133,138 @@
   .iam-row > :nth-child(2) {grid-column: 1 / -1}
 }
 @media (max-width: 680px) {
-  .iam-tabs {gap: .35rem 1rem}
-  .iam-tabs a {font-size: .86rem; gap: .35rem}
+  .iam-tabs {margin-bottom:.7rem;border:0}
+  .iam-tabs select {display:block;width:100%;font-weight:650;font-size:1rem;
+    color:var(--ink);background-color:var(--white);border:1px solid var(--line);border-radius:.6rem;padding:.65rem}
+  .iam-tabs select ~ a {display:none}
+  .iam-status small {order:1;flex-basis:100%}
   .iam-row {padding: .9rem}
   .iam-avatar {display: none}
   .iam-grant {grid-template-columns: 1fr}
   .iam-panel input {width: 100%}
   .iam-status {gap: .5rem}
+}
+
+.check-copy {display:block; line-height:1.4; min-width:0; overflow-wrap:anywhere}
+.check-copy small, .iam-grant small {display:block; font-size:.84rem; font-weight:400; line-height:1.45; color:var(--muted); margin-top:.2rem}
+.check:has(.check-copy) {align-items:flex-start; padding-block:.42rem}
+.check:has(.check-copy) input {margin-top:.25rem; flex:none}
+.iam-categories {display:grid;gap:.4rem;margin:.8rem 0;grid-template-columns:minmax(0,1fr)}
+.iam-categories details,.iam-help {border:1px solid var(--line);border-radius:.55rem;min-width:0}
+.iam-categories summary,.iam-help summary {padding:.6rem .75rem;cursor:pointer;font-weight:600}
+.iam-categories .iam-badge {margin-left:.35rem;font-variant-numeric:tabular-nums}
+.iam-categories h4,.iam-help h4,.iam-application h4 {font-size:.85rem;font-weight:600;margin:.45rem 0 .1rem;color:var(--muted)}
+.iam-categories .checks,.iam-operations .checks,.checks:has(>.permission-row) {
+  display:grid;grid-template-columns:repeat(auto-fit,minmax(min(14rem,100%),1fr));
+  max-height:none;gap:.24rem .55rem
+}
+.iam-categories .checks,.iam-help .checks,.iam-app-group>.permission-row {margin:0 .55rem .55rem}
+.iam-app-group>.field {margin:.25rem .55rem 0}
+.iam-app-group .field .checks {margin-inline:0}
+.iam-app-group:has(.permission-row input:checked)>summary,.iam-categories details[open]>summary {color:var(--teal)}
+.iam-categories input.standalone {width:100%}
+.iam-roles .field>.checks:has(.permission-row) {max-height:none}
+.iam-roles>.iam-matrix {padding:0;border:0;margin-top:.8rem}
+.iam-roles .iam-operations {margin-top:.6rem}
+.iam-help h4 {padding:.25rem .75rem}
+.permission-row {
+  display:flex;align-items:stretch;min-width:0;position:relative;border:1px solid transparent;
+  overflow-wrap:anywhere;border-radius:.45rem;font-size:.875rem;line-height:1.3
+}
+.permission-row:has(input:checked) {background:color-mix(in srgb,var(--teal) 10%,var(--white))}
+.permission-row:hover,.permission-row:focus-within {border-color:var(--teal)}
+.permission-row>.check,.permission-row>span:first-child {
+  min-width:0;flex:1;display:flex;align-items:center;font-weight:500;
+  padding:.35rem .15rem .35rem .45rem;gap:.45rem;color:var(--ink);line-height:1.3
+}
+.permission-row>.check {cursor:pointer;border:0}
+.permission-row>select {width:100%;min-width:0;flex:1}
+.iam-grant .permission-row {align-items:center}
+.iam-grant .permission-row:has(>select) {padding:0}
+.iam-roles .field>.permission-row>span:first-child {padding-left:0;font-weight:600}
+.iam-roles .permission-row .check,.permission-row .check,.iam-roles .permission-row .check:has(:checked),
+[data-theme=dark] .permission-row>.check:has(input) {background:transparent}
+.permission-info {
+  display:inline-flex;align-items:center;justify-content:center;flex:none;
+  min-width:1.85rem;min-height:1.9rem;cursor:help;color:var(--muted);
+  background:transparent;border:0;padding:.35rem;border-radius:.4rem
+}
+.permission-info .ico {height:.95rem;width:.95rem}
+.permission-info:is(:focus-visible,:hover,[aria-expanded=true]) {color:var(--teal);background:var(--paper)}
+.permission-tip {
+  position:fixed;z-index:60;width:max-content;max-width:min(21rem,calc(100vw - 20px));max-height:45dvh;
+  overflow:auto;padding:.7rem .85rem;border:1px solid #566e77;border-radius:.6rem;
+  box-shadow:0 5px 18px #0c223438;background:#19333f;color:white;font-size:.86rem;
+  font-weight:400;line-height:1.5;white-space:normal;text-align:left
+}
+.iam-catalog {min-width:0}
+.iam-app-toolbar,.iam-app-toolbar a,.iam-application header,.app-status,.app-groups,.app-manage {
+  display:flex;align-items:center;gap:.6rem
+}
+.iam-app-toolbar {justify-content:space-between;flex-wrap:wrap;margin-bottom:1rem}
+.iam-app-toolbar a {gap:.35rem;text-decoration:none;font-weight:550;font-size:.9rem}
+.iam-app-toolbar a:hover {text-decoration:underline}
+.iam-app-toolbar .ico {width:1rem;height:1rem}
+.iam-app-toolbar .standalone {width:min(23rem,100%)}
+.iam-app-list {display:grid;grid-template-columns:repeat(auto-fill,minmax(min(26rem,100%),1fr));gap:1.1rem}
+.iam-application {
+  display:flex;flex-direction:column;gap:.85rem;padding:1.2rem;min-width:0;
+  background:var(--white);border:1px solid var(--line);border-radius:var(--r);
+  box-shadow:var(--shadow);overflow-wrap:anywhere
+}
+.iam-application header {gap:.8rem;flex-wrap:wrap}
+.iam-application header>div {flex:1 1 9.5rem;min-width:0}
+.iam-application h3 {font-size:1.08rem;line-height:1.25;margin:0 0 .15rem}
+.iam-application small {font-size:.83rem;color:var(--muted)}
+.iam-application p {line-height:1.5;font-size:.915rem;color:var(--muted);margin:0}
+.app-symbol {
+  display:grid;place-items:center;background:var(--paper);color:var(--teal);
+  width:2.8rem;height:2.8rem;border-radius:.8rem;flex:none
+}
+.app-symbol .ico {width:1.55rem;height:1.55rem}
+.app-symbol.equipment {background:#ffedd7;color:#a6490a}
+.app-symbol.print {background:#def5e9;color:#196946}
+[data-theme=dark] .app-symbol.equipment {background:#4a3528;color:#ffc188}
+[data-theme=dark] .app-symbol.print {background:#203e35;color:#94e1b0}
+.app-status {font-size:.8rem;font-weight:550;color:var(--green);gap:.35rem}
+.app-status::before {content:"";width:.47rem;height:.47rem;border-radius:50%;background:#359063}
+.app-status.off {color:var(--muted)}
+.app-status.off::before {background:currentColor}
+.app-operations {font-size:.88rem}
+.app-operations summary {cursor:pointer;font-weight:600;color:var(--teal)}
+.app-operations dl {margin:0}
+.app-operations dt {font-weight:600;margin-top:.55rem}
+.app-operations dd {color:var(--muted);margin:.18rem 0}
+.app-access {margin-bottom:.4rem}
+.iam-application h4 {margin:0 0 .55rem;color:var(--ink)}
+.app-groups,.app-manage {flex-wrap:wrap;gap:.4rem}
+.app-groups button {
+  border:1px solid var(--line);border-radius:.45rem;background:var(--paper);
+  color:var(--ink);cursor:pointer;padding:.35rem .55rem;font-size:.82rem;
+  min-width:0;overflow-wrap:anywhere;text-align:left
+}
+.app-groups button:hover,.app-groups button:focus-visible {border-color:var(--teal);color:var(--teal)}
+.iam-application footer {
+  display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.6rem;align-items:stretch;
+  margin-top:auto;padding-top:.85rem;border-top:1px solid var(--line)
+}
+.iam-application select {
+  width:100%;min-width:0;color:var(--ink);font-size:.89rem;padding:.5rem .6rem;
+  border-radius:.55rem;background:var(--white);border:1px solid var(--line);cursor:pointer
+}
+.iam-application footer>.btn {padding-inline:.9rem;min-height:2.4rem}
+.app-manage {grid-column:1/-1;justify-content:space-between}
+@media(max-width:650px) {
+  .iam-application {padding:1rem}
+  .iam-application header {gap:.6rem}
+  .iam-application header>div {flex-basis:8rem}
+  .iam-application footer {grid-template-columns:minmax(0,1fr)}
+  .iam-application select,.iam-application footer>.btn {min-height:2.75rem;font-size:1rem}
+  .iam-app-toolbar .standalone {width:100%}
+  .iam-roles {padding:.75rem}
+  .iam-categories summary,.iam-help summary {padding:.6rem}
+}
+@media(pointer:coarse) {
+  .permission-info {min-width:2.6rem;min-height:2.65rem}
+  .app-groups button {min-height:2.35rem}
 }

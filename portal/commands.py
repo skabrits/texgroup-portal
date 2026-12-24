@@ -17,12 +17,14 @@ def token(s,a,p):
         return {"id":p["id"],"status":"revoked"}
     ops=p.get("operations",[])
     kinds=p.get("entities",[])
-    dirs=directions(p.get("directions",[]))
+    dirs=p.get("directions",[])
+    require(isinstance(dirs,list) and all(isinstance(d,str) for d in dirs), "Проверьте направления")
     require(isinstance(ops,list) and set(ops)<=a.operations()-{"token.create","token.revoke","telegram.link","telegram.unlink"} and set(ops)<=set(ACTIONS)|{"source.code"},
         "Ключ не может получить эти операции",403)
     require(isinstance(kinds,list) and kinds and set(kinds)<=KINDS-{"tokens","jobs"},"Некорректные сущности ключа")
     require(all(a.group_allows(k) for k in kinds),"Группы запрещают доступ к выбранным разделам",403)
-    require(not dirs or set(dirs)<=a.directions(),"Область ключа выходит за направления владельца",403)
+    from .workspace import task_choices
+    require(not dirs or set(dirs)<=a.directions().union(task_choices(s,a)),"Область ключа выходит за направления владельца",403)
     raw=secrets.token_urlsafe(40)
     key=uid()
     scopes={"operations":ops,"entities":kinds,"directions":dirs}
@@ -43,8 +45,17 @@ def publish(s,a,op,row):
             if t.trigger!=op or not project: continue
             key=f"operation:{op}:{ident}:{version}:{t.key}"
             if s.one("SELECT reference FROM receipts WHERE domain='template' AND reference=?",(key,)): continue
-            s.put("tasks",dict(description="",assignees=[],equipment=[],priority=t.priority,start=None,end=None,checklist=[],subtasks=[],comments=[],links=[],template=t.key),
-                title=t.title.format(title=row["title"]),project=project,owner=a.id,directions=t.directions or row["directions"],status="todo")
+            data = dict(description="", assignees=[], equipment=[], priority=t.priority, start=None, end=None,
+                        checklist=[], subtasks=[], comments=[], links=[], template=t.key)
+            target_dirs = t.directions or row["directions"]
+            if row["kind"] == "tasks":
+                # A template may quote the parent title. Keep its restricted audience.
+                if row.get("visibility") == "groups":
+                    data.update(visibility="groups", visibility_groups=row["visibility_groups"])
+                elif any(d.startswith("internal-") for d in row["directions"]):
+                    target_dirs = row["directions"]
+            s.put("tasks", data, title=t.title.format(title=row["title"]), project=project,
+                  owner=a.id, directions=target_dirs, status="todo")
             s.run("INSERT INTO receipts VALUES('template',?,?)",(key,"{}"))
         for key,sub in cfg().webhooks.items():
             if op in sub.events and row["kind"] in sub.entities:

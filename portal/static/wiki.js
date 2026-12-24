@@ -1,9 +1,10 @@
 import { session, h, link, url, nav, api, icon, field, grid, act, actions, asyncButton,
     modal, formDialog, notice, refresh, when, empty } from "./ui.js";
+import {drivePicker} from "./drive.js";
 import { richText } from "./markdown.js";
 
-const topics = {
-    board: "tasks", tasks: "tasks", timeline: "planning", equipment: "qr", rooms: "catalog",
+export const topics = {
+    drive: "drive-files", support: "task-visibility", board: "task-visibility", tasks: "task-visibility", timeline: "planning", equipment: "qr", rooms: "catalog",
     bookings: "reserve", movements: "inventory", requests: "request", calendar: "organizing",
     messages: "discuss", events: "organizing", series: "rehearsal", archive: "rehearsal",
     documents: "finance", purchases: "finance", compensations: "finance", profile: "telegram",
@@ -108,6 +109,7 @@ function pageEditor(space, data, index, create, previous = null) {
         act("Жирный", () => insert("**", "**", "Текст"), "small"),
         act("Список", () => insert("\n- ", "\n", "Пункт"), "small"),
         act("Ссылка", () => insert("[", "](https://)", "Название"), "small"),
+        drivePicker(route => insert("[", "](" + route + ")", "Открыть материал")),
         act("Код", () => insert("\n```\n", "\n```\n", "Код"), "small"));
     const preview = h("div", {class:"wiki-preview", hidden:true});
     const toggle = act("Предпросмотр", () => {

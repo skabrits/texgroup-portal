@@ -1,5 +1,5 @@
 from datetime import datetime
-from . import stock, links
+from . import stock, links, transfers
 from .access import can_read, readable, source_access, from_row
 from .config import cfg
 from .db import require, uid, now, epoch, pack
@@ -163,8 +163,23 @@ def templates(s,a,v,trigger,ev,old=None):
             title=title,project=project,owner=a.id,directions=t.directions or v["directions"],status="todo")
         s.snapshot(created,a.id)
     docs=[d for d in s.all("documents",project) if d.get("current",True) and linked(s,d,ev)]
+    planned = {b["item"]: b for b in s.all("bookings", project)
+               if b.get("event_id") == ev["id"] and b["status"] in stock.ACTIVE}
+
+    def paperwork(item):
+        if item["category"] != "dean":
+            return True
+        booking = planned.get(item["id"], {})
+        if ev.get("room") in transfers.storage_rooms(item, booking):
+            return False
+        places = {item["unit_state"][key]["place"] for key in booking.get("instances", [])
+                  if key in item.get("unit_state", {})}
+        if not places:
+            places = {k for k, qty in item.get("locations", {}).items() if qty}
+        return any(transfers.between(s, place.partition("|")[0], ev.get("room")) for place in places)
+
     for t in cfg().document_templates:
-        matches=[i for i in items if i["category"] in t.categories]
+        matches = [i for i in items if i["category"] in t.categories and paperwork(i)]
         if not matches: continue
         chosen=dict(v,equipment=", ".join(i["title"] for i in matches))
         text=t.text.format_map(chosen)

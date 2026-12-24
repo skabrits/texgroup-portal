@@ -115,3 +115,19 @@ def project_links(s):
                     s.snapshot(s.update(req,status="superseded",reason="Мероприятие в архиве"),actor.id)
     # A schema upgrade must not trigger configured external deliveries.
     s.dirty=False
+
+
+def internal_loans(s):
+    """The old dean policy created mandatory holds even for ordinary use."""
+    for b in s.all("bookings"):
+        if b.get("policy") != "dean" or b["status"] not in stock.ACTIVE | {"suspended"}:
+            continue
+        item = s.get(b["item"], "equipment", False)
+        if not item or item.get("category") != "dean" or item.get("source"):
+            continue
+        changes = {"policy":"none"}
+        state = "prior_status" if b["status"] == "suspended" else "status"
+        if b.get(state) == "awaiting" and b.get("approval") == "pending" and "assessment" not in b:
+            changes.update(approval="confirmed", **{state:"reserved"})
+        s.update(b, **changes)
+        s.audit("migration", "stock.internal_use", b["id"], changes)

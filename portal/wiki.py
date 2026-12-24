@@ -42,16 +42,33 @@ def save_snapshot(s, page):
     s.snapshot({**page, "id": "wiki:" + page["id"]}, page["editor"])
 
 
-def seed(s):
+def update_pages(s):
+    """New and previously shipped articles follow the release until someone edits them."""
     for space, home in HOME.items():
         path = Path(__file__).with_name("handbook") / (space + ".yaml")
         pages = yaml.safe_load(path.read_text(encoding="utf-8"))
         assert pages[0]["id"] == home
         for index, page in enumerate(pages):
-            s.run("""INSERT INTO wiki_pages (id,space,parent,title,body,position,version,editor,updated)
-                     VALUES (?,?,?,?,?,?,1,'',?)""",
-                  (page["id"], space, page.get("parent"), page["title"], page["body"], index, now()))
-            save_snapshot(s, s.one("SELECT * FROM wiki_pages WHERE id=?", (page["id"],)))
+            key = page["id"]
+            old = s.one("SELECT * FROM wiki_pages WHERE id=?", (key,))
+            if old:
+                if old["space"] != space or old["editor"]:
+                    continue
+                if old["title"] == page["title"] and old["body"] == page["body"]:
+                    continue
+                # A local import or direct database change may not have set an editor.
+                target = "wiki:" + key
+                original = s.one("SELECT data_json FROM history WHERE target=? AND version=? AND actor=''",
+                                 (target, old["version"]))
+                if not original or json.loads(original["data_json"]) != {**old, "id": target}:
+                    continue
+                s.run("UPDATE wiki_pages SET title=?,body=?,version=version+1,updated=? WHERE id=?",
+                      (page["title"], page["body"], now(), key))
+            else:
+                s.run("""INSERT INTO wiki_pages (id,space,parent,title,body,position,version,editor,updated)
+                         VALUES (?,?,?,?,?,?,1,'',?)""",
+                      (key, space, page.get("parent"), page["title"], page["body"], index, now()))
+            save_snapshot(s, s.one("SELECT * FROM wiki_pages WHERE id=?", (key,)))
 
 
 def get_page(s, space, ident):

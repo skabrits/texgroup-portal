@@ -5,6 +5,21 @@ from tests.test_portal import PortalFixture
 
 
 class WorkspaceTests(PortalFixture):
+    def test_existing_portal_gets_guides_once(self):
+        with transaction() as s:
+            for key in ("team-invite", "switch-account"):
+                s.run("DELETE FROM history WHERE target=?", ("wiki:" + key,))
+                s.run("DELETE FROM wiki_pages WHERE id=?", (key,))
+        migrate()
+        with transaction() as s:
+            self.assertTrue(s.one("SELECT id FROM wiki_pages WHERE id='team-invite'"))
+            s.run("UPDATE wiki_pages SET body='Редакция команды' WHERE id='switch-account'")
+        migrate()
+        with transaction() as s:
+            article = s.one("SELECT body FROM wiki_pages WHERE id='switch-account'")
+            self.assertEqual(article["body"], "Редакция команды")
+            self.assertEqual(len(s.rows("SELECT * FROM history WHERE target='wiki:team-invite'")), 1)
+
     def test_links_open_after_sign_in(self):
         client = self.browsers["chief"]
         for route in ("guide/tasks", "dev", "board", "tour/tasks", "tasks"):

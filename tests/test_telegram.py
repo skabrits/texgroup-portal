@@ -188,6 +188,31 @@ class TelegramCase(PortalFixture):
         with transaction(False) as s:
             self.assertTrue(s.one("SELECT * FROM outbox WHERE kind='compensation' AND status='failed'"))
 
+    @patch.dict(os.environ, TELEGRAM_UPDATES="polling", TELEGRAM_ENABLED="1")
+    def test_proxy_disconnect_reduces_wait_without_advancing_offset(self):
+        calls = []
+        replies = iter([81, httpx.RemoteProtocolError("SECRET"), httpx.ReadTimeout("SECRET"),
+                        81, 82, telegram_poll.PollError("429", 92), KeyboardInterrupt()])
+
+        def poll(offset, timeout):
+            calls.append((offset, timeout))
+            result = next(replies)
+            if isinstance(result, BaseException):
+                raise result
+            return result
+
+        with (
+            patch.object(telegram_poll, "HEARTBEAT", Path(self.tmp.name) / "poll"),
+            patch.object(telegram_poll, "receive", poll),
+            patch.object(telegram_poll.time, "sleep") as pause,
+            patch("builtins.print") as messages,
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            telegram_poll.serve()
+        self.assertEqual(calls, [(None, 5), (81, 5), (81, 1), (81, 0), (81, 0), (82, 0), (82, 0)])
+        self.assertEqual([call.args[0] for call in pause.call_args_list], [2, 2, 3, 92])
+        self.assertNotIn("SECRET", str(messages.call_args_list))
+
     @patch.dict(os.environ, {"TELEGRAM_UPDATES": "polling"})
     def test_poll_commits_then_acknowledges_and_replays_safely(self):
         update = {"update_id": 1000, **self.private_message("sound", "/join")}

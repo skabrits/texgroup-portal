@@ -3,7 +3,7 @@ from fastapi.openapi.utils import get_openapi
 
 REQUEST="title description contacts room start end setup_start teardown_end directions equipment note readers"
 ITEM="title category tracking unit room shelf qty inventory visible links condition responsible owner_type owner_id owner_name private_note"
-TASK="title description project status priority directions assignees equipment start end checklist subtasks links"
+TASK="title description project status priority visibility visibility_groups directions assignees equipment start end checklist subtasks links"
 SOURCE="title adapter entities operations directions visibility room impact url interval_minutes config slot"
 FIELDS={
     "series.create":"id timezone years_ahead through_year leap_day","series.generate":"id year","series.skip":"id year",
@@ -16,14 +16,14 @@ FIELDS={
     "stock.take":"item version qty instance place booking","stock.ask":"item version qty instance place",
     "stock.deliver":"room event loans","stock.collect":"id version place instance qty",
     "stock.give_back":"id version room loans","stock.withdraw":"id version",
-    "room.save":"id title visible warehouse","calendar.block":"title directions room start end","calendar.unblock":"id",
+    "room.save":"id title visible warehouse building","calendar.block":"title directions room start end","calendar.unblock":"id",
     "task.save":"id "+TASK,"task.comment":"id text","document.save":"id text status","event.archive":"id","event.restore":"id","event.delete":"id",
     "purchase.save":"id title amount currency date category buyer project task need_comp lines","purchase.receive":"id line qty room shelf item new reference",
     "purchase.correct":"id line qty room shelf item reference","compensation.create":"title purchases","compensation.send":"id version recipient_id",
     "source.save":"id "+SOURCE,"source.activate":"id","source.test":"id","source.preview":"id","source.sync":"id full",
     "external.convert":"id room directions note","external.note":"id note local_links","token.create":"name operations entities directions",
     "token.revoke":"id","telegram.link":"","telegram.unlink":"","job.retry":"id confirm","job.resolve":"id external_id","calendar.export":"id source_id"}
-ARRAYS={"directions","assignees","entities","purchases","files","operations","links","local_links","readers"}
+ARRAYS={"visibility_groups","directions","assignees","entities","purchases","files","operations","links","local_links","readers"}
 BOOLS={"follow_event","visible","warehouse","need_comp","new","confirm","as_team","full","enabled"}
 REQ={
  "stock.take":"version","stock.ask":"item version","stock.give_back":"id version","stock.withdraw":"id version",
@@ -44,6 +44,8 @@ DEFAULT={"year":2032,"id":"RECORD_ID","title":"Лекция физфака","roo
 
 
 def prop(k,action):
+    if action == "task.save" and k == "visibility":
+        return {"type":"string", "enum":["directions","groups"], "default":"directions"}
     if k=="owner_type": return {"type":"string","enum":["person","texgroup","other"],
         "description":"Для личного оборудования укажите person и owner_id. Для имущества организации выберите texgroup."}
     if action=="stock.consent" and k=="status": return {"type":"string","enum":["confirmed","unavailable","pending"]}
@@ -78,7 +80,7 @@ def install(app,actions):
         for path,endpoints in doc["paths"].items():
             if path.startswith("/api/v1/") and path!="/api/v1/public":
                 for obj in endpoints.values():
-                    obj["security"] = [{"Session": []}] if path.startswith("/api/v1/wiki/") else [{"ApiToken": []}, {"Session": []}]
+                    obj["security"] = [{"Session": []}] if path.startswith(("/api/v1/wiki/", "/api/v1/help/", "/api/v1/forms", "/api/v1/agent/", "/api/v1/qr-print/")) else [{"ApiToken": []}, {"Session": []}]
         for action in actions:
             op=doc["paths"]["/api/v1/commands/"+action]["post"]
             fields=FIELDS[action].split()
@@ -91,7 +93,7 @@ def install(app,actions):
             if action == "task.save":
                 shape.pop("required")
                 shape["oneOf"] = [{"required":["title"], "not":{"required":["id"]}}, {"required":["id","version"]}]
-                op["description"] = "Новая задача требует title. Для переноса на доске отправьте id, version и status."
+                op["description"] = "Новая задача требует title. Для переноса на доске отправьте id, version и status. При visibility=groups укажите непустой массив visibility_groups с идентификаторами IAM."
             if action=="stock.consent": example["status"]="confirmed"
             if action == "stock.take":
                 shape["oneOf"] = [{"required":["item"]}, {"required":["booking"]}]

@@ -5,13 +5,14 @@ import os
 import re
 import uuid
 
-from . import permissions
+from . import permissions, registry, access_help
 from .config import cfg, demo, enabled
 from .db import digest, epoch, now, pack, require, uid
 
 ADMIN = "portal:iam-admin"
 MEMBER = "portal:member"
 WAITING = "portal:waiting"
+GROUP_ID = permissions.LIMIT + "member/"
 DELEGATE = permissions.LIMIT + "pending/"
 PENDING_ACTIONS = {"invite": "Приглашать", "membership": "Менять группы до входа", "access": "Отзывать приглашения"}
 PROVIDERS = ("Google", "Mail.ru")
@@ -32,7 +33,7 @@ def invitation_source(email, selected):
     return selected
 
 
-def roles():
+def roles(applications=None):
     auth = cfg().auth
     result = {
         auth.organiser_group: "Организатор",
@@ -42,6 +43,7 @@ def roles():
         auth.finance_group: "Закупки",
         auth.integrations_group: "Интеграции",
         auth.chief_group: "Глава техгруппы",
+        **registry.labels(registry.catalog(None) if applications is None else applications),
         permissions.GUIDE_EDITOR: "Инструкции · редактор",
         permissions.DEV_READER: "Разработчикам · чтение",
         permissions.DEV_EDITOR: "Разработчикам · редактор",
@@ -84,6 +86,7 @@ def assignable(groups):
 def human_grants(state, ids):
     grants = permissions.grants(state, ids)
     desired, published = state["desired"]["groups"], state["published"]["groups"]
+    grants.update(GROUP_ID + key for key in ids if key in desired and key in published)
     eligible = assignable(desired) & assignable(published)
     for key in ids:
         want = desired.get(key, {}).get("delegation", {})
@@ -222,7 +225,7 @@ def demo_state(s):
     initialize(s, "demo", dict(people=people, groups=groups, collections=collections), observed)
 
 
-def pending_view(state, scopes):
+def pending_view(state, scopes, applications):
     targets = set().union(*scopes.values())
     groups = {k: v for k, v in state["desired"]["groups"].items() if k in targets}
     people = {}
@@ -237,7 +240,7 @@ def pending_view(state, scopes):
             "observed": {"people": {k: {"vw_groups": observed["people"].get(k, {}).get("vw_groups", [])}
                                     for k in people},
                          "groups": {k: {"vw": observed["groups"].get(k, {}).get("vw")} for k in groups}},
-            "events": [], "services": {}, "roles": roles(), "operation_sections": permissions.GROUP_SECTIONS,
+            "events": [], "services": {}, "roles": roles(applications), "operation_sections": permissions.GROUP_SECTIONS,
             "provider_domains": PROVIDER_DOMAINS, "providers": PROVIDERS, "demo": demo(),
             "revision": state["revision"], "completed": state["completed"], "checked": state["checked"],
             "failure": "Обратитесь к администратору доступа" if state["failure"] else "", "now": epoch()}
@@ -248,10 +251,11 @@ def view(s, actor=None):
         demo_state(s)
     state = load(s)
     require(state, "Выполните план импорта и активацию на сервере", 503)
+    applications = registry.catalog(s)
     if actor and not is_admin(actor):
         scopes = delegation(actor)
         require(scopes, "Требуется доступ к приглашениям", 403)
-        return pending_view(state, scopes)
+        return pending_view(state, scopes, applications)
     log = s.rows("""SELECT e.stamp, e.action, e.label, e.revision, e.detail, p.name AS actor
                     FROM iam_events e LEFT JOIN principals p ON p.id=e.actor
                     ORDER BY e.stamp DESC, e.revision DESC LIMIT 60""")
@@ -268,14 +272,16 @@ def view(s, actor=None):
                                "operations": detail.get("operations"), "resources": detail.get("resources"),
                                "delegation": {act: [policy["groups"][k]["name"] for k in keys]
                                               for act, keys in (detail.get("delegation") or {}).items()}}
-    return {**state["desired"], "observed": state["observed"], "roles": roles(), "events": log,
+    titles = roles(applications)
+    return {**state["desired"], "observed": state["observed"], "roles": titles, "events": log,
+            "applications": applications, "explanations": access_help.catalog(titles, applications),
             "assignable": sorted(assignable(policy["groups"])), "pending_actions": PENDING_ACTIONS,
             "operation_sections": permissions.GROUP_SECTIONS,
             "role_resources": {k: sorted(v) for k, v in permissions.resource_bundles().items()},
             "personal_resources": sorted(permissions.resources([])),
             "action_kind": permissions.ACTION_KIND,
             "role_operations": {k: sorted(v) for k, v in permissions.bundles().items()},
-            "personal_operations": sorted(permissions.PERSONAL),
+            "personal_operations": sorted(permissions.PERSONAL.union(permissions.AGENT_OPERATIONS)),
             "provider_domains": PROVIDER_DOMAINS, "providers": PROVIDERS,
             "revision": state["revision"], "completed": state["completed"], "demo": demo(),
             "checked": state["checked"], "failure": state["failure"], "now": epoch()}
@@ -308,7 +314,7 @@ def name_field(data):
     return value.strip()
 
 
-def change(policy, observed, action, data):
+def change(policy, observed, action, data, *, applications=None):
     groups, people, collections = policy["groups"], policy["people"], policy["collections"]
     fields = {"group": {"id", "name", "roles", "people", "collections", "operations", "resources", "delegation"},
               "alias": {"id", "name"}, "invite": {"email", "source", "groups"},
@@ -326,7 +332,8 @@ def change(policy, observed, action, data):
                     all(g["name"].casefold() != name.casefold() for g in groups.values()),
                     "Название занято или зарезервировано")
             key = str(uuid.uuid4())
-        selected = selection(data.get("roles"), roles())
+        selected = selection(data.get("roles"), roles(applications))
+        registry.validate_assignment(selected, applications or {})
         resources = data.get("resources", groups.get(key, {}).get("resources"))
         operations = data.get("operations", groups.get(key, {}).get("operations"))
         delegated = data.get("delegation", groups.get(key, {}).get("delegation", {}))
@@ -407,7 +414,7 @@ def submit(s, actor, action, data, revision, key):
     if not admin:
         check_delegated(state, scopes, action, data)
     policy = copy.deepcopy(state["desired"])
-    label = change(policy, state["observed"], action, data)
+    label = change(policy, state["observed"], action, data, applications=registry.catalog(s))
     require(policy != state["desired"], "Изменений нет")
     revision += 1
     s.run("UPDATE iam_state SET revision=?,desired=? WHERE id=1", (revision, pack(policy)))

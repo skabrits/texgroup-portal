@@ -1,0 +1,36 @@
+{
+  "services": {
+    "assistant": {
+      "image": "skabrits/texgroup-assistant:qwen35-4b-sm61-v1",
+      "environment": {
+        "AGENT_CONTEXT": "16384"
+      },
+      "healthcheck": {
+        "test": [
+          "CMD",
+          "curl",
+          "-fsS",
+          "--max-time",
+          "4",
+          "http://127.0.0.1:11434/health"
+        ]
+      }
+    },
+    "agent": {
+      "image": "skabrits/texgroup-agent:1.6.1",
+      "environment": {
+        "AGENT_BACKEND": "llama",
+        "AGENT_CONTEXT": "16384",
+        "AGENT_MODEL": "qwen3.5:4b-q4_K_M",
+        "AGENT_THINK_BUDGET": "512"
+      }
+    },
+    "web": {
+      "environment": {
+        "AGENT_BACKEND": "llama",
+        "AGENT_CONTEXT": "16384",
+        "AGENT_MODEL": "qwen3.5:4b-q4_K_M"
+      }
+    }
+  }
+}

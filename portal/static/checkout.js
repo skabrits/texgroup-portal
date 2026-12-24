@@ -1,6 +1,6 @@
 import {
     session, act, actions, api, asyncButton, can, closeDialog, command, field, firstName, formDialog, getName,
-    grid, h, isExternal, link, modal, nonce, notice, panel, records, refresh, when
+    grid, h, isExternal, link, modal, nonce, notice, orderButton, panel, records, refresh, when
 } from "./ui.js";
 import { equipmentRoute, openScanner, roomRoute, tagNumber } from "./equipment-qr.js";
 
@@ -102,8 +102,19 @@ export function deliverButton(bookings, rooms, destination = null) {
         });
         const target = () => targets.find(r => r.id === room.read());
         const eventBox = h("div");
+        const paperwork = h("div", {class:"transfer-draft"});
+        const buildings = new Map(rooms.map(r => [r.id, r.building]));
         let event;
         function updateEvents() {
+            const dest = target()?.building;
+            const marked = rows.filter(b => dest && !b.order_returns?.includes(room.read()) &&
+                b.order_origins?.some(id => buildings.get(id) && buildings.get(id) !== dest));
+            paperwork.hidden = !marked.length;
+            paperwork.replaceChildren();
+            if (marked.length) {
+                paperwork.append(h("span", {}, "Между зданиями · ",
+                    marked.map(firstName).join(", ")), orderButton(marked.map(b => b.id), room.read()));
+            }
             if (target()?.warehouse) {
                 eventBox.replaceChildren(h("p", {class:"muted"}, "Все вещи из списка вернутся на хранение."));
                 return;
@@ -120,7 +131,7 @@ export function deliverButton(bookings, rooms, destination = null) {
         room.control.addEventListener("change", updateEvents);
         updateEvents();
         if (destination) room.control.disabled = true;
-        formDialog(destination?.warehouse ? "Возврат на склад" : "Перенести оборудование", [room.el, eventBox, summary(rows)],
+        formDialog(destination?.warehouse ? "Возврат на склад" : "Перенести оборудование", [room.el, paperwork, eventBox, summary(rows)],
             key => command(destinationAction(target()), {room:room.read(), loans:snapshot(rows),
                 event:target().warehouse ? undefined : event.read()}, key),
             destination?.warehouse ? "Вернуть всё" : "Перенести всё", {after: result => {

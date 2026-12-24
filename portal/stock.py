@@ -3,7 +3,7 @@ import unicodedata
 from datetime import datetime, timedelta
 
 from .access import can_read, from_row, readable
-from . import identity, links
+from . import identity, links, transfers
 from .config import cfg
 from .db import Problem, require, now, uid, unpack
 from .fields import display, expect, interval, name, number, short, urls
@@ -25,8 +25,9 @@ def location(room,shelf):
 def log(s,a,item,action,qty,before,after,**links):
     data=dict(item=item["id"],action=action,qty=display(qty),before=before,after=after,
               at=now(),actor=a.id,actor_name=a.name,**links)
-    s.put("movements",data,owner=a.id,project=links.get("event",""),title=item["title"],status=action)
+    movement = s.put("movements",data,owner=a.id,project=links.get("event",""),title=item["title"],status=action)
     s.audit(a.id,"stock."+action,item["id"],{"qty":display(qty),**links})
+    return movement
 
 
 def withdraw_automatic(s, actor, item):
@@ -80,7 +81,7 @@ def auto_authorized(s, item):
 
 def booking_approval(s, item, policy, previous=None):
     """Only renew an automatic decision on an edit. Manual holds remain manual."""
-    if policy == "none":
+    if policy in {"none", "dean"}:
         return {"approval": "confirmed", "status": "reserved", "consent": None}
     automatic = previous is None or (previous.get("consent") or {}).get("automatic")
     if policy == "owner" and automatic and auto_authorized(s, item):
@@ -318,7 +319,7 @@ def search(s, actor, rows, query):
     words = normalize(short(query, 500)).split()
     if not words:
         return rows
-    rooms = {r["id"]: r["title"] for r in s.all("rooms") if can_read(s, actor, r)}
+    rooms = {r["id"]: r["title"] + " " + r.get("building", "") for r in s.all("rooms") if can_read(s, actor, r)}
     results = []
     for item in rows:
         terms = [item.get(k) for k in ("title", "description", "inventory", "owner_name", "shelf",
@@ -454,6 +455,8 @@ def collect_position(s, actor, data):
     person = {"responsible":actor.name, "responsible_id":actor.id}
     taken = dict(holder=actor.id, holder_name=actor.name, room="", shelf="", room_events={},
                  held_locations={CARRIED:display(qty)}, responsible_by_place={CARRIED:person})
+    if item["category"] == "dean":
+        taken["carried_origins"] = {place.partition("|")[0]:display(qty)}
     # Consent applies to this ongoing issue. Do not forward a private note.
     consent = b.get("consent")
     if consent and b["owner"] != actor.id:
@@ -521,6 +524,7 @@ def deliver(s, actor, data, *, returning=False):
     require(len(loans) == len(carried) and {p["id"]:p["version"] for p in loans}
             == {b["id"]:b["version"] for b in carried},
             "Состав оборудования изменился. Обновите список и повторите перенос", 409)
+    order_moves = []
     for b in carried:
         item = readable(s, actor, b["item"], "equipment")
         move = {"id":b["id"], "qty":display(held(b)[CARRIED]),
@@ -529,10 +533,14 @@ def deliver(s, actor, data, *, returning=False):
             original, _, shelf = b["pickup_place"].partition("|")
             if original != room["id"]:
                 shelf = item["shelf"] if item["room"] == room["id"] else ""
-            change(s, actor, "stock.return", {**move, "shelf":shelf})
+            result = change(s, actor, "stock.return", {**move, "shelf":shelf})
         else:
-            change(s, actor, "stock.move", move, placed_event=event_id)
-    return {"id":room["id"], "count":len(carried)}
+            result = change(s, actor, "stock.move", move, placed_event=event_id)
+        order_moves.extend(result.get("order_moves", []))
+    response = {"id":room["id"], "count":len(carried)}
+    if order_moves:
+        response["order_moves"] = order_moves
+    return response
 
 
 def self_service(s, actor, op, data):
@@ -608,6 +616,9 @@ def change(s,a,op,p,*,to_person=False,placed_event=""):
     if op=="room.save":
         title=name(p.get("title"))
         fields = {"visible":bool(p.get("visible"))}
+        if "building" in p:
+            value = short(p["building"], 100).strip()
+            fields["building"] = transfers.register(s, a, value) if value else ""
         if "warehouse" in p or not p.get("id"):
             require(type(p.get("warehouse", False)) is bool, "Укажите тип помещения")
             fields["warehouse"] = p.get("warehouse", False)
@@ -661,7 +672,9 @@ def change(s,a,op,p,*,to_person=False,placed_event=""):
                         "Требуется подтверждение владельца", 409)
                 if consent.get("automatic") and not milli(b,"issued"):
                     require(auto_authorized(s,item), "Автосогласование недоступно. Запросите решение владельца", 409)
-            require(b["approval"]=="confirmed" and b.get("document_state")!="declined","Нет обязательного согласования",409)
+            require(b["approval"] == "confirmed" and
+                    (item["category"] == "dean" or b.get("document_state") != "declined"),
+                    "Нет обязательного согласования", 409)
             require(milli(b,"issued")+qty<=milli(b,"qty"),"Превышен резерв",409)
             t=now()
             require(b["end"] is None or t<b["end"],"Срок брони истёк",409)
@@ -684,10 +697,15 @@ def change(s,a,op,p,*,to_person=False,placed_event=""):
             shelf = p.get("shelf", shelf)
             s.get(room,"rooms")
             item_changes["locations"] = shift(item,room,shelf,-qty)
+            taken = {location(room, shelf):qty}
             if b.get("self_service"):
                 where = CARRIED
                 fields.update(room="", shelf="")
             else:
+                if item["category"] == "dean":
+                    # A reservation may be issued in parts from different stores.
+                    # Only a common origin can exempt the entire outstanding balance.
+                    fields["issue_room"] = room if not outstanding(b) or b.get("issue_room") == room else ""
                 to_room=p.get("to_room") or b["room"]
                 s.get(to_room,"rooms")
                 to_shelf=p.get("to_shelf",b["shelf"])
@@ -733,6 +751,10 @@ def change(s,a,op,p,*,to_person=False,placed_event=""):
                 fields["status"]="spent" if milli({**b,**fields},"consumed")==milli(b,"qty") else "returned"
                 if op == "stock.return":
                     fields.update(room=room, shelf=shelf)
+        if item["category"] == "dean":
+            legs = transfers.route(s, item, b, fields, taken, where)
+            if legs:
+                movement["crossings"] = legs
         fields["held_locations"]={k:display(v) for k,v in locations.items() if v}
         record_action(s, a, item, movement.get("instances", []), where, stored=op=="stock.return", **item_changes)
         if item["tracking"] != "serial":
@@ -758,8 +780,10 @@ def change(s,a,op,p,*,to_person=False,placed_event=""):
         if loan.get("self_service") and held(loan).get(CARRIED):
             state["carried_by"] = loan["holder_name"]
         return state
-    log(s,a,item,op.split(".")[-1],qty,movement_state(b),movement_state(changed),
+    entry = log(s,a,item,op.split(".")[-1],qty,movement_state(b),movement_state(changed),
         booking=b["id"],event=b["project"],**movement)
+    if movement.get("crossings") and can_read(s, a, item) and transfers.visible(s, a, movement["crossings"]):
+        return {**changed, "order_moves":[entry["id"]]}
     return changed
 
 

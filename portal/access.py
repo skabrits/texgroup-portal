@@ -4,6 +4,7 @@ from .permissions import (ACTION_KIND, ENDPOINT, READ, RESOURCE_KINDS, DECISIONS
                           PERSONAL, SELF_SERVICE, STOCK, WORK)
 from .config import cfg, source_limits, source_operations
 from .db import require
+from . import workspace
 
 MEMBER_READ = {"rooms","equipment","requests","events","bookings","calendar","tasks","documents","messages","files","external","sources"}
 
@@ -176,7 +177,9 @@ def domain_access(s, a, row, seen=None):
         if root and root.get("readers") and not domain_access(s,a,root):
             return False
         if k=="bookings" and a.stock: return True
-        if k in {"documents","tasks"}:
+        if k == "tasks":
+            return workspace.can_read_task(s, a, row)
+        if k == "documents":
             return a.team and (a.chief or bool(dirs & a.directions()) or (not dirs and owner) or a.id in row.get("assignees",[]))
         if root: return root["owner"]==a.id or a.team and (a.chief or bool(dirs & a.directions()))
         return owner or a.chief or (a.team and bool(dirs & a.directions()))
@@ -210,16 +213,18 @@ def readable(s,a,key,kind=None):
     return row
 
 
-def task_directions_allowed(a, owner, directions):
-    return a.chief or (set(directions) <= a.directions() and (bool(directions) or owner == a.id))
-
-
 def present(s,a,row):
     result=dict(row)
     if row["kind"] == "tasks":
-        result["can_move"] = (not row.get("source") and row["status"] != "archived"
-                              and "task.save" in a.operations()
-                              and task_directions_allowed(a, row["owner"], row["directions"]))
+        result["can_move"] = workspace.can_edit_task(s, a, row)
+        result["visibility"] = row.get("visibility", "directions")
+        if result["visibility"] == "groups":
+            result["audience_names"] = [workspace.directory(s).get(k, "Удалённая группа")
+                                        for k in row["visibility_groups"]]
+        elif a.scope is None:
+            result["direction_audience"] = workspace.audiences(s, row["directions"])
+        custom = workspace.internal(s)
+        result["direction_names"] = {d: custom[d]["name"] for d in row["directions"] if d in custom}
     if row["kind"]=="series":
         from .annual import expose
         expose(s,a,row,result)
@@ -231,7 +236,8 @@ def present(s,a,row):
         from .stock import auto_enabled
         policy = cfg().categories[row["category"]].approval
         result["issue_policy"] = policy
-        result.setdefault("owner_type", "person" if policy == "owner" else "other")
+        result.setdefault("owner_type", "person" if policy == "owner" else
+                          "texgroup" if row["category"] == "dean" and not row.get("owner_name") else "other")
         result["my_equipment"] = policy == "owner" and a.human and row.get("owner_id") == a.id
         result.pop("auto_approval", None)
         for name in ("unit_state", "initial_responsible", "stored_by"):
@@ -255,9 +261,23 @@ def present(s,a,row):
         from .fields import display
         result["carried"] = display(held(row).get(CARRIED, 0))
         result.pop("room_events", None)
+        result.pop("carried_origins", None)
+        if result["carried"] and row["owner"] == a.id and a.allows_kind("equipment") and a.allows_kind("rooms"):
+            from .transfers import carried_origins, storage_rooms
+            item = s.get(row["item"], "equipment", False)
+            if item and item["category"] == "dean" and can_read(s, a, item):
+                def readable_rooms(keys):
+                    return [key for key in keys if (room := s.get(key, "rooms", False)) and can_read(s, a, room)]
+
+                result["order_origins"] = readable_rooms(carried_origins(row))
+                result["order_returns"] = readable_rooms(sorted(storage_rooms(item, row)))
         if a.allows_kind("events"):
             result["placed_events"] = [key for key in set(row.get("room_events", {}).values())
                 if (ev := s.get(key, "events", False)) and ev["status"] != "deleted" and can_read(s, a, ev)]
+    if row["kind"] == "movements" and "crossings" in row:
+        from .transfers import visible
+        if not a.allows_kind("equipment") or not visible(s, a, row["crossings"]):
+            result.pop("crossings", None)
     if row["kind"]=="movements" and row.get("placed_event"):
         event = s.get(row["placed_event"], "events", False)
         if not event or not can_read(s, a, event):

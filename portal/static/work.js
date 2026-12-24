@@ -1,3 +1,5 @@
+import {drivePicker} from "./drive.js";
+import { taskDirections, visibilityFields, taskAudience, directionManager } from "./task-access.js";
 import { taskStatus, normalizeStatus, overdue, taskBoard } from "./board.js";
 import { annualControl } from "./annual.js";
 import { collectButton } from "./checkout.js";
@@ -863,6 +865,7 @@ export async function taskEditor(r = {}) {
         records("equipment", true),
         records("people", true)
     ]);
+    const access = visibilityFields(r);
     const projectOptions = Object.fromEntries(events.filter((x)=>x.event_type==="event" && x.status==="confirmed").map((x)=>[
             x.project || x.id,
             firstName(x)
@@ -889,9 +892,12 @@ export async function taskEditor(r = {}) {
             choices: taskStatus
         }),
         directions: field("Направления", "many", r.directions, {
-            choices: directions(),
+            choices: {...session.me.task_directions, ...r.direction_names,
+                ...Object.fromEntries((r.directions || []).filter(id => directions()[id]).map(id => [id, directions()[id]]))},
             wide: true
         }),
+        visibility: access.visibility,
+        visibility_groups: access.visibility_groups,
         assignees: field("Исполнители", "many", r.assignees || [], {
             choices: opts(people),
             wide: true
@@ -907,6 +913,12 @@ export async function taskEditor(r = {}) {
         start: field("Начало · " + session.zone, "dt", r.start),
         end: field("Дедлайн", "dt", r.end || r.deadline)
     };
+    access.bind(f);
+    const picker = drivePicker(route => {
+        const value = location.origin + "/" + route;
+        f.links.control.value = [...new Set([...f.links.read(), value])].join("\n");
+    });
+    if (picker) f.links.el = h("div", {class:"wide"}, f.links.el, picker);
     const checklist = repeater("Чек-лист", "Добавить пункт", r.checklist || [], (v)=>({
             text: field("Пункт", "text", checklistText(v), {
                 required: true
@@ -920,11 +932,13 @@ export async function taskEditor(r = {}) {
             done: field("Закрыта", "check", v.done)
         }));
     formDialog(r.id ? "Изменить задачу" : "Новая задача", [
-        grid(Object.values(f)),
+        grid(Object.values(f).flatMap(v => v === f.visibility_groups ? [v, access.help] : [v])),
         checklist.el,
         subs.el
     ], (key)=>{
         const data = readFields(f);
+        if (data.visibility === "directions") data.visibility_groups = [];
+        if (data.visibility === "groups" && !data.visibility_groups.length) throw Error("Выберите группу IAM");
         if (data.start && data.end && data.end < data.start) throw Error("Дедлайн раньше начала задачи");
         return command("task.save", {
             ...data,
@@ -969,12 +983,13 @@ async function taskDetail(id) {
             }, key), "Добавить");
     };
     return [
-        back("Все задачи", taskState.view === "board" ? "board" : "tasks"),
-        sectionHead(firstName(r), ds(r.directions), can("task.save", r) && asyncButton("Изменить задачу", ()=>taskEditor(r), "primary", "edit")),
+        back("К задачам", taskState.view === "board" ? "board" : "tasks"),
+        sectionHead(firstName(r), taskDirections(r), r.can_move && can("task.save", r) && asyncButton("Изменить задачу", ()=>taskEditor(r), "primary", "edit")),
         h("div", {
             class: "detail-grid"
         }, h("div", {}, panel("Содержание", dl({
             "Статус": status(r.status),
+            "Видимость": taskAudience(r),
             "Приоритет": mapped(labels.priority, r.priority),
             "Описание": r.description && paragraphText(r.description),
             "Начало": r.start && when(r.start),
@@ -995,7 +1010,7 @@ async function taskDetail(id) {
                 class: "bubble"
             }, h("div", {
                 class: "bubble-head"
-            }, c.author_name || c.author || c.actor, c.at && when(c.at)), paragraphText(c.text || c)))) : empty("Комментариев пока нет"), can("task.comment", r) && act("Добавить", addComment, "small", "plus"))), h("div", {}, panel("Чек-лист", checklistView(r.checklist)), panel("Подзадачи", checklistView(r.subtasks)), panel("Вложения", files.length ? attachmentLinks(files) : empty("Вложений пока нет"), can("task.save", r) && upload("tasks", id)), panel("Журнал изменений", audit.length ? table([
+            }, c.author_name || c.author || c.actor, c.at && when(c.at)), paragraphText(c.text || c)))) : empty("Комментариев пока нет"), can("task.comment", r) && act("Добавить", addComment, "small", "plus"))), h("div", {}, panel("Чек-лист", checklistView(r.checklist)), panel("Подзадачи", checklistView(r.subtasks)), panel("Вложения", files.length ? attachmentLinks(files) : empty("Вложений пока нет"), r.can_move && can("task.save", r) && upload("tasks", id)), panel("Журнал изменений", audit.length ? table([
             "Время",
             "Операция",
             "Участник"
@@ -1010,17 +1025,24 @@ async function taskDetail(id) {
             ])) : empty("Изменений пока нет"))))
     ];
 }
-export async function tasksPage(id, view = "list") {
+function syncTaskUser() {
     if (taskState.user !== session.me.id) {
         taskState.user = session.me.id;
         taskState.filters = {};
+        taskState.view = "board";
     }
+}
+
+export async function tasksPage(id, view = "list", direction = "") {
+    syncTaskUser();
     if (id) return taskDetail(id);
+    if (direction) taskState.filters = {d:direction};
     taskState.view = view;
     const [tasks, events, people] = await Promise.all([
         records("tasks"), records("events", true), records("people", true)
     ]);
     const output = h("div", {});
+    const mayCreate = can("task.save");
     const pending = new Set();
     const message = h("div", {role:"alert", class:"task-error"});
     const assignees = [...new Set(tasks.flatMap(task => task.assignees || []))];
@@ -1029,7 +1051,8 @@ export async function tasksPage(id, view = "list") {
         s: {label:"Статус", options:{"":"Все статусы", ...taskStatus,
             ...Object.fromEntries(tasks.filter(t => t.status && !taskStatus[t.status])
                 .map(t => [t.status, mapped(labels.statuses, t.status)]))}},
-        d: {label:"Направление", options:{"":"Все направления", ...directions()}},
+        d: {label:"Направление", options:{"":"Все направления", ...directions(),
+            ...session.me.task_directions, ...Object.assign({}, ...tasks.map(t => t.direction_names))}},
         a: {label:"Исполнитель", options:{"":"Все исполнители",
             ...Object.fromEntries(assignees.map(person => [person, getName(people, person)]))}},
         event: {label:"Мероприятие", options:{"":"Все мероприятия",
@@ -1040,6 +1063,11 @@ export async function tasksPage(id, view = "list") {
     const late = field("Просрочены", "check", taskState.filters.late);
     for (const [key, def] of Object.entries(definitions)) def.value = taskState.filters[key];
     const controls = filters(definitions, draw);
+    controls.el.className += " task-filters";
+    const reset = act("Сбросить фильтры", () => {
+        taskState.filters = {};
+        refresh();
+    }, "small subtle");
     mine.control.addEventListener("change", draw);
     late.control.addEventListener("change", draw);
     function draw() {
@@ -1053,9 +1081,10 @@ export async function tasksPage(id, view = "list") {
             && (firstName(t) + " " + (t.description || "")).toLowerCase().includes(term));
         const scroll = output.querySelector(".board")?.scrollLeft || 0;
         const filtered = Object.values(taskState.filters).some(Boolean);
+        reset.hidden = !filtered;
         const note = rows.length ? null : h("div", {class:"task-empty"},
             filtered ? "По выбранным условиям задач нет." : "Задач пока нет.",
-            !filtered && can("task.save") && " Начните с кнопки «Новая задача».");
+            !filtered && mayCreate && " Начните с кнопки «Новая задача».");
         output.replaceChildren();
         if (note) output.append(note);
         if (view === "board" && s !== "archived") {
@@ -1066,7 +1095,7 @@ export async function tasksPage(id, view = "list") {
             output.append(h("div", {class:"panel"}, table(
                 ["Задача", "Статус", "Направления", "Исполнители", "Приоритет", "Дедлайн"],
                 rows.map(t => [
-                    link(firstName(t), "tasks", t.id), status(t.status), ds(t.directions) || "—",
+                    link(firstName(t), "tasks", t.id), status(t.status), taskDirections(t) || "—",
                     (t.assignees || []).map(id => getName(people,id)).join(", ") || "—",
                     mapped(labels.priority,t.priority),
                     t.end || t.deadline ? h("span", {class:overdue(t) ? "overdue" : ""}, when(t.end || t.deadline)) : "—"
@@ -1091,23 +1120,23 @@ export async function tasksPage(id, view = "list") {
     }
     draw();
     return [
-        sectionHead("Задачи", can("task.save") ? (view === "board"
-            ? "Перетащите карточку или выберите статус в ней." : "Откройте задачу, чтобы изменить её или оставить комментарий.") :
-            "Для изменения задач нужно право «Вести задачи» и доступ к направлению.",
-            can("task.save") && asyncButton("Новая задача", () => taskEditor(), "primary", "plus")),
+        sectionHead("Задачи", mayCreate ? null : "Для изменения задач нужно право «Вести задачи» и доступ к направлению.",
+            actions(session.me.iam_admin && act("Направления", directionManager),
+                mayCreate && asyncButton("Новая задача", () => {
+                    const direction = controls.values.d;
+                    return taskEditor({directions:session.me.task_directions?.[direction] ? [direction] : []});
+                }, "primary", "plus"))),
         h("div", {class:"task-tabs"},
             h("nav", {class:"view-switch", "aria-label":"Представление задач"},
                 link("Канбан", "board", "", view === "board" ? "here" : ""),
                 link("Список", "tasks", "", view === "list" ? "here" : ""),
                 link("Таймлайн", "timeline")),
-            actions(mine.el, late.el, act("Сбросить фильтры", () => {
-                taskState.filters = {};
-                refresh();
-            }, "small subtle"))),
+            actions(mine.el, late.el, reset)),
         controls.el, message, output
     ];
 }
 export async function timelinePage() {
+    syncTaskUser();
     const [ts, ev, people, d3] = await Promise.all([
         records("tasks", true),
         records("events", true),
@@ -1146,8 +1175,9 @@ export async function timelinePage() {
             label: "Направление",
             options: {
                 "": "Все направления",
-                ...directions()
-            }
+                ...directions(), ...session.me.task_directions, ...Object.assign({}, ...ts.map(t => t.direction_names))
+            },
+            value: taskState.filters.d
         },
         s: {
             label: "Статус",
@@ -1184,6 +1214,7 @@ export async function timelinePage() {
             }
         }
     }, ({ q, k, d, s, a, p })=>{
+        taskState.filters.d = d;
         const rows = recordsAll.filter((e)=>(!k || e._kind === k) && (!d || e.directions?.includes(d)) && (!s || e.status === s) && (!a || e.assignees?.includes(a)) && (!p || same(e.project || e.id, p)) && (firstName(e) + " " + (e.description || "")).toLowerCase().includes(q.toLowerCase()));
         const undated = rows.filter((x)=>x._kind === "tasks" && !x.end && !x.deadline);
         const ranged = rows.filter((r)=>{

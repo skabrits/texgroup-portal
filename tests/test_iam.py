@@ -281,6 +281,50 @@ class PortalIAM(unittest.TestCase):
         self.sync()
         self.assertNotIn("stock.return", permissions())
 
+    def test_agent_uses_published_membership_and_rechecks_directory_before_write(self):
+        self.start()
+        user = self.auth.users[self.auth.register("wait@vk.com", "Mail.ru")]
+        group = dict(id=self.group, name="Команда", roles=["tg-stock"], collections=[])
+        self.edit("group", **group, operations=["room.save", "agent.lookup", "agent.propose"])
+        self.sync()
+        issuer = "https://id.example.test/application/o/texgroup/"
+        self.enterContext(patch.dict(os.environ, OIDC_ISSUER=issuer, PORTAL_AGENT="1"))
+        self.enterContext(patch.object(iam, "managed", return_value=True))
+
+        def directory(url, **kwargs):
+            self.assertTrue(url.endswith(f"/users/{user['pk']}/"))
+            return httpx.Response(200, json=dict(user, groups_obj=[{"name":"tg-chief"}]),
+                                  request=httpx.Request("GET", url))
+
+        self.enterContext(patch.object(identity.httpx, "get", side_effect=directory))
+        with db.transaction() as s:
+            person = identity.upsert(s, issuer, "agent-user", str(user["pk"]), "Сотрудник", [])["id"]
+            session = identity.session(s, person)
+        client = self.enterContext(TestClient(app, headers={"origin":"http://testserver", "X-Portal-Actor":person}))
+        client.cookies.set("portal_session", session)
+        path = "/api/v1/agent/"
+        self.assertEqual(client.post(path+"preview", json={"tool":"create","titles":["Чужая роль"]}).status_code, 403)
+
+        def prepare(name):
+            card = client.post(path+"preview", json={"tool":"room","title":name})
+            self.assertEqual(card.status_code, 200, card.text)
+            self.assertEqual(card.json()["actor"], "Сотрудник")
+            return {"token":card.json()["token"],"decision":"approve"}
+
+        first = prepare("Е-102")
+        result = client.post(path+"decision", json=first)
+        self.assertEqual(result.status_code, 200, result.text)
+        with db.transaction() as s:
+            self.assertEqual(s.get(result.json()["results"][0]["id"])["owner"], person)
+
+        second = prepare("Е-205")
+        with patch.object(identity.httpx, "get", side_effect=httpx.ConnectError("offline")):
+            self.assertEqual(client.post(path+"decision", json=second).status_code, 503)
+        user["groups"] = []
+        self.assertEqual(client.post(path+"decision", json=second).status_code, 403)
+        with db.transaction() as s:
+            self.assertEqual([r["title"] for r in s.all("rooms") if r["owner"] == person], ["Е-102"])
+
     def test_managed_roles_across_web_bot_mini_token_and_delivery(self):
         self.start()
         user = self.auth.users[self.auth.register("wait@vk.com", "Mail.ru")]

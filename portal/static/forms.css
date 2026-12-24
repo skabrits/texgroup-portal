@@ -1,0 +1,35 @@
+.wf-root{max-width:74rem;min-width:0}
+.wf-tabs{display:flex;gap:.4rem 1.45rem;flex-wrap:wrap;margin:0 0 1.25rem;border-bottom:1px solid var(--line)}
+.wf-tabs a{color:var(--muted);font-weight:600;text-decoration:none;padding:.65rem 0;border-bottom:3px solid transparent}
+.wf-tabs a:is(.current,:hover){color:var(--teal);border-color:currentColor}
+.wf-stack,.wf-field,.wf-grid{display:grid;gap:1rem;min-width:0;grid-template-columns:minmax(0,1fr)}
+.wf-stack p{margin:0}
+.wf-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,18rem),1fr));align-items:end}
+.wf-field{font-size:.94rem;font-weight:600;gap:.42rem}
+.wf-field input,.wf-stack textarea,.agent-review .wf-field select,.agent-review .wf-field textarea{
+    font:inherit;font-weight:400;padding:.64rem .8rem;border:1px solid var(--line);width:100%;
+    color:var(--ink);background:var(--white);border-radius:9px;min-width:0
+}
+.wf-hint{color:var(--muted);line-height:1.55;font-size:.93rem}
+.wf-people,.wf-tags{display:flex;gap:.55rem;flex-wrap:wrap;align-items:center}
+.wf-people{max-height:15rem;overflow:auto}
+.wf-people label,.wf-tags code{display:flex;align-items:center;gap:.4rem;background:var(--paper);padding:.55rem .75rem;border-radius:9px}
+.wf-sheet{padding:clamp(.7rem,2vw,2rem);border:1px solid var(--line);border-radius:10px;overflow-wrap:anywhere}
+.wf-sheet p{margin-bottom:.8em;white-space:pre-wrap}
+.wf-sheet table{border-collapse:collapse;font-size:.9rem;width:100%;margin:.7rem 0 1.4rem}
+.wf-sheet td{padding:.55rem;border:1px solid var(--line);min-width:5rem;white-space:pre-wrap}
+.wf-sheet tr:first-child{background:var(--paper);font-weight:600}
+.wf-help summary{cursor:pointer;color:var(--teal);font-weight:650;padding:.45rem 0}
+.wf-help[open] summary{margin-bottom:.65rem}
+.wf-sign{display:block;width:9rem;background:white;border-radius:5px}
+.wf-tags .btn{white-space:normal;overflow-wrap:anywhere;text-align:left}
+.wf-stack .panel{margin-bottom:0}
+.wf-stack :is(code,strong){overflow-wrap:anywhere}
+.wf-root .drive-row .wf-stack{gap:.4rem}
+@media (max-width:580px){.wf-tabs{gap:0 .95rem;font-size:.88rem}.wf-field input{font-size:1rem}}
+@media (max-width:620px) {
+  .wf-sheet table.wf-headed:has(tr:nth-child(2)) :is(tbody,tr,td){display:block}
+  .wf-sheet table.wf-headed:has(tr:nth-child(2)) tr:first-child{display:none}
+  .wf-sheet table.wf-headed:has(tr:nth-child(2)) td{border:0;border-bottom:1px solid var(--line);padding:.5rem .2rem}
+  .wf-sheet table.wf-headed:has(tr:nth-child(2)) td::before{display:block;content:attr(data-column);font-size:.83rem;color:var(--muted);font-weight:600}
+}

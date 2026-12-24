@@ -6,7 +6,7 @@ RUN grep -E '^(psycopg|PyYAML|pydantic)' requirements.txt > iam-requirements.txt
     && pip install --no-cache-dir --requirement iam-requirements.txt \
     && pip check \
     && python -c "import yaml, pydantic, psycopg"
-COPY portal/__init__.py portal/db.py portal/config.py portal/iam.py portal/permissions.py ./portal/
+COPY portal/__init__.py portal/db.py portal/config.py portal/iam.py portal/permissions.py portal/registry.py portal/access_help.py ./portal/
 COPY config/portal.yaml ./config/
 COPY iam/*.py ./iam/
 USER 10001:10001

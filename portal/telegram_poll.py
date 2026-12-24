@@ -5,6 +5,8 @@ from pathlib import Path
 import sys
 import time
 
+import httpx
+
 from . import telegram, telegram_api
 from .config import enabled, secret
 from .db import transaction
@@ -56,26 +58,40 @@ def serve():
     offset = None
     last_update = time.monotonic()
     failures = 0
+    poll_seconds = 5
+    probe_after = 0
     ready = False
     while True:
         # After a week of inactivity Telegram may assign a random next ID.
         if time.monotonic() - last_update > 6 * 86400:
             offset = None
+        if poll_seconds == 0 and time.monotonic() >= probe_after:
+            poll_seconds = 1
         try:
-            current = receive(offset, timeout=25 if ready else 0)
-            if current != offset:
+            current = receive(offset, timeout=poll_seconds)
+            idle = current == offset
+            if not idle:
                 last_update = time.monotonic()
             offset = current
             if failures or not ready:
-                print("OK Telegram getUpdates", flush=True)
+                print(f"OK Telegram getUpdates timeout={poll_seconds}", flush=True)
                 ready = True
             failures = 0
+            if idle and poll_seconds == 0:
+                time.sleep(3)
         except Exception as exc:
             # Do not expose a token, a proxy URL, or update contents in the log.
-            failures = min(failures + 1, 6)
+            failures = min(failures + 1, 5)
             delay = max(2**failures, exc.delay if isinstance(exc, PollError) else 0)
             reason = str(exc) if isinstance(exc, PollError) else type(exc).__name__
-            print(f"Telegram · {reason} · повтор через {delay} с", flush=True)
+            if isinstance(exc, (httpx.RemoteProtocolError, httpx.ReadTimeout, httpx.ReadError)):
+                # Some proxies close an idle HTTPS request. Keep the same proxy and
+                # last committed offset. After a brief fallback, retry long polling.
+                if poll_seconds:
+                    poll_seconds = 1 if poll_seconds > 1 else 0
+                    probe_after = time.monotonic() + 60
+                    delay = 2
+            print(f"Telegram · {reason} · повтор через {delay} с · timeout={poll_seconds}", flush=True)
             time.sleep(delay)
 
 

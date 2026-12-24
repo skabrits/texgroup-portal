@@ -1,0 +1,83 @@
+[hidden] {display:none !important}
+.theme-button {position:relative;font-size:1.32rem;line-height:1;cursor:pointer}
+.theme-select {position:absolute;inset:0;width:100%;height:100%;cursor:pointer;opacity:0}
+.theme-button:focus-within {outline:3px solid var(--teal);outline-offset:1px}
+.login-heading,.drive-row {display:flex;align-items:center;justify-content:space-between;gap:1rem}
+.drive-row {flex-wrap:wrap;padding:.85rem 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.drive-row:last-child {border-bottom:0}
+.drive-row>div:first-child {min-width:0;flex:1 1 15rem}
+.drive-via {display:block;font-size:.86rem;color:var(--teal)}
+.drive-entry {display:flex;align-items:center;gap:.85rem}
+.drive-entry a {font-weight:650;text-decoration:none}
+.drive-entry a:hover {text-decoration:underline}
+.drive-entry>.ico {color:var(--teal);width:24px;height:24px}
+.drive-row .tiny {margin-top:.25rem}
+.drive-picker {margin-top:.5rem;display:grid;gap:.45rem;max-width:100%;padding:.7rem;border:1px solid var(--line);border-radius:10px}
+.drive-results {display:grid;gap:.35rem;max-height:14rem;overflow:auto}
+.drive-results .btn {white-space:normal;overflow-wrap:anywhere;justify-content:flex-start;text-align:left}
+.panel-body>input[type=search],.drive-picker input {color:var(--ink);background:var(--paper);padding:.7rem .9rem;width:100%;border-radius:9px;border:1px solid var(--line)}
+.wiki-crumbs,.page-head h1 {overflow-wrap:anywhere}
+.form-grid small.wide {color:var(--muted);grid-column:1/-1}
+@media (max-width:620px) {
+  .top-tools .clock {display:none}
+  .top-tools {gap:.2rem}
+  .drive-row {gap:.5rem}
+}
+
+@media screen {
+  :root[data-theme=dark] {
+    color-scheme:dark;
+    --ink:#ecf3f4;
+    --muted:#afc1c9;
+    --line:#354951;
+    --paper:#10191f;
+    --white:#1b2931;
+    --green:#a8dfb4;
+    --teal:#77d8c9;
+    --red:#ffaba5;
+    --nav:#0d181f;
+    --shadow:0 5px 20px #0003;
+    --hover:#253a42;
+    --selected:#20433c;
+    --warn-bg:#4a3624;
+    --warn-text:#ffce91;
+  }
+  [data-theme=dark] a:where(:not([class]),[class=""]),[data-theme=dark] :is(.back,.btn.subtle,summary,.service .ico) {color:var(--teal)}
+  [data-theme=dark] :is(.topbar,.skip,.modal-head,.metric,.service,.ticket,.check,.repeat-row,.practice,
+    .lesson-grid>a,.wiki-children>a,.wiki-article,.wiki-preview:not(:empty),.iam-preview,.iam-matrix,.iam-id,
+    .iam-roles,#assistant,.agent-values,.agent-policy) {background-color:var(--white)}
+  [data-theme=dark] :is(.dialog,.row,.history,.bubble,.check,.help-response section,.iam-tabs,.iam-help,
+    .iam-categories details,.iam-application,.agent-compose,.agent-review,.gear-pickup) {border-color:var(--line)}
+  [data-theme=dark] .btn:not(.icon,.subtle,.accent,.primary) {background:var(--white);border-color:var(--line)}
+  [data-theme=dark] .btn.primary {background:var(--lime);color:#192e2d;border-color:var(--lime)}
+  [data-theme=dark] .btn.primary:hover {background:#e8ff95}
+  [data-theme=dark] :is(.btn.danger,.dialog .scan-error) {color:var(--red)}
+  [data-theme=dark] :is(.row[href]:hover,.ticket:hover,.data-table tbody tr:hover,.segments button.selected,
+    .lesson-grid>a:hover,.wiki-children>a:hover,.wiki-tabs a:hover,.view-switch a:hover,.day-number:hover,
+    .wiki-tree a:hover,.wiki-results a:hover,.iam-row:hover,.agent-guide,.btn.icon:hover,.btn.subtle:hover) {background:var(--hover)}
+  [data-theme=dark] .btn:not(.primary,.accent):hover {background:var(--hover);border-color:var(--teal)}
+  [data-theme=dark] :is(.form,.filters,.explorer,.iam-application,.ticket,#assistant) :is(input:not([type=checkbox]),select,textarea),
+  [data-theme=dark] .standalone,[data-theme=dark] .explorer pre {background-color:var(--paper);color:var(--ink);border-color:var(--line)}
+  [data-theme=dark] :is(.filters,.form) select {background-image:none;appearance:auto}
+  [data-theme=dark] :is(.empty strong,.form-section,.metric-head,.weekday,.day-number,.column h3 span,.bubble-head strong,
+    .compact-list,.rich-text blockquote,.ticket .priority,.data-table th) {color:var(--muted)}
+  [data-theme=dark] :is(.segments,.data-table th,.cal-day.other,.column,.board .column,.code,.rich-text code,
+    .wiki-outline,.iam-panel .iam-hint,.iam-service>.iam-row+.iam-row,.scan-load,.practice-head) {background:var(--paper)}
+  [data-theme=dark] :is(.board .column,.column) {border-color:var(--line)}
+  [data-theme=dark] .board .lane-doing {background:#142b3c}
+  [data-theme=dark] .board .lane-blocked {background:#302520}
+  [data-theme=dark] .board .lane-done {background:#122d28}
+  [data-theme=dark] :is(.pill,.iam-badge,.iam-tabs span,.agent-turn .rich-text :not(pre)>code) {background:var(--hover);color:var(--ink)}
+  [data-theme=dark] :is(.pill.blue,.alert.info) {background:#183c4c;color:#acdffe}
+  [data-theme=dark] :is(.pill.red,.alert,.form-error,.iam-badge.off) {background:#48282a;color:var(--red)}
+  [data-theme=dark] :is(.pill.external,.cal-chip.external,.iam-row:nth-child(3n+2) .iam-avatar) {background:#352f4a;color:#d3c3ff}
+  [data-theme=dark] :is(.pill.amber,.alert.warn,.iam-badge.wait,.iam-row:nth-child(3n+3) .iam-avatar) {background:var(--warn-bg);color:var(--warn-text)}
+  [data-theme=dark] :is(.ticket .priority.high,.gear-count .busy) {color:var(--warn-text)}
+  [data-theme=dark] :is(.role-setup,.cal-chip:not(.external),.pill.green,.lesson-grid .ico:first-child,.view-switch .here,
+    .wiki-tabs .here,.wiki-tree [aria-current=page],.iam-avatar,.iam-badge.ok,.iam-roles .check:has(:checked),
+    .agent-question,.agent-review,.agent-allowance,.gear-pickup) {background:var(--selected);color:var(--green)}
+  [data-theme=dark] :is(.iam-tabs [aria-current] span,.day-number.today) {background:var(--lime);color:#192e2d}
+  [data-theme=dark] .track {background:repeating-linear-gradient(90deg,transparent,transparent calc(14.2857% - 1px),var(--line) calc(14.2857% - 1px),var(--line) 14.2857%)}
+  [data-theme=dark] .overlay {background:#020b11ae}
+  [data-theme=dark] .qr-label {background:white;color:black}
+}

@@ -1,8 +1,9 @@
 import {
-    session, labels, h, act, actions, asyncButton, url, link, nav, icon, firstName, getName, opts, mapped,
+    session, labels, h, act, actions, asyncButton, switchAccount, url, link, nav, icon, firstName, getName, opts, mapped,
     directions, ds, can, canAction, status, isExternal, exBadge, sectionHead, panel, empty, dl, table, itemRow, back, when,
     interval, notice, api, records, record, command, modal, formDialog, field, grid, readFields, confirmAction, refresh, filters, upload, associatedFiles, attachmentLinks, invalidate, safeLink, lineList
 } from "./ui.js";
+import {formTabs, formsPage, adminFields} from "./forms.js";
 const vis = {
     team: "Техгруппа",
     public: "Все допущенные пользователи",
@@ -104,6 +105,8 @@ async function copyText(v) {
     }
 }
 export async function docsPage(id) {
+    const team=session.me.registries?.team && !session.miniSession;
+    if (team && id?.startsWith("wf-")) return formsPage(id);
     const docs = await records("documents");
     if (id) {
         const [r, files] = await Promise.all([
@@ -185,7 +188,8 @@ export async function docsPage(id) {
     }, draw);
     draw(f.values);
     return [
-        sectionHead("Документы", "Черновики заявок в деканат и УРМ, приказы и письма площадкам."),
+        sectionHead("Документы", "", team && canAction("document.save") && link("Создать по шаблону","documents","wf-templates","btn primary")),
+        ...(team ? [formTabs("registry",canAction("document.save"))] : []),
         f.el,
         h("div", {
             class: "panel"
@@ -217,7 +221,7 @@ async function sourceEditor(r = {}) {
             "calendar",
             "equipment"
         ], {
-            choices: labels.entities,
+            choices: labels.entities, descriptions:session.me.access_help?.resources,
             wide: true
         }),
         directions: field("Направления", "many", r.directions || [], {
@@ -244,7 +248,7 @@ async function sourceEditor(r = {}) {
     const limits = r.operation_limits || session.me.config.new_source_operations;
     const capabilities = Object.fromEntries(limits.map(op => [op, session.me.config.source_operations[op]]));
     f.operations = field("Разрешённые операции", "many", r.operations || limits, {
-        choices: capabilities, wide: true, hint: "Доступ ограничивают также настройки сервера и права группы."
+        choices: capabilities, descriptions:session.me.access_help?.keys, wide: true, hint: "Доступ ограничивают также настройки сервера и права группы."
     });
     const content = field("Данные iCalendar для автономного импорта", "textlong", "", {
         hint: "Можно вставить содержимое .ics вместо сетевой подписки.",
@@ -520,6 +524,7 @@ function tokenDialog() {
             wide: true
         }),
         operations: field("Разрешённые операции", "many", [], {
+            descriptions:session.me.access_help?.keys,
             choices: Object.fromEntries(available.map((p)=>[
                     p,
                     mapped(actionNames, p)
@@ -527,14 +532,13 @@ function tokenDialog() {
             wide: true
         }),
         entities: field("Доступные сущности", "many", [], {
+            descriptions:session.me.access_help?.resources,
             choices: Object.fromEntries(Object.entries(localLabels).filter(([kind]) => session.me.resources.includes(kind))),
             wide: true
         }),
         directions: field("Ограничить направлениями", "many", [], {
-            choices: Object.fromEntries((session.me.directions || []).map((v)=>[
-                    v,
-                    mapped(directions(), v)
-                ])),
+            choices: {...Object.fromEntries((session.me.directions || []).map(v => [v, mapped(directions(), v)])),
+                ...session.me.task_directions},
             wide: true,
             hint: "Пустое поле оставляет область направлений владельца ключа."
         })
@@ -603,16 +607,21 @@ export async function profilePage() {
         location.assign("/");
     });
     return [
-        sectionHead("Профиль", "Личные привязки и доступ к API.", logOut),
+        sectionHead("Профиль", "Личные привязки и доступ к API.", actions(!session.miniSession && session.me.registries?.team && session.me.resources?.includes("documents") && link("Мои данные","documents","wf-profile","btn"),switchAccount(), logOut)),
+        ...(session.me.iam_admin && !session.miniSession ? [await adminFields()] : []),
         h("div", {
             class: "detail-grid"
-        }, panel("Учётная запись", dl({
+        }, panel("Учётная запись", h("div", {}, dl({
             "Имя": me.name,
             "ID": me.id,
             "Направления": ds(me.directions) || "—",
             [me.portal_roles ? "Роли портала" : "Группы Authentik"]: (me.portal_roles || me.groups || []).join(", ") || "—",
             "Часовой пояс": session.zone
-        })), telegramPanel(me)),
+        }), me.access_help?.roles?.length > 0 && h("details", {class:"iam-help"}, h("summary", {}, "Что дают мои роли"),
+            h("dl", {}, me.access_help.roles.map(r => [h("dt", {}, r.name), h("dd", {}, r.help)])),
+            h("a", {href:"#/guide/access"}, "Условия и сочетания ролей")),
+            me.access_help?.actions?.length > 0 && h("details", {class:"iam-help"}, h("summary", {}, "Мои рабочие действия"),
+                h("dl", {}, me.access_help.actions.map(a => [h("dt", {}, a.name), h("dd", {}, a.help)]))))), telegramPanel(me)),
         h("div", {
             class: "sectiongap"
         }, panel("Именованные API-ключи", table([

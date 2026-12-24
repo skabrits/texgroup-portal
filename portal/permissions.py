@@ -91,12 +91,26 @@ WIKI_OPERATIONS = {
     "wiki.dev.edit": "Править, перемещать и восстанавливать страницы разработчиков",
 }
 # The handbook has its own session-only routes. It is not a record registry or a token scope.
-GROUP_SECTIONS = {**SECTIONS, "База знаний": WIKI_OPERATIONS}
+AGENT_OPERATIONS = {
+    "agent.lookup": "Искать и разбирать доступные записи",
+    "agent.attach": "Загружать документы и фото в диалог",
+    "agent.propose": "Поручать изменения в портале",
+    "agent.auto": "Включать автоподтверждение в диалоге",
+    "agent.auto_invite": "Разрешать автоподтверждение приглашений IAM",
+}
+DRIVE_OPERATIONS = {
+    "drive.read": "Открывать Диск и скачивать файлы",
+    "drive.write": "Загружать файлы и вести папки",
+    "drive.share": "Предоставлять группам доступ к своим материалам",
+}
+GROUP_SECTIONS = {**SECTIONS, "Диск": DRIVE_OPERATIONS, "База знаний": WIKI_OPERATIONS, "Помощник": AGENT_OPERATIONS}
 # Existing v1 endpoints dispatch several business operations based on the payload.
 ENDPOINT = {**{op:"request.decide" for op in DECISIONS}, "request.rehearsal":"request.change",
             "document.sent":"document.save", "document.confirmed":"document.save", "document.declined":"document.save"}
 ACTION_KIND = {**ACTIONS, "source.code":"sources", **{op:ACTIONS[parent] for op, parent in ENDPOINT.items()}}
 ACTION_KIND.update(dict.fromkeys(WIKI_OPERATIONS, "wiki"))
+ACTION_KIND.update(dict.fromkeys(AGENT_OPERATIONS, "agent"))
+ACTION_KIND.update(dict.fromkeys(DRIVE_OPERATIONS, "drive"))
 
 
 def resource_bundles():
@@ -143,6 +157,8 @@ def bundles():
     add(auth.trusted_group, WORK | SELF_SERVICE)
     add(auth.chief_group, STOCK | SELF_SERVICE | FINANCE | ORGANIZE | LIFECYCLE | DIRECTIONAL)
     add(auth.chief_group, WIKI_OPERATIONS)
+    add(auth.team_group, DRIVE_OPERATIONS)
+    add(auth.chief_group, DRIVE_OPERATIONS)
     add(GUIDE_EDITOR, {"wiki.guide.create", "wiki.guide.edit"})
     add(DEV_EDITOR, {"wiki.dev.create", "wiki.dev.edit"})
     for direction in cfg().directions.values():
@@ -153,7 +169,7 @@ def bundles():
 
 def available(roles):
     presets = bundles()
-    return PERSONAL.union(*(presets.get(role, set()) for role in roles))
+    return PERSONAL.union(AGENT_OPERATIONS, *(presets.get(role, set()) for role in roles))
 
 
 def grants(state, ids):

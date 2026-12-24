@@ -16,10 +16,10 @@ services:
       timeout: 3s
       retries: 30
   acceptance:
-    image: ${PORTAL_IMAGE:-skabrits/texgroup-portal:1.8.0}
+    image: ${PORTAL_IMAGE:-skabrits/texgroup-portal:1.20.1}
     environment:
       PORTAL_TEST_PG_URL: postgresql://acceptance@db/acceptance
-    command: ["python", "-m", "unittest", "-v", "tests.test_portal", "tests.test_acceptance_extra", "tests.test_links", "tests.test_iam", "tests.test_group_operations", "tests.test_telegram"]
+    command: ["python", "-m", "unittest", "-v", "tests.test_portal", "tests.test_acceptance_extra", "tests.test_links", "tests.test_iam", "tests.test_group_operations", "tests.test_telegram", "tests.test_agent", "tests.test_qr_print"]
     depends_on:
       db: {condition: service_healthy}
     volumes:

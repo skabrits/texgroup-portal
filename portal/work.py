@@ -1,7 +1,8 @@
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from . import stock, links
-from .access import readable, from_row, task_directions_allowed
+from .access import readable, from_row
+from .workspace import task_access
 from .config import cfg
 from .db import require, uid, now, epoch, pack, Problem
 from .fields import directions, display, expect, name, number, short, stamp, urls
@@ -16,8 +17,7 @@ def task(s,a,op,p):
         entry={"author":a.name,"at":now(),"text":name(p.get("text"),"Комментарий",10000)}
         return s.update(row,comments=[*row.get("comments",[]),entry])
     v={**row,**p}
-    dirs=directions(v.get("directions",[]))
-    require(task_directions_allowed(a, row.get("owner", a.id), dirs), "Нет доступа к направлению", 403)
+    dirs, visibility, groups = task_access(s, a, row, v)
     project,_=links.resolve(s,a,{"project":v.get("project")})
     if row and project!=row["project"]:
         require(not row.get("event_id") and not row.get("template") and not any(
@@ -43,7 +43,8 @@ def task(s,a,op,p):
             require(isinstance(item,dict),"Недопустимый пункт списка")
             clean.append({"text":name(item.get("text",item.get("title")),"Пункт",500),"done":bool(item.get("done"))})
         lists[key]=clean
-    values=dict(description=short(v.get("description","")),equipment=v.get("equipment",[]),assignees=v.get("assignees",[]),
+    values=dict(visibility=visibility, visibility_groups=groups,
+        description=short(v.get("description","")),equipment=v.get("equipment",[]),assignees=v.get("assignees",[]),
         priority=priority,start=start,end=end,links=urls(v.get("links",[])),comments=row.get("comments",[]),**lists)
     meta=dict(title=name(v.get("title")),project=project,directions=dirs,status=status)
     if row:
