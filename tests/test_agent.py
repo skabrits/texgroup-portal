@@ -100,6 +100,63 @@ class AgentTests(PortalFixture):
         self.ask("Мои задачи",role="sound")
         self.ask("Shure",role="sound", mode="find", section="equipment",status=403)
 
+    @patch.dict(os.environ, PORTAL_AGENT_COMMANDS="1")
+    def test_group_proposals_skip_collisions_and_recheck_access(self):
+        root = "/api/v1/iam"
+        client = self.browsers["chief"]
+        initial = client.get(root).json()
+        spec = {"tool":"command", "action":"iam.group.create", "bindings":{},
+                "data":{"name.1":"Студия", "roles.1":"tg-sound,tg-light",
+                        "name.2":"Экспозиция", "roles.2":"[]"}}
+        with patch.dict(os.environ, PORTAL_AGENT_COMMANDS="0"):
+            self.plan(expected=403, **spec)
+        ticket = self.plan(**spec)
+        self.assertEqual(ticket["units"], 2)
+        self.assertEqual(client.post(root + "/commands", json={
+            "key":"a"*20,"revision":initial["revision"],"action":"group",
+            "data":{"name":"сТудия","roles":["tg-stock"],"collections":[]}}).status_code, 202)
+        self.decide(ticket, status=409)
+        preview = self.plan(**spec)
+        self.assertEqual(preview["units"], 1)
+        self.assertIn("Имя занято", pack(preview["lines"]))
+        self.assertEqual(self.decide(preview)["group_count"], 1)
+        groups = self.get("chief","iam")["groups"].values()
+        self.assertEqual([g["roles"] for g in groups if g["name"].casefold()=="студия"], [["tg-stock"]])
+        self.assertEqual([g["roles"] for g in groups if g["name"]=="Экспозиция"], [[]])
+        self.assertNotIn("token", self.plan(**spec))
+        ticket = self.plan(**{**spec, "data":{"name":"Медиатека", "roles":"tg-team"}})
+        with transaction() as s:
+            s.run("UPDATE principals SET groups_json=? WHERE id=?", (pack(["tg-team"]),self.people["chief"]))
+        self.decide(ticket, status=403)
+
+    def test_group_preview_inheritance_requirements_and_limits(self):
+        from portal.config import cfg
+        url = "/api/v1/iam/effective"
+        direction = cfg().directions["sound"]
+        auth = cfg().auth
+        def preview(*roles, **changes):
+            reply = self.browsers["chief"].post(url,json={"roles":list(roles),**changes})
+            self.assertEqual(reply.status_code,200,reply.text)
+            return reply.json()
+        self.assertEqual(self.browsers["rookie"].post(url,json={"roles":[]}).status_code,403)
+        chief = preview(auth.chief_group)
+        self.assertIn(auth.chief_group,chief["inherited"][auth.stock_group])
+        self.assertNotIn(auth.trusted_group,chief["inherited"])
+        self.assertNotIn("portal:iam-admin",chief["inherited"])
+        self.assertNotIn("message.reply",chief["effective"])
+        lead = preview(auth.team_group,direction.leads,direction.replies)
+        self.assertIn(direction.leads,lead["inherited"][direction.members])
+        self.assertIn("доверие",lead["conditions"][direction.replies])
+        self.assertNotIn("message.reply",lead["effective"])
+        selected = [auth.team_group,auth.trusted_group,direction.leads,direction.replies]
+        full = preview(*selected)
+        self.assertIn("message.reply", full["effective"])
+        self.assertTrue(full["directions"][0]["reply"])
+        self.assertFalse(full["directions"][0]["decide"])
+        self.assertNotIn("message.reply",preview(*selected,operations=[])["effective"])
+        self.assertNotIn("message.reply",preview(*selected,resources=["requests"])["effective"])
+        self.assertNotIn("room.keys",preview(auth.chief_group,operations=[])["effective"])
+
     def test_create_batch_and_prevent_replay(self):
         result = self.ask("Создай задачи проверить звук; собрать кабели")
         self.assertEqual(result["titles"], ["проверить звук","собрать кабели"])
@@ -148,6 +205,75 @@ class AgentTests(PortalFixture):
         self.approve(over)
         with transaction() as s:
             self.assertEqual(len(s.rows("SELECT * FROM audit WHERE action='agent.auto.use'")), 2)
+
+    def command_preview(self, path, **body):
+        return self.plan(tool="command", action="POST " + path, data={"body":pack(body)}, bindings={})
+
+    @patch.dict(os.environ, PORTAL_AGENT_COMMANDS="1")
+    def test_openapi_repeat_and_shortcuts_share_only_the_same_action(self):
+        first = self.command_preview("/commands/task.save", title="Включить проектор")
+        self.assertEqual(first["auto_scope"], "create")
+        receipt = self.approve(first, allow={"scope":"repeat", "count":2})
+        permit = receipt["allowance"]["permit"]
+        key = receipt["results"][0]["id"]
+        edit = self.command_preview("/commands/task.save", id=key, title="Другая задача")
+        self.assertEqual(edit["auto_scope"], "task.save:edit")
+        self.approve(edit, 403, permit=permit)
+        self.approve(self.command_preview("/buildings", title="Склад"), 403, permit=permit)
+        second = self.plan(tool="create", titles=["Настроить проектор"])
+        self.assertEqual(self.approve(second, permit=permit)["remaining"], 1)
+        third = self.command_preview("/commands/task.save", title="Проверить звук")
+        self.assertEqual(self.approve(third, permit=permit)["remaining"], 0)
+        self.approve(third, 403, permit=permit)
+        self.approve(self.command_preview("/commands/task.save", title="Лишняя"), 409, permit=permit)
+
+    @patch.dict(os.environ, PORTAL_AGENT_COMMANDS="1")
+    def test_openapi_dialog_binds_risk_to_payload_and_invite_opt_in(self):
+        self.get("chief", "iam")
+        first = self.plan(tool="create", titles=["Первая"])
+        plain = self.approve(first, allow={"scope":"dialog"})["allowance"]["permit"]
+        item = self.command_preview("/buildings", title="Корпус с залом")
+        self.assertEqual(self.approve(item, permit=plain)["state"], "done")
+        invite = self.command_preview("/iam/commands", action="invite",
+                                      data={"email":"editor@gmail.com", "groups":["group-0"]})
+        self.approve(invite, 403, permit=plain)
+        folder = self.command_preview("/drive/change", action="folder", name="Планы")
+        grant = self.approve(folder, allow={"scope":"dialog","invitations":True})["allowance"]
+        for path, body in [
+            ("/drive/change", {"action":"trash"}),
+            ("/drive/change", {"action":"share"}),
+            ("/iam/commands", {"action":"group", "data":{"name":"Редакторы"}}),
+            ("/commands/purchase.save", {"title":"Чек", "lines":[]}),
+            ("/commands/message.send", {"id":"demo", "direction":"sound"}),
+            ("/commands/stock.issue", {"id":"demo"}),
+        ]:
+            with self.subTest(path=path, body=body):
+                card = self.command_preview(path, **body)
+                self.assertIsNone(card["auto_scope"])
+                self.approve(card, 403, permit=grant["permit"])
+                self.approve(card, 403, allow={"scope":"dialog"})
+        self.assertEqual(self.approve(invite, permit=grant["permit"])["state"], "queued")
+
+    @patch.dict(os.environ, PORTAL_AGENT_COMMANDS="1")
+    def test_draft_send_and_protected_task_fields_have_distinct_approval(self):
+        draft = {"title":"Лист согласования","template":"document"}
+        self.assertEqual(self.command_preview("/forms/drafts", **draft)["auto_scope"], "forms.drafts:new")
+        for send in (True, "true", 1):
+            self.assertIsNone(self.command_preview("/forms/drafts", send=send, **draft)["auto_scope"])
+        first = self.command_preview("/commands/task.save", title="Репетиция")
+        receipt = self.approve(first, allow={"scope":"dialog"})
+        permit = receipt["allowance"]["permit"]
+        key = receipt["results"][0]["id"]
+        change = self.command_preview("/commands/task.save", id=key, visibility="groups",
+                                      visibility_groups=["group-0"])
+        self.assertIsNone(change["auto_scope"])
+        self.approve(change, 403, permit=permit)
+        comment = self.command_preview("/commands/task.comment", id=key, text="Готово")
+        self.assertEqual(self.approve(comment, permit=permit)["state"],"done")
+        article = self.plan(tool="command", action="POST /wiki/{space}", bindings={},
+                            data={"path.space":"guide","body":pack({"key":"kw1","title":"Сцена","body":"Тест"})})
+        self.assertEqual(article["auto_scope"], "/wiki/guide:new")
+        self.assertEqual(self.approve(article, permit=permit)["state"],"done")
 
     def test_dialog_and_explicit_invitation_opt_in(self):
         def start(**extra):
@@ -308,6 +434,64 @@ class AgentTests(PortalFixture):
         self.assertIn("return",loan["tools"])
         self.decide(self.plan("sound",tool="return",id=loan["id"],version=loan["version"]),"sound")
         self.assertEqual(self.ask("Что на мне?", "sound")["count"],0)
+
+    def test_invitation_batch_revision_providers_and_atomic_decision(self):
+        before = self.get("chief", "agent/invitation")["revision"]
+        spec = dict(tool="invite", emails=["a@vk.com", "b@example.org"], groups=["group-0"], revision=before)
+        self.plan(expected=422, **spec)
+        spec["providers"] = {"b@example.org":"Google"}
+        self.plan(expected=422, **{**spec,"emails":["b@example.org","B@example.org"]})
+        self.plan(expected=422, **{**spec,"emails":["b@example.org","pending1@example.org"]})
+        self.plan(expected=422, **{**spec,"email":"extra@vk.com"})
+        ticket = self.plan(**spec)
+        self.assertEqual(ticket["units"], 2)
+        stale = self.plan(**spec)
+        self.assertEqual(self.get("chief", "agent/invitation")["revision"], before)
+        from portal import iam
+        submit = iam.submit
+        def fail_second(s, actor, action, data, revision, key):
+            if revision > before:
+                raise Problem(409, "Сбой второй записи")
+            return submit(s, actor, action, data, revision, key)
+        with patch.object(iam, "submit", fail_second):
+            self.decide(ticket, status=409)
+        self.assertEqual(self.get("chief", "agent/invitation")["revision"], before)
+        done = self.decide(ticket)
+        self.assertEqual((done["invite_count"], done["state"]), (2, "queued"))
+        self.decide(stale, status=409)
+        self.decide(ticket, status=403)
+        people = self.get("chief","iam")["people"].values()
+        for email in spec["emails"]:
+            self.assertEqual([p["groups"] for p in people if p["email"] == email], [["group-0"]])
+
+    def test_delegated_invitation_batch_scope_and_revocation(self):
+        from portal.db import uid
+        def set_scope(groups):
+            current = self.get("chief", "iam")
+            response = self.browsers["chief"].post("/api/v1/iam/commands", json={
+                "action":"group", "key":uid(), "revision":current["revision"],
+                "data":{"id":"store", "name":"Сотрудники склада", "roles":["tg-stock"],
+                        "collections":[], "delegation":{"invite":groups} if groups else {}}})
+            self.assertEqual(response.status_code, 202, response.text)
+        set_scope(["group-0"])
+        settings = self.get("store", "agent/invitation")
+        self.assertEqual(list(settings["groups"]), ["group-0"])
+        spec = dict(tool="invite", emails=["left@vk.com", "right@vk.com"], revision=settings["revision"])
+        self.plan("store", 422, **spec, groups=["group-1"])
+        ticket = self.plan("store", **spec, groups=["group-0"])
+        set_scope([])
+        self.decide(ticket, "store", status=403)
+        people = self.get("chief", "iam")["people"].values()
+        self.assertFalse(set(spec["emails"]) & {p["email"] for p in people})
+
+    def test_invitation_quota_counts_every_person(self):
+        def ticket(*emails):
+            return self.plan(tool="invite", emails=list(emails), groups=["group-1"],
+                             revision=self.get("chief", "agent/invitation")["revision"])
+        permit = self.approve(ticket("first@gmail.com"),
+                              allow={"scope":"repeat", "invitations":True, "count":2})["allowance"]["permit"]
+        self.approve(ticket("x@gmail.com","y@gmail.com","z@gmail.com"), 409, permit=permit)
+        self.assertEqual(self.approve(ticket("x@gmail.com","y@gmail.com"), permit=permit)["remaining"], 0)
 
     def test_invite_requires_exact_groups_and_current_revision(self):
         self.ask("Пригласи test@vk.com","rookie",status=403)

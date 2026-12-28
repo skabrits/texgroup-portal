@@ -488,9 +488,11 @@ def poll_mattermost():
 
 
 def worker():
+    from .account_removal import purge_files
     next_schedule=0
     while True:
         if epoch()>=next_schedule:
+            purge_files()
             schedule()
             next_schedule=epoch()+max(5,min(60,cfg().auth.membership_ttl))
         if not once(): time.sleep(1)

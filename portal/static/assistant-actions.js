@@ -16,8 +16,16 @@ export function recordLink(title, page, id, hide) {
 
 function resultCard(result, hide) {
     if (result.state === "rejected") return hint("Предложение отменено.");
+    if (result.operation && !result.group_count) return h("div", {class:"agent-success"},
+        row(icon("check"), result.state === "queued" ? "Принято в очередь" : "Выполнено"),
+        hint(result.operation + (result.revision != null ? " · ревизия " + result.revision : "")),
+        result.results.map(r => recordLink(r.title, r.kind, r.id, hide)));
+    if (result.state === "queued" && result.group_count) return h("div", {class:"agent-success"},
+        row(icon("check"), "Передано в IAM · групп " + result.group_count + " · ревизия " + result.revision),
+        recordLink("Проверить синхронизацию групп", "iam", "groups", hide));
     if (result.state === "queued") return h("div", {class:"agent-success"},
-        icon("check"), recordLink("Приглашение передано в IAM · ревизия " + result.revision, "iam", "pending", hide));
+        icon("check"), recordLink("Приглашений передано в IAM · " + (result.invite_count ?? 1) +
+            " · ревизия " + result.revision, "iam", "pending", hide));
     if (result.imported) return h("div", {class:"agent-success"},
         row(icon("check"), "В каталоге добавлено " + result.imported + " шт."),
         result.skipped > 0 && hint("Пропущено совпадений · " + result.skipped + " шт."),
@@ -28,8 +36,15 @@ function resultCard(result, hide) {
         result.results.map(r => recordLink(r.title, r.kind, r.id, hide)));
 }
 
-function decision(card, plan, hide, auto, permit, edit, verify) {
-    const choice = approvalChoice(plan.tool, ["inventory","room"].includes(plan.tool) ? {} : session.me.agent);
+function decision(card, plan, hide, auto, permit, edit, verify, refine) {
+    if (plan.units === 0) {
+        card.replaceChildren(h("strong", {}, plan.label), ...plan.lines.map(hint),
+            recordLink("Открыть группы", "iam", "groups", hide));
+        if (refine) card.append(act("Уточнить", refine, "small"));
+        return;
+    }
+    const scope = plan.auto_scope;
+    const choice = approvalChoice(scope, scope ? session.me.agent : {});
     const footer = row();
     const approve = act("Подтвердить", () => submit("approve"), "small primary", "check");
     const reject = act("Отменить", () => submit("reject"), "small");
@@ -83,13 +98,17 @@ function decision(card, plan, hide, auto, permit, edit, verify) {
     }
     footer.append(approve);
     if (revise) footer.append(revise);
+    if (refine) footer.append(act("Уточнить", () => { if (!approve.disabled) refine(); }, "small"));
     footer.append(reject);
     card.replaceChildren(row(icon("key"), h("strong", {}, "Подтверждение портала")),
         h("b", {}, plan.label), h("span", {}, "От имени · ", plan.actor),
-        h("div", {class:"agent-values" + (plan.tool === "inventory" ? " stock-preview" : "")}, plan.lines.map(text => h("div", {dir:"auto"}, text))),
+        h("div", {class:"agent-values" + (["inventory","invite"].includes(plan.tool) ? " stock-preview" : "")}, plan.lines.map(text => h("div", {dir:"auto"}, text))),
         hint("Действует до " + expire.toLocaleTimeString("ru-RU", {hour:"2-digit", minute:"2-digit"})),
-        choice.el, footer, verify && act("Независимая проверка", verify, "small subtle", "log"), error);
-    if (permit && permit === auto.match(plan.tool, plan.units)) {
+        !scope && hint("Это действие требует личного подтверждения."),
+        choice.el, footer);
+    if (verify) card.append(act("Независимая проверка", verify, "small subtle", "log"));
+    card.append(error);
+    if (scope && permit && permit === auto.match(scope, plan.units)) {
         choice.el.hidden = footer.hidden = true;
         submit("approve", true);
     }
@@ -97,7 +116,11 @@ function decision(card, plan, hide, auto, permit, edit, verify) {
 
 function editor(title, controls, read, hide, auto, direct = false, refine = null, verify = null) {
     const initial = read(true);
-    const permit = ["inventory","room"].includes(initial.tool) ? null : auto.match(initial.tool, initial.titles?.length ?? 1);
+    const generation = auto.version();
+    const thread = auto.thread?.();
+    const units = initial.titles?.length ?? initial.emails?.length ?? 1;
+    const permit = ["create","comment","status","invite"].includes(initial.tool)
+        ? auto.match(initial.tool, units) : null;
     const card = h("section", {class:"agent-review"});
     const error = h("div");
     async function prepare() {
@@ -109,10 +132,16 @@ function editor(title, controls, read, hide, auto, direct = false, refine = null
             // Render a frozen server preview. Only the opaque ticket goes back with the decision.
             if (!card.isConnected) return;
             const original = [...card.childNodes];
-            decision(card, plan, hide, auto, permit, () => {
+            const reviseCommand = data.tool === "command" && refine
+                ? () => refine({tool:data.tool, action:data.action, data:data.data}, card)
+                : null;
+            const unchanged = generation === auto.version() && thread === auto.thread?.();
+            const approved = unchanged && plan.auto_scope && plan.units
+                ? auto.match(plan.auto_scope, plan.units) : null;
+            decision(card, plan, hide, auto, approved, () => {
                 preview.disabled = false;
                 card.replaceChildren(...original);
-            }, JSON.stringify(data) === JSON.stringify(initial) ? verify : null);
+            }, JSON.stringify(data) === JSON.stringify(initial) ? verify : null, reviseCommand);
             card.scrollIntoView({block:"nearest"});
         } catch (err) {
             error.append(warning(err.message));
@@ -123,9 +152,10 @@ function editor(title, controls, read, hide, auto, direct = false, refine = null
     if (direct === "review") queueMicrotask(() => {
         if (card.isConnected) prepare();
     });
-    else if (direct && permit) queueMicrotask(() => {
-        if (card.isConnected && !preview.disabled && permit === auto.match(initial.tool, initial.titles?.length ?? 1)) prepare();
-    });
+    // Invitation cards load IAM choices asynchronously, before the caller mounts the card.
+    else if (direct && permit) setTimeout(() => {
+        if (card.isConnected && !preview.disabled && permit === auto.match(initial.tool, units)) prepare();
+    }, 0);
     card.append(h("strong", {}, title), ...controls,
         row(preview, refine && act("Уточнить",()=>refine(read(true),card),"small"),
             act("Закрыть", () => card.remove(), "subtle small")), error);
@@ -219,11 +249,71 @@ export function taskDraft(titles, hide, auto, direct, refine=null) {
     }), hide, auto, direct, refine);
 }
 
-export async function inviteCard(value, hide, auto) {
-    const invite = await api(root + "invitation");
-    const email = h("input", {type:"email", placeholder:"name@example.org", maxlength:254, value});
-    const provider = h("select", {}, h("option", {value:""}, "Выберите способ входа"),
+function providerPicker() {
+    return h("select", {}, h("option", {value:""}, "Выберите способ входа"),
         h("option", {value:"Google"}, "Google"), h("option", {value:"Mail.ru"}, "Mail.ru"));
+}
+
+function recipientList(draft, invite, groups, hide, auto) {
+    const recipients = draft.emails.map(email => {
+        const domain = email.split("@")[1];
+        const known = Object.hasOwn(invite.domains, domain) ? invite.domains[domain] : "";
+        const pick = h("input", {type:"checkbox", checked:true});
+        const provider = known ? null : providerPicker();
+        const row = h("div", {}, h("label", {class:"agent-check"}, pick, email, known && hint(known)), provider);
+        if (provider) {
+            provider.setAttribute("aria-label", "Вход для " + email);
+            pick.addEventListener("change", () => { provider.disabled = !pick.checked; });
+        }
+        return {email, pick, provider, row};
+    });
+    const unknown = recipients.filter(r => r.provider);
+    const summary = h("summary");
+    function count() {
+        summary.textContent = "Получатели · " + recipients.filter(r => r.pick.checked).length +
+            " из " + recipients.length + " · столбец " + draft.column;
+    }
+    count();
+    const list = h("details", {class:"agent-recipients", open:unknown.length > 0 || recipients.length <= 6},
+        summary, unknown.length > 0 && hint("Выберите способ входа для адресов с собственным доменом."),
+        h("div", {class:"agent-values stock-preview"}, recipients.map(r => r.row)));
+    list.addEventListener("change", count);
+    function read(initial) {
+        const chosen = recipients.filter(r => r.pick.checked);
+        const groupIds = [...groups.querySelectorAll("input:checked")].map(el => el.value);
+        const custom = chosen.filter(r => r.provider);
+        if (!initial) {
+            if (!chosen.length) throw Error("Отметьте получателей.");
+            const missing = custom.find(r => !r.provider.value);
+            if (missing) {
+                list.open = true;
+                missing.provider.focus();
+                throw Error("Выберите способ входа для " + missing.email);
+            }
+            if (!groupIds.length) throw Error("Выберите хотя бы одну группу.");
+        }
+        return {tool:"invite", emails:chosen.map(r => r.email), groups:groupIds, revision:draft.revision,
+            providers:Object.fromEntries(custom.map(r => [r.email, r.provider.value]))};
+    }
+    return editor("Приглашения в портал", [list, groups], read, hide, auto, !unknown.length && !!draft.groups.length);
+}
+
+export async function inviteCard(draft, hide, auto) {
+    const invite = await api(root + "invitation");
+    if (draft.emails && invite.revision !== draft.revision) {
+        return warning("Список IAM изменился. Повторите сверку с таблицей.");
+    }
+    const boxes = Object.entries(invite.groups).map(([id, name]) => {
+        const checkbox = h("input", {type:"checkbox", value:id, checked:draft.groups?.includes(id)});
+        const rights = h("div", {class:"agent-rights", hidden:!checkbox.checked},
+            (invite.rights?.[id] || []).map(text => hint(text)));
+        checkbox.addEventListener("change", () => { rights.hidden = !checkbox.checked; });
+        return h("div", {}, h("label", {class:"agent-check"}, checkbox, name), rights);
+    });
+    const groups = h("fieldset", {}, h("legend", {}, "Группы и права"), boxes);
+    if (draft.emails) return recipientList(draft, invite, groups, hide, auto);
+    const email = h("input", {type:"email", placeholder:"name@example.org", maxlength:254, value:draft.email});
+    const provider = providerPicker();
     function match() {
         const domain = email.value.trim().toLowerCase().split("@")[1];
         const known = Object.hasOwn(invite.domains, domain) ? invite.domains[domain] : "";
@@ -232,14 +322,6 @@ export async function inviteCard(value, hide, auto) {
     }
     email.addEventListener("input", match);
     match();
-    const boxes = Object.entries(invite.groups).map(([id, name]) => {
-        const checkbox = h("input", {type:"checkbox", value:id});
-        const rights = h("div", {class:"agent-rights", hidden:true},
-            (invite.rights?.[id] || []).map(text => hint(text)));
-        checkbox.addEventListener("change", () => { rights.hidden = !checkbox.checked; });
-        return h("div", {}, h("label", {class:"agent-check"}, checkbox, name), rights);
-    });
-    const groups = h("fieldset", {}, h("legend", {}, "Группы приглашённого"), boxes);
     return editor("Бессрочное приглашение", [field("Адрес", email), field("Вход через", provider), groups],
         () => ({tool:"invite", email:email.value.trim(), source:provider.value, revision:invite.revision,
             groups:[...groups.querySelectorAll("input:checked")].map(el => el.value)}), hide, auto);
@@ -308,7 +390,7 @@ export function proposal(data, hide, auto, refine) {
         }
         return current;
     }
-    return editor(data.title,controls,read,hide,auto,false,refine);
+    return editor(data.title,controls,read,hide,auto,data.spec.tool === "command" ? "review" : false,refine);
 }
 
 export function outline(proposed,hide,refine) {

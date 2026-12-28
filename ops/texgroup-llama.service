@@ -1,0 +1,23 @@
+[Unit]
+Description=TeXgroup local Qwen test gateway
+Wants=network-online.target
+After=docker.service network-online.target
+Requires=docker.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -IBu /usr/local/lib/texgroup/texgroup-llama.py serve --key-file /etc/texgroup-llama.key --minutes 0
+Restart=on-failure
+RestartSec=20
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID
+LimitCORE=0
+TasksMax=32
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target

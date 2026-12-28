@@ -1,4 +1,4 @@
-// All profile and response plaintext stays on the member's or author's device.
+// Signatures and private keys stay sealed for storage and delivery.
 import {api, session} from "./ui.js";
 
 const encode = text => new TextEncoder().encode(text);
@@ -19,7 +19,7 @@ const vaultAAD = (account, revision) => JSON.stringify(["texgroup/profile/1",acc
 const rowAAD = (binding, account) => JSON.stringify(["texgroup/consent/1",binding,account]);
 
 function available() {
-    if (!window.isSecureContext || !crypto.subtle) throw Error("Откройте портал по HTTPS для доступа к личным данным.");
+    if (!window.isSecureContext || !crypto.subtle) throw Error("Откройте портал по HTTPS для работы с подписью.");
 }
 async function derive(pass, salt) {
     available();
@@ -30,7 +30,7 @@ async function derive(pass, salt) {
 export async function unlock(pass) {
     available();
     const v = await api("/api/v1/forms/vault");
-    if (!v.revision) throw Error("Создайте профиль в разделе «Мои данные».");
+    if (!v.revision) throw Error("Настройте подпись в разделе «Мои данные».");
     if (v.account !== session.me.id) throw Error("Аккаунт изменился.");
     try {
         const key = await derive(pass,from64(v.salt));
@@ -40,7 +40,7 @@ export async function unlock(pass) {
         throw Error("Проверьте парольную фразу. Профиль не удалось открыть.");
     }
 }
-export async function saveProfile(profile, pass, values, signature) {
+async function protectProfile(profile, pass, signature) {
     available();
     if (pass.length < 12) throw Error("Нужно не менее 12 символов в парольной фразе.");
     const account = session.me.id;
@@ -53,12 +53,27 @@ export async function saveProfile(profile, pass, values, signature) {
     }
     const iv = random(12), salt = random(16);
     const key = await derive(pass,salt);
-    const raw = encode(JSON.stringify({values,signature,private:profile.private}));
+    // Retain the old encrypted fields until the owner explicitly imports them.
+    const legacy = profile.values && Object.keys(profile.values).length;
+    const payload = {signature,private:profile.private};
+    if (legacy) payload.values=profile.values;
+    const raw = encode(JSON.stringify(payload));
     const data = await crypto.subtle.encrypt(gcm(iv,vaultAAD(account,profile.revision+1)),key,raw);
     if (data.byteLength > 270000) throw Error("Уменьшите изображение подписи или длину полей.");
     if (account !== session.me?.id) throw Error("Аккаунт изменился.");
-    await api("/api/v1/forms/vault",{method:"POST",body:{public:profile.public,revision:profile.revision,
-        iv:base64(iv),salt:base64(salt),data:base64(data)}});
+    return {layout:legacy?1:2,public:profile.public,revision:profile.revision,
+        iv:base64(iv),salt:base64(salt),data:base64(data)};
+}
+export async function saveProfile(profile, pass, signature) {
+    const body=await protectProfile(profile, pass, signature);
+    await api("/api/v1/forms/vault",{method:"POST",body});
+}
+export async function prepareMigration(pass) {
+    const old=await unlock(pass);
+    if (!old.values) throw Error("Профиль уже обновлён. Откройте анкету заново.");
+    const {values,...signatureProfile}=old;
+    const vault=await protectProfile(signatureProfile,pass,old.signature);
+    return {account:old.account,values,vault};
 }
 export async function signatureImage(file) {
     if (file.size > 4*1024*1024 || !["image/png","image/jpeg"].includes(file.type)) throw Error("Выберите PNG или JPEG до 4 МиБ.");
@@ -90,6 +105,7 @@ export async function seal(doc, profile) {
 }
 async function openRows(response, profile) {
     if (!response.rows.length) return [];
+    if (response.bio_only) return response.rows.map(row=>row.values);
     const recipient = await crypto.subtle.importKey("pkcs8",from64(profile.private),rsa,false,["decrypt"]);
     return Promise.all(response.rows.map(async row => {
         const raw = await crypto.subtle.decrypt(rsa,recipient,from64(row.key));

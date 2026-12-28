@@ -230,6 +230,8 @@ def render(source, data, *, participant=None, export=False):
         return preview
     output = BytesIO()
     doc.save(output)
+    if export == "paper":
+        return output.getvalue()
     with ZipFile(output) as z:
         return {"parts": {k: encoded(z.read(k)) for k in z.namelist()}, "markers": markers, "images": slots}
 

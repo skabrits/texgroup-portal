@@ -12,8 +12,8 @@ from unittest.mock import patch
 import httpx
 from fastapi.testclient import TestClient
 
-from iam import agent
-from portal import cli, db, delivery, iam, identity
+from iam import agent, mail_repair
+from portal import account_removal, cli, db, delivery, iam, identity
 from portal.access import Actor
 from portal.config import Service, cfg
 from portal.main import app
@@ -228,6 +228,348 @@ class PortalIAM(unittest.TestCase):
         self.assertEqual(client.get("/api/v1/iam", headers={"x-mini-session": token}).status_code, 403)
         self.assertFalse(iam.is_admin(Actor("x", "Test", {"tg-chief"}, channel="api")))
 
+    def removal_fixture(self, *, joined=True):
+        self.start()
+        self.enterContext(patch.dict(os.environ, OIDC_ISSUER="https://id.example.org/"))
+        self.client = TestClient(app, headers={"origin": "http://testserver"})
+        self.enterContext(patch.object(identity, "actor", return_value=self.admin))
+        self.address = "test@mail.ru"
+        people = self.edit("invite", email=self.address, groups=[self.group])["people"]
+        self.key = p.lookup(people, self.address)
+        self.sync()
+        self.member = p.lookup(self.vw.users, self.address)
+        self.path = "/api/v1/iam/removals/"
+        if joined:
+            self.aid = self.auth.register(self.address, "Mail.ru")
+            user = self.auth.users[self.aid]
+            user["date_joined"] = db.now()
+            self.sync()
+            with db.transaction() as s:
+                self.person = identity.upsert(s, identity.issuer(), self.aid, str(user["pk"]), "Test", [])["id"]
+                s.run("UPDATE principals SET iam_uuid=? WHERE id=?", (self.aid, self.person))
+                identity.session(s, self.person)
+                s.run("INSERT INTO onboarding(account) VALUES(?)", (self.person,))
+                s.run("INSERT INTO personal_vaults VALUES(?,1,'public','secret')", (self.person,))
+                s.run("INSERT INTO personal_bios VALUES(?,1,'{}')", (self.person,))
+                s.run("INSERT INTO drive_entries VALUES('doc1','',?,'test','file','[]','[]',1,2,2,'')", (self.person,))
+                self.drive = m.STATE / "drive"
+                self.drive.mkdir()
+                for i in range(1, 3):
+                    name = f"file-{i}"
+                    (self.drive / name).write_bytes(b"test")
+                    s.run("INSERT INTO drive_versions VALUES('doc1',?,?,'',?,4)", (i, self.person, name))
+        get, auth_call, vault_call = self.auth.get, self.auth.call, self.vw.call
+
+        def get_account(url):
+            if url == "/api/v3/core/users/me/":
+                return {"user": self.auth.users[self.ak]}
+            if url.startswith("/api/v3/core/users/"):
+                return self.auth.users[self.aid]
+            return get(url)
+
+        def auth_request(method, url, *args, **kw):
+            if method != "DELETE":
+                return auth_call(method, url, *args, **kw)
+            pk = self.auth.users[self.aid]["pk"]
+            self.assertEqual(url, f"/api/v3/core/users/{pk}/")
+            del self.auth.users[self.aid]
+            self.auth.connections = [r for r in self.auth.connections if r["user"] != pk]
+            if getattr(self, "lost", False):
+                raise TimeoutError()
+
+        def vault_request(method, url, *args, **kw):
+            if method != "DELETE":
+                return vault_call(method, url, *args, **kw)
+            self.assertEqual(url, p.ROOT + "/users/" + self.member)
+            del self.vw.users[self.member]
+
+        self.auth.get, self.auth.call, self.vw.call = get_account, auth_request, vault_request
+
+    def preview_removal(self):
+        result = self.client.post(self.path + "preview", json={"id": self.key})
+        self.assertEqual(result.status_code, 200, result.text)
+        return result.json()
+
+    def confirm_removal(self, preview, status=202, email=None):
+        request = dict(id=self.key, email=email or self.address, plan=preview["plan"])
+        response = self.client.post(self.path + "confirm", json=request)
+        self.assertEqual(response.status_code, status, response.text)
+
+    def test_recent_removal_web_and_resume(self):
+        self.removal_fixture()
+        self.assertNotIn(self.path + "confirm", app.openapi()["paths"])
+        with patch.object(identity, "actor", return_value=Actor("u", "U", {"tg-team"})):
+            self.assertEqual(self.client.post(self.path + "preview", json={"id": self.key}).status_code, 403)
+        preview = self.preview_removal()
+        self.assertEqual(preview["blockers"], [])
+        self.assertEqual(preview["counts"]["versions"], 2)
+        self.assertTrue(preview["counts"]["bio"] and preview["counts"]["signature"])
+        self.confirm_removal(preview, 422, "wrong@example.org")
+        with db.transaction() as s:
+            s.run("UPDATE personal_bios SET revision=2 WHERE account=?", (self.person,))
+        self.confirm_removal(preview, 409)
+        preview = self.preview_removal()
+        self.confirm_removal(preview)
+        self.confirm_removal(preview)
+        with self.assertRaises(db.Problem):
+            self.edit("access", id=self.key, enabled=True)
+        with db.transaction(False) as s:
+            self.assertIsNone(s.one("SELECT 1 FROM sessions WHERE principal=?", (self.person,)))
+        self.lost = True
+        self.sync()
+        self.assertNotIn(self.aid, self.auth.users)
+        self.assertIn(self.member, self.vw.users)
+        self.sync()
+        self.assertNotIn(self.member, self.vw.users)
+        self.assertIn(self.ak, self.auth.users)
+        self.assertIn(self.mid, self.vw.users)
+        (self.drive / "file-1").unlink()
+        account_removal.purge_files()
+        account_removal.purge_files()
+        self.assertEqual(list(self.drive.iterdir()), [])
+        with db.transaction(False) as s:
+            self.assertNotIn(self.key, iam.load(s)["desired"]["people"])
+            for table in ("drive_versions", "drive_entries", "personal_vaults", "personal_bios",
+                          "onboarding", "iam_removals", "principals"):
+                self.assertIsNone(s.one("SELECT 1 FROM " + table), table)
+        self.sync()
+        self.edit("invite", email=self.address, groups=[self.group])
+        self.sync()
+        self.assertNotEqual(p.lookup(self.vw.users, self.address), self.member)
+        new = self.auth.register(self.address, "Mail.ru")
+        self.sync()
+        self.assertIn(new, self.auth.policy["expression"])
+
+    def test_block_removal_age_sharing_and_references(self):
+        self.removal_fixture()
+        self.auth.users[self.aid]["date_joined"] = "2005-01-01T00:00:00Z"
+        self.sync()
+        with db.transaction() as s:
+            s.run("UPDATE drive_entries SET readers='[1]'")
+            s.run("INSERT INTO wiki_pages VALUES('topic','guide',NULL,'Guide','',1,1,?,'')", (self.person,))
+        preview = self.preview_removal()
+        self.assertGreaterEqual(len(preview["blockers"]), 3)
+        self.confirm_removal(preview, 409)
+        self.assertIn(self.aid, self.auth.users)
+        self.assertTrue((self.drive / "file-1").exists())
+
+    def test_protect_existing_members_and_new_links(self):
+        self.removal_fixture()
+        self.vw.users[self.member]["status"] = 1
+        self.sync()
+        denied = self.preview_removal()
+        self.assertIn("Vaultwarden", str(denied["blockers"]))
+        self.confirm_removal(denied, 409)
+        self.vw.users[self.member]["status"] = 0
+        self.sync()
+        self.confirm_removal(self.preview_removal())
+        with db.transaction() as s:
+            s.run("INSERT INTO wiki_pages VALUES('link','guide',NULL,'test','doc1',1,1,'','')")
+        self.sync()
+        self.assertIn(self.aid, self.auth.users)
+        self.assertIn(self.member, self.vw.users)
+        self.assertIn("link", str(self.preview_removal()["blockers"]))
+        self.assertTrue((self.drive / "file-1").exists())
+
+    def test_revoked_mail_account_without_portal_session(self):
+        self.removal_fixture(joined=False)
+        self.aid = self.auth.register(self.address, "Mail.ru")
+        self.auth.users[self.aid]["date_joined"] = db.now()
+        self.sync()
+        self.edit("access", id=self.key, enabled=False)
+        self.sync()
+        preview = self.preview_removal()
+        self.assertEqual(preview["blockers"], [])
+        self.confirm_removal(preview)
+        self.sync()
+        self.assertNotIn(self.aid, self.auth.users)
+        self.assertNotIn(self.member, self.vw.users)
+        account_removal.purge_files()
+        self.sync()
+        self.edit("invite", email=self.address, groups=[self.group])
+        self.sync()
+        self.assertIn(self.address, self.auth.policy["expression"])
+
+    def test_recent_pending_removal(self):
+        self.removal_fixture(joined=False)
+        self.confirm_removal(self.preview_removal())
+        self.sync()
+        account_removal.purge_files()
+        self.assertNotIn(self.member, self.vw.users)
+        self.assertNotIn(self.address, self.auth.policy["expression"])
+
+    def test_mail_profile_and_policy_codes(self):
+        import textwrap
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        address = "new@mail.ru"
+        client = Mock()
+        env = dict(client=client, token={}, info={"email": "  NEW@MAIL.RU ", "name": "Test"})
+        expression = (db.ROOT / "ops/mailru-userinfo.expr").read_text()
+        exec("def mapping():\n" + textwrap.indent(expression, "    "), env)
+        self.assertEqual(env["mapping"]()["email"], address)
+        client.do_request.assert_not_called()
+        env.update(token={"access_token":"fixture"}, info={"id":44})
+        client.do_request.return_value.json.return_value = {"id":44, "email":address}
+        self.assertEqual(env["mapping"]()["email"], address)
+        client.do_request.return_value.json.return_value = {"id":45, "email":address}
+        with self.assertRaisesRegex(ValueError, "profile-mismatch"):
+            env["mapping"]()
+        request = SimpleNamespace(context={"source":SimpleNamespace(pk=1, slug="mail"),
+                                           "oauth_userinfo":{"id":44, "email":address}})
+        env.update(request=request, ak_is_sso_flow=True, ak_logger=Mock(), ak_message=Mock(), User=Mock())
+        env["User"].objects.filter.return_value.exists.return_value = False
+        policy = oauth.expression({"Mail.ru": {"slug":"mail","id":"1"}}, {address:"mail"}, {})
+        policy = policy.replace("from authentik.core.models import User", "")
+        exec("def policy():\n" + textwrap.indent(policy, "    "), env)
+        for email, reason in [(None, "missing-email"), ("other@mail.ru", "no-invite")]:
+            request.context["prompt_data"] = {"email": email}
+            self.assertFalse(env["policy"]())
+            env["ak_logger"].warning.assert_called_with("tg-oauth-deny-" + reason)
+        request.context["prompt_data"] = {"email": " NEW@mail.ru "}
+        self.assertTrue(env["policy"]())
+        env["User"].objects.filter.return_value.exists.return_value = True
+        self.assertFalse(env["policy"]())
+        env["ak_logger"].warning.assert_called_with("tg-oauth-deny-email-taken")
+
+    def test_mail_switch_after_revoked_identity(self):
+        import textwrap
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        invited = "new@mail.ru"
+        old = SimpleNamespace(email="revoked@mail.ru", pk=2, uuid="previous", is_active=True)
+        context = {"source": SimpleNamespace(pk=1, slug="mail")}
+        env = dict(request=SimpleNamespace(context=context), ak_is_sso_flow=True, ak_logger=Mock(),
+                   ak_message=Mock(), User=Mock())
+        env["User"].objects.filter.return_value.exists.return_value = False
+        gate = oauth.expression({"Mail.ru": {"slug":"mail","id":"1"}}, {invited:"mail"}, {})
+        exec("def allow():\n" + textwrap.indent(gate.replace("from authentik.core.models import User", ""), "    "), env)
+        for profile, user, email, reason in [
+            ({"id": 11}, old, old.email, "unlisted-account"),
+            ({"id": 11}, old, invited, "profile-mismatch"),
+            ({"error": "no profile"}, old, invited, "mail-identifier"),
+            ({"id": "None"}, None, invited, "mail-identifier"),
+            ({"id": 22}, None, "new@bk.ru", "no-invite"),
+            ({"id": 22}, None, invited, ""),
+            ({"sub": "second"}, None, invited.upper(), ""),
+        ]:
+            context.update(pending_user=user, prompt_data={"email":email}, oauth_userinfo=profile)
+            self.assertEqual(env["allow"](), not reason)
+            if reason:
+                env["ak_logger"].warning.assert_called_with("tg-oauth-deny-" + reason)
+                self.assertNotIn("@", env["ak_message"].call_args.args[0])
+
+    def test_auto_repair_is_limited_to_enabled_migrated_mail_links(self):
+        import json
+        self.start()
+        with m.lock_state():
+            self.assertFalse(agent.execute("sync"))
+        with db.transaction(False) as s:
+            self.assertFalse(iam.load(s)["failure"])
+        address = self.vw.users[self.pending]["email"]
+        uid = self.auth.register(address, "Mail.ru")
+        self.sync()
+        row = self.auth.connections[-1]
+        row.update(pk=44, identifier="None")
+        mapping = m.read_file(agent.STATE_FILE)
+        pair = mapping["pairs"][uid]
+        pair.pop("source")
+        pin = pair.pop("connection")
+        p.save(mapping)
+        self.vw.users[self.pending]["status"] = 2
+        before = copy.deepcopy((self.vw.users, self.auth.users, self.auth.groups))
+        def pending():
+            line = next(v for v in self.auth.policy["expression"].splitlines() if v.startswith("mail_restore = "))
+            return json.loads(line.partition(" = ")[2])
+
+        self.sync()
+        target = {"uuid":uid, "user":row["user"], "link":44, "source":row["source"], "pin":""}
+        self.assertEqual(pending(), {address:target})
+        self.assertNotIn("texgroup.mail.v1", self.auth.policy["expression"])
+        with self.assertRaises(m.Stop):
+            p.connection(self.auth, self.auth.users[uid], oauth.source_info(self.auth)["Mail.ru"])
+        self.edit("access", id=self.pending, enabled=False)
+        self.sync()
+        self.assertEqual(pending(), {})
+        self.edit("access", id=self.pending, enabled=True)
+        self.sync()
+        self.assertEqual(pending(), {address:target})
+        # An unambiguous successful callback changes only the ID on that row.
+        row["identifier"] = "12345"
+        self.sync()
+        self.sync()
+        self.assertEqual(pending(), {})
+        fixed = m.read_file(agent.STATE_FILE)["pairs"][uid]
+        self.assertEqual(fixed, dict(pair, connection=m.plan_id([row["source"], "12345"])))
+        self.assertEqual(before, (self.vw.users, self.auth.users, self.auth.groups))
+        with db.transaction(False) as s:
+            self.assertEqual(len(s.rows("SELECT * FROM iam_events WHERE action='mail-repair'")), 1)
+        row["identifier"] = "undefined"
+        self.sync()
+        self.assertEqual(pending()[address]["pin"], fixed["connection"])
+        self.assertNotEqual(pending()[address]["pin"], pin)
+
+    def test_mail_callback_only_repairs_a_matching_pinned_link(self):
+        import sys
+        import textwrap
+        from types import SimpleNamespace as Obj
+        from unittest.mock import Mock, MagicMock
+        sid, uid, address = ident(), ident(), "old@mail.ru"
+        remote = "12345678"
+        source = Obj(pk=sid, slug="mail", enabled=True, user_matching_mode="identifier",
+                     provider_type="openidconnect")
+        target = {"uuid":uid, "user":3, "link":81, "source":sid, "pin":m.plan_id([sid,remote])}
+        policy = Obj(expression=oauth.expression({"Mail.ru":{"slug":"mail","id":sid}}, {}, {uid:address},
+                                                 {address:target}))
+        model = Mock()
+        policies = model.objects.filter.return_value
+        policies.get.return_value = policies.select_for_update.return_value.get.return_value = policy
+        user = Obj(email=address, uuid=uid, pk=3, is_active=True, is_superuser=False, type="external")
+        users, sources, links, child = Mock(), Mock(), Mock(), Mock()
+        users.objects.select_for_update.return_value.get.return_value = user
+        sources.objects.select_for_update.return_value.get.return_value = source
+        old = child.objects.get.return_value = Obj(pk=81, identifier="None")
+        items = links.objects.filter.return_value.filter.return_value
+        items.exists.return_value = False
+        items.values_list.return_value = [81]
+        items.update.return_value = 1
+        self.enterContext(patch.dict(sys.modules, {
+            "authentik.core.models":Obj(User=users, UserSourceConnection=links),
+            "authentik.sources.oauth.models":Obj(UserOAuthSourceConnection=child, OAuthSource=sources),
+            "authentik.policies.expression.models":Obj(ExpressionPolicy=model),
+            "django.db":Obj(transaction=MagicMock(),connection=MagicMock())}))
+        client = Mock(source=source, request=Obj(user=Obj(is_authenticated=False),
+                                               path_info="/source/oauth/callback/mail/"))
+        good = {"id":int(remote), "email":address.upper()}
+        response = client.do_request.return_value
+        response.status_code = 200
+        response.json.return_value = good
+        env = dict(info=good, tg_profile=lambda:{"email":address}, source=source, tg_source=sid,
+                   tg_policy=ident(), client=client, token={"access_token":"test"}, ak_logger=Mock())
+        exec("def mapping():\n" + textwrap.indent(mail_repair.HOOK, "    "), env)
+        for info in [dict(good,email_verified=False),dict(good,email="other@mail.ru"),
+                     dict(good,sub="32"),dict(good,id="None"),dict(good,id=42)]:
+            env["info"] = info
+            self.assertEqual(env["mapping"](), {"email":address})
+        client.do_request.assert_not_called()
+        env["info"] = good
+        response.json.return_value = dict(good,id=42)
+        env["mapping"]()
+        response.json.return_value = good
+        old.identifier = "999"
+        env["mapping"]()
+        old.identifier = "None"
+        items.exists.return_value = True
+        env["mapping"]()
+        items.exists.return_value = False
+        user.is_active = False
+        env["mapping"]()
+        user.is_active = True
+        items.update.assert_not_called()
+        self.assertEqual(env["mapping"](), {"email":address})
+        items.update.assert_called_once_with(identifier=remote)
+        env["ak_logger"].warning.assert_not_called()
+
     def test_preflight_and_stale_import(self):
         key = self.prepare()
         self.vw.groups[self.gid]["name"] = "Renamed"
@@ -280,6 +622,99 @@ class PortalIAM(unittest.TestCase):
         self.assertNotIn("stock.return", permissions())
         self.sync()
         self.assertNotIn("stock.return", permissions())
+
+    def test_key_manager_and_unpublished_iam_removal(self):
+        self.start()
+        user = self.auth.users[self.auth.register("wait@vk.com", "Mail.ru")]
+        group = dict(id=self.group, name="Команда", roles=["tg-team", "portal:room-keys"], collections=[])
+        self.edit("group", **group, operations=["room.keys"])
+        self.sync()
+        issuer = "https://id.example.test/application/o/texgroup/"
+        self.enterContext(patch.dict(os.environ, OIDC_ISSUER=issuer))
+        self.enterContext(patch.object(iam, "managed", return_value=True))
+        def directory(url, **kwargs):
+            return httpx.Response(200,json=dict(user,groups_obj=[]),request=httpx.Request("GET",url))
+        self.enterContext(patch.object(identity.httpx, "get", side_effect=directory))
+        with db.transaction() as s:
+            person = identity.upsert(s,issuer,"keys-user",str(user["pk"]),"Ответственный",[])["id"]
+            session = identity.session(s, person)
+        client = self.enterContext(TestClient(app, headers={"origin":"http://testserver", "X-Portal-Actor":person}))
+        client.cookies.set("portal_session",session)
+        path = "/api/v1/room-keys"
+        listing = client.get(path).json()
+        self.assertTrue(listing["manage"])
+        self.assertIn(person,listing["people"])
+        self.edit("group", **group, operations=[])
+        self.assertFalse(client.get(path).json()["manage"])
+        self.assertEqual(client.post(path+"/grant",json={"rooms":["hall"],"people":[person],
+                                                         "starts":listing["today"]}).status_code,403)
+
+    def test_key_directory_includes_active_iam_people_before_first_portal_login(self):
+        self.start()
+        self.edit("group", id=self.group, name="Команда", roles=["tg-team","tg-chief","tg-verified"], collections=[])
+        emails = [f"member{n}@gmail.com" for n in range(5)]
+        for email in emails:
+            self.edit("invite", email=email, groups=[])
+        self.sync()
+        users = [self.auth.users[self.auth.register(email)] for email in emails]
+        for index, user in enumerate(users):
+            user["name"] = f"Участник {index}"
+        self.sync()
+        issuer = "https://id.example.test/application/o/texgroup/"
+        self.enterContext(patch.dict(os.environ, OIDC_ISSUER=issuer))
+        self.enterContext(patch.object(iam, "managed", return_value=True))
+
+        def directory(url, **kwargs):
+            pk = int(url.rstrip("/").split("/")[-1])
+            user = next(person for person in self.auth.users.values() if person["pk"] == pk)
+            return httpx.Response(200, json=dict(user, groups_obj=[]), request=httpx.Request("GET",url))
+
+        def login(user):
+            with db.transaction() as s:
+                key = identity.upsert(s,issuer,user["uuid"],str(user["pk"]),user["name"],[])["id"]
+                token = identity.session(s, key)
+            client = self.enterContext(TestClient(app, headers={"origin":"http://testserver","X-Portal-Actor":key}))
+            client.cookies.set("portal_session", token)
+            self.assertEqual(client.get("/api/v1/me").status_code, 200)
+            return client, key
+
+        self.enterContext(patch.object(identity.httpx, "get", side_effect=directory))
+        chief, _ = login(self.auth.users[self.ak])
+        for user in users[:2]:
+            login(user)
+        path = "/api/v1/room-keys"
+        data = chief.get(path).json()
+        self.assertCountEqual([v["name"] for v in data["people"].values()], ["Example"]+[u["name"] for u in users])
+        self.assertNotIn("@", str(data["people"]))
+        self.assertNotIn(self.pending, data["people"])
+        with db.transaction() as s:
+            self.assertEqual(len(s.rows("SELECT id FROM principals")), 3)
+        pending_login = next(k for k,v in data["people"].items() if v["name"] == users[-1]["name"])
+        self.assertFalse(data["people"][pending_login]["signer"])
+        body = dict(rooms=["hall"], people=[pending_login], starts=data["today"])
+        ids = chief.post(path+"/grant",json=body).json()["created"]
+        sheet = dict(grants=ids,day=data["today"],recipient="Вахта")
+        before = chief.post(path+"/preview",json=sheet).json()
+        self.assertIn(users[-1]["name"], str(before))
+        self.assertEqual(chief.post(path+"/preview",json=dict(sheet,signer=pending_login)).status_code,409)
+        owner, key = login(users[-1])
+        listing = chief.get(path).json()
+        self.assertEqual(len(listing["people"]),6)
+        self.assertEqual(listing["grants"][0]["person"],key)
+        self.assertEqual(chief.post(path+"/grant",json=dict(body,people=[key])).json()["created"],[])
+        self.assertEqual(chief.post(path+"/grant",json=body).json()["created"],[])
+        self.assertEqual(chief.post(path+"/preview",json=sheet).json(),before)
+        self.assertEqual(owner.post(path+"/grant",json=body).status_code,403)
+        self.assertEqual(owner.post("/api/v1/forms/bio",json={"revision":0,"values":{"course":"3"}}).status_code,200)
+        self.assertEqual(chief.get("/api/v1/forms/bio/team/"+key).json()["values"],{"course":"3"})
+        with db.transaction() as s:
+            identity_key = p.lookup(iam.load(s)["desired"]["people"], emails[-1])
+        self.edit("access",id=identity_key,enabled=False)
+        self.assertEqual(chief.get("/api/v1/forms/bio/team/"+key).status_code,404)
+        self.assertNotIn(key, chief.get(path).json()["people"])
+        self.assertEqual(chief.get(path).json()["grants"][0]["status"],"disabled")
+        self.assertEqual(chief.post(path+"/preview",json=sheet).status_code,409)
+        self.assertEqual(chief.post(path+"/grant",json=dict(body,people=[key])).status_code,422)
 
     def test_agent_uses_published_membership_and_rechecks_directory_before_write(self):
         self.start()
@@ -698,6 +1133,62 @@ class PortalIAM(unittest.TestCase):
         with self.assertRaises(m.Stop):
             self.sync()
         self.assertFalse(self.auth.writes or self.vw.writes)
+
+    def test_explicit_groups_project_as_one_revision_and_resume(self):
+        self.start()
+        with db.transaction() as s:
+            before = iam.load(s)
+            entries = []
+            for key in ("sound", "light", "cameras", "stream"):
+                d = cfg().directions[key]
+                entries.append({"name":d.name, "roles":[d.members]})
+                entries.append({"name":d.name + " old", "roles":[d.members,d.leads,d.replies,d.decisions]})
+            plan = iam.group_plan(before, entries, {})
+            key = ident()
+            for _ in range(2):
+                result = iam.submit(s, self.admin, "groups.create", plan["data"], plan["revision"], key)
+                self.assertEqual(result["revision"], before["revision"] + 1)
+            pending = iam.load(s)
+            self.assertEqual(pending["published"], before["published"])
+            self.assertEqual(pending["desired"]["people"], before["desired"]["people"])
+            self.assertEqual(iam.group_plan(pending, entries, {})["items"], [])
+        names = {"Звук", "Свет", "Камеры", "Трансляция"}
+        expected = names | {name + " old" for name in names}
+        self.assertEqual({i["name"] for i in plan["items"]}, expected)
+        original = self.vw.call
+        def interrupted(method, url, *args, **kwargs):
+            reply = original(method, url, *args, **kwargs)
+            if method == "POST" and url.endswith("/groups") and len(self.vw.groups) == 4:
+                raise m.Stop("lost reply")
+            return reply
+        with patch.object(self.vw, "call", side_effect=interrupted), self.assertRaises(m.Stop):
+            self.sync()
+        self.sync()
+        self.sync()
+        self.assertEqual({g["name"] for g in self.vw.groups.values()}, expected | {"Команда"})
+        self.assertEqual({g["name"] for g in self.auth.groups.values()}, {"vw-" + n for n in expected} | {"vw-team"})
+        self.assertEqual(len(self.vw.groups), 9)
+        self.assertEqual(len(self.auth.groups), 9)
+        self.assertFalse(self.vw.invites)
+        with db.transaction() as s:
+            state = iam.load(s)
+            self.assertEqual(state["completed"], pending["revision"])
+            self.assertEqual(state["published"], pending["desired"])
+            event = next(e for e in iam.view(s)["events"] if e["action"] == "groups.create")
+            self.assertEqual(set(event["groups"]), expected)
+
+    def test_group_batch_validates_each_entry_before_applying(self):
+        self.start()
+        with db.transaction() as s:
+            before = iam.load(s)
+            for bad in ({"name":"Дежурные", "roles":[]}, {"name":"setup-secret","roles":[]},
+                        {"name":"Проект","roles":["unknown"]}, {"name":"Проект","roles":"tg-team"},
+                        {"name":"Проект","roles":["tg-team","tg-team"]},
+                        {"name":"Проект","roles":[], "people":["user"]}):
+                entries = [{"name":"дежурные","roles":["tg-team"]}, bad]
+                with self.subTest(bad=bad), self.assertRaises(db.Problem):
+                    iam.submit(s, self.admin, "groups.create", {"entries":entries}, before["revision"], ident())
+                self.assertEqual(iam.load(s)["desired"], before["desired"])
 
     def test_resume_lost_group_reply(self):
         self.start()

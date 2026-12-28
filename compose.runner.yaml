@@ -7,7 +7,7 @@ services:
     volumes:
       - /var/lib/texgroup-runtime/runner:/data/runner
   runner:
-    image: ${RUNNER_IMAGE:-skabrits/texgroup-runner:1.7.2}
+    image: ${RUNNER_IMAGE:-skabrits/texgroup-runner:1.9.1}
     user: "10002:10001"
     group_add: ["${DOCKER_GID:?Set Docker socket GID}"]
     init: true

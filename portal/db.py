@@ -5,6 +5,7 @@ import sqlite3
 import time
 import uuid
 from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from pathlib import Path
 from .config import ROOT, cfg, data_dir, demo, secret
@@ -116,8 +117,25 @@ def unpack(row):
     return {**extra, **row}
 
 
+_local_request = ContextVar("portal_local_request", default=None)
+
+
 @contextmanager
-def transaction(write=True):
+def join_request(store):
+    """One awaited, in-process API request shares the caller's transaction and ticket lock."""
+    token = _local_request.set(store)
+    try:
+        yield
+    finally:
+        _local_request.reset(token)
+
+
+@contextmanager
+def transaction(write=True, *, threaded=False):
+    shared = _local_request.get()
+    if shared is not None:
+        yield shared
+        return
     url = os.environ.get("DATABASE_URL","")
     pg = url.startswith(("postgres://","postgresql://")) or (not url and bool(os.environ.get("POSTGRES_HOST")))
     if pg:
@@ -131,7 +149,7 @@ def transaction(write=True):
         require(demo(), "Для production требуется PostgreSQL", 503)
         data_dir().mkdir(parents=True,exist_ok=True)
         path = url.removeprefix("sqlite:///") if url else str(data_dir() / "demo.sqlite3")
-        conn = sqlite3.connect(path,timeout=25,isolation_level=None)
+        conn = sqlite3.connect(path,timeout=25,isolation_level=None,check_same_thread=not threaded)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys=ON")
     try:

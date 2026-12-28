@@ -21,6 +21,13 @@ class RunnerError(ValueError):
     """Safe to display. Error messages contain no remote data or traceback."""
 
 
+def lab_seconds() -> int:
+    value = os.environ.get("TEXGROUP_LAB_SECONDS", "120")
+    if not re.fullmatch(r"[0-9]{1,4}", value) or not 1 <= int(value) <= 3600:
+        raise RunnerError("TEXGROUP_LAB_SECONDS должен быть от 1 до 3600")
+    return int(value)
+
+
 def json_bytes(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True,
                       allow_nan=False).encode("utf-8")

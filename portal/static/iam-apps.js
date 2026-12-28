@@ -13,18 +13,28 @@ export function rolePicker(data, selected, focus) {
     function category(title, ids, children, read, expanded = false) {
         const count = h("span", {class:"iam-badge"});
         const block = h("details", {open:expanded}, h("summary", {}, title, " ", count), children);
-        function update() { count.textContent = read().length + " / " + ids.length; }
+        const choices = children.className === "checks" ? children : null;
+        function update() {
+            const direct = read().length;
+            const inherited = choices ? Array.from(choices.querySelectorAll("input:checked"))
+                .filter(input => input.disabled).length : 0;
+            count.textContent = (direct + inherited) + " / " + ids.length;
+            count.title = inherited ? "Назначено напрямую · " + direct + ", через роли · " + inherited : "";
+        }
         block.addEventListener("change", update);
         update();
         reads.push(read);
         root.append(block);
-        blocks.push({block, title, ids, choices:children.className === "checks" ? children : null});
+        blocks.push({block, title, ids, choices, update});
         return block;
     }
     for (const [name, ids] of Object.entries(help.categories)) {
         const choices = Object.fromEntries(ids.map(id => [id, data.roles[id]]));
         const list = field(name, "many", selected, {choices, descriptions:help.roles});
-        category(name, ids, list.control, list.read, !focus && name === "Работа в портале");
+        // Inherited boxes are display-only. Persist just the group's own assignments.
+        const direct = () => Array.from(list.control.querySelectorAll("input:checked"))
+            .filter(input => !input.disabled).map(input => input.value);
+        category(name, ids, list.control, direct, !focus && name === "Работа в портале");
     }
     const appsHeading = h("h4", {}, "Приложения");
     root.append(appsHeading);
@@ -64,7 +74,8 @@ export function rolePicker(data, selected, focus) {
         empty.hidden = blocks.some(({block}) => !block.hidden);
     });
     if (target) requestAnimationFrame(() => target.scrollIntoView({block:"center"}));
-    return {el:root, control:root, read:() => reads.flatMap(read => read())};
+    return {el:root, control:root, read:() => reads.flatMap(read => read()),
+        refreshCounts:() => blocks.forEach(item => item.update())};
 }
 
 function showSecret(result) {

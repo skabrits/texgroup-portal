@@ -1,7 +1,17 @@
 import {act, api, h} from "./ui.js";
 
-const tools = {create:"Создание задач", status:"Статусы задач", comment:"Комментарии",
-    invite:"Приглашения IAM", take:"Получение оборудования", return:"Возврат оборудования"};
+const tools = {
+    create:"Создание задач", status:"Статусы задач", comment:"Комментарии", invite:"Приглашения IAM",
+    "task.save:edit":"Правки задач", "stock.reserve":"Бронирование оборудования",
+    "request.create":"Новые черновики заявок", "request.edit:draft":"Правки черновиков заявок",
+    "document.save:draft":"Правки черновиков документов",
+    "forms.drafts:new":"Создание черновиков Word", "forms.drafts:edit":"Правки черновиков Word",
+    "equipment.save:new":"Добавление оборудования", "equipment.save:edit":"Правки карточек оборудования",
+    "room.save:new":"Создание помещений", "room.save:edit":"Правки помещений", "buildings:new":"Добавление зданий",
+    "drive.folder:new":"Создание папок", "drive.folder:rename":"Переименование папок", "drive.folder:move":"Перенос папок",
+    "/wiki/guide:new":"Создание инструкций", "/wiki/guide:edit":"Правки инструкций",
+    "/wiki/dev:new":"Новые статьи для разработчиков", "/wiki/dev:edit":"Правки статей для разработчиков"
+};
 
 function revoke(permit) {
     if (permit) api("/api/v1/agent/stop", {method:"POST", keepalive:true, body:{permit}}).catch(() => {});
@@ -21,16 +31,16 @@ export function dialogApproval() {
         revoke(old?.permit);
     }
     function render() {
-        const label = grant.tool === "all" ? "Все действия до конца диалога" :
-            tools[grant.tool] + " · осталось " + grant.remaining;
-        const status = grant.invitations ? "Включая приглашения IAM" : "Приглашения требуют проверки";
+        const label = grant.tool === "all" ? "Обычные действия до конца диалога" :
+            (tools[grant.tool] || grant.label || grant.tool) + " · осталось " + grant.remaining;
+        const status = grant.invitations ? "Включая приглашения IAM" : "Критические действия подтверждаются отдельно";
         bar.hidden = false;
         bar.replaceChildren(h("div", {}, h("strong", {}, label), h("small", {}, status)),
             act("Выключить", clear, "small"));
     }
     function match(tool, units) {
         if (grant && Date.now() >= grant.expires * 1000) clear();
-        if (!grant || (tool !== grant.tool && grant.tool !== "all")) return;
+        if (!tool || !grant || (tool !== grant.tool && grant.tool !== "all")) return;
         if (tool === "invite" && !grant.invitations) return;
         if (grant.remaining !== null && units > grant.remaining) return;
         return grant.permit;
@@ -58,13 +68,13 @@ export function approvalChoice(tool, caps) {
     const scope = h("select", {"aria-label":"Автоподтверждение"},
         h("option", {value:"once"}, "Только это действие"),
         (tool !== "invite" || caps.auto_invite) && h("option", {value:"repeat"}, "Ещё несколько таких действий"),
-        h("option", {value:"dialog"}, "Все действия в этом диалоге"));
+        h("option", {value:"dialog"}, "Все обычные действия в этом диалоге"));
     const count = h("input", {type:"number", min:1, max:2147483647, step:1, value:3, "aria-label":"Число повторов"});
-    const repeats = h("label", {class:"agent-field"}, "Сколько следующих действий", count,
+    const repeats = h("label", {class:"agent-field"}, tools[tool] || "Повторы", " · сколько ещё", count,
         tool === "create" && h("small", {}, "Каждая новая задача расходует один повтор."));
     const optIn = h("input", {type:"checkbox"});
     const invites = h("label", {class:"agent-check"}, optIn, "Включить приглашения IAM с правами выбранных групп и коллекций");
-    const note = h("small", {class:"agent-note"}, "Действует до отключения, нового диалога или окончания сессии. Портал проверит права перед каждой операцией.");
+    const note = h("small", {class:"agent-note"}, "Критические действия требуют личного подтверждения. Разрешение действует до отключения, нового диалога или окончания сессии.");
     function update() {
         repeats.hidden = scope.value !== "repeat";
         note.hidden = scope.value === "once";

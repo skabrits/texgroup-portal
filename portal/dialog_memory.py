@@ -10,6 +10,7 @@ from .db import pack, require
 
 TTL = 30 * 60
 LIMIT = 48 * 1024**2
+HISTORY_CHARS = 384000
 _lock = threading.Lock()
 _items = OrderedDict()
 
@@ -18,8 +19,12 @@ _items = OrderedDict()
 class Dialog:
     owner: tuple
     turns: list = field(default_factory=list)
+    first_dependent: int | None = None
     references: list = field(default_factory=list)
     search: dict | None = None
+    pending_web: dict | None = None
+    pending: dict | None = None
+    web: dict | None = None
     pages: list = field(default_factory=list)
     file: tuple | None = None
     tables: dict = field(default_factory=dict)
@@ -32,6 +37,7 @@ class Dialog:
 
     def replace_file(self, attachment):
         self.file = attachment
+        self.pending = None
         self.mapping = {}
         self.tables.clear()
         self.draft_ref = ""
@@ -54,9 +60,26 @@ class Dialog:
         return self.tables[ref]
 
     def add(self, turn):
+        if self.first_dependent is None and (self.references or self.pages):
+            self.first_dependent = len(self.turns)
         self.turns.append(turn)
-        while len(self.turns) > 20 or (len(self.turns) > 1 and len(pack(self.turns)) > 56000):
-            self.turns.pop(0)
+        # Keep the initial request as an anchor. The inference window is sized independently.
+        size = len(pack(self.turns))
+        while len(self.turns) > 2 and size > HISTORY_CHARS:
+            size -= len(pack(self.turns.pop(1))) + 1
+            if self.first_dependent is not None and self.first_dependent > 1:
+                self.first_dependent -= 1
+
+    def independent_turns(self):
+        """Keep unrelated exchanges and user input, discard text inferred from stale sources."""
+        if self.first_dependent is None:
+            return list(self.turns)
+        keep = self.turns[:self.first_dependent]
+        for turn in self.turns[self.first_dependent:]:
+            public = {k:turn[k] for k in ("пользователь", "портал") if k in turn}
+            if public:
+                keep.append(public)
+        return keep
 
 
 def _get(handle, owner):
@@ -68,6 +91,11 @@ def _get(handle, owner):
         return record[2]
 
 
+def require_live(handle, owner):
+    with _lock:
+        require(_get(handle, owner), "Диалог завершён. Подтвердите действие вручную.", 409)
+
+
 def read(handle, owner):
     if not handle:
         return Dialog(owner)
@@ -77,9 +105,21 @@ def read(handle, owner):
         return deepcopy(existing)
 
 
+def consume_web(handle, work, nonce):
+    """Consume before sending, even if generation fails or the browser disconnects."""
+    with _lock:
+        current = _get(handle, work.owner)
+        require(current and current.revision == work.revision and current.pending_web
+                and current.pending_web["id"] == nonce, "Поиск уже подтверждён или диалог изменился.", 409)
+        current.pending_web = None
+        current.revision += 1
+        work.revision = current.revision
+
+
 def save(handle, work):
     size = (len(work.file[1]) if work.file else 0) + 4 * len(pack(
-        [work.turns, work.references, work.pages, work.search, work.tables, work.spec, work.mapping]))
+        [work.turns, work.references, work.pages, work.search, work.tables, work.spec, work.mapping,
+         work.pending_web, work.web, work.pending]))
     require(size <= LIMIT, "Для этого диалога слишком много данных. Сократите таблицу.", 413)
     with _lock:
         existing = _get(handle, work.owner)
@@ -96,10 +136,26 @@ def save(handle, work):
         return handle
 
 
+def forget_user(user):
+    with _lock:
+        for handle, (_, _, dialog) in list(_items.items()):
+            if dialog.owner[1] == user:
+                del _items[handle]
+
+
 def forget(handle, owner):
     with _lock:
         if _get(handle, owner):
             del _items[handle]
+
+
+def refresh(handle, owner, revision):
+    """A stale source must not force a new conversation or restore an outdated draft."""
+    current = read(handle, owner)
+    require(current.revision == revision, "Диалог уже изменён.", 409)
+    work = Dialog(owner, turns=current.independent_turns(), revision=current.revision,
+                  sequence=current.sequence)
+    return save(handle, work)
 
 
 def receipt(handle, owner, tool, outcome):
@@ -108,14 +164,22 @@ def receipt(handle, owner, tool, outcome):
         work = _get(handle, owner)
         if not work:
             return
-        work.add({"портал": {"действие":tool, "итог":outcome["state"],
-                             "записей":len(outcome.get("results", [])), "добавлено штук":outcome.get("imported")}})
+        receipt = {"действие":outcome.get("operation",tool), "итог":outcome["state"],
+                   "записей":len(outcome.get("results", [])), "добавлено штук":outcome.get("imported")}
+        work.pending = None
+        if outcome.get("invite_count"):
+            receipt.update({"записей": outcome["invite_count"], "ревизия": outcome["revision"]})
+        if tool == "iam.group.create":
+            receipt.update({"записей": outcome["group_count"], "ревизия": outcome["revision"]})
+        work.add({"портал": receipt})
         work.spec = None
         work.draft_ref = ""
         work.revision += 1
         # Do not re-use stale search data after changing a record.
         changed = {row["id"] for row in outcome.get("results", ())}
-        if changed.intersection(r["id"] for r in work.references):
-            work.references.clear()
+        if outcome["state"] in {"done","queued"} and (changed.intersection(r["id"] for r in work.references)
+                or any(r["kind"]=="api" for r in work.references)):
+            work.references = [ref for ref in work.references if ref["id"] not in changed and ref["kind"]!="api"]
             work.search = None
-            work.turns = [work.turns[-1]]
+            work.turns = work.independent_turns()
+            work.first_dependent = None

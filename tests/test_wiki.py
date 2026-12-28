@@ -22,10 +22,10 @@ class WorkspaceTests(PortalFixture):
 
     def test_links_open_after_sign_in(self):
         client = self.browsers["chief"]
-        for route in ("guide/tasks", "dev", "board", "tour/tasks", "tasks"):
+        for route in ("guide/tasks", "dev", "board", "tour/tasks", "tasks", "profile/start"):
             result = client.get("/auth/demo/chief", params={"page": route})
             self.assertEqual(result.headers["location"], "/#/" + route)
-        for route in ("https://example.org", "//example.org", "dev/../iam", "board?x"):
+        for route in ("https://example.org", "//example.org", "dev/../iam", "board?x", "profile/start/extra"):
             self.assertEqual(client.get("/auth/demo/chief", params={"page": route}).status_code, 422)
 
     def save(self, role="chief", space="guide", status=200, **changes):

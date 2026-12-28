@@ -116,6 +116,32 @@ class GroupOperations(PortalFixture):
         self.cmd("sound","document.save",{"id":doc["id"],"status":"confirmed","text":"Замена"},403)
         self.cmd("sound","document.save",{"id":doc["id"],"status":"confirmed"})
 
+    def test_explicit_group_roles_only_supplement_existing_sections(self):
+        initial = self.get("chief", "iam")
+        self.admin("groups.create", entries=[
+            {"name":"Звук", "roles":["tg-sound"]},
+            {"name":"Звук old", "roles":["tg-sound","tg-sound-lead","tg-sound-reply","tg-sound-decide"]},
+        ])
+        groups = self.get("chief", "iam")["groups"]
+        added = {g["name"]: key for key,g in groups.items() if key not in initial["groups"]}
+        for suffix in ("", " old"):
+            key = added["Звук" + suffix]
+            group = groups[key]
+            self.admin("group", id=key, name=group["name"], roles=group["roles"],
+                       collections=[], people=[self.people["sound"]], operations=group["operations"])
+            group = self.get("chief", "iam")["groups"][key]
+            basic = {"roles":["tg-team", "tg-verified"], "resources":["requests", "messages", "events"],
+                     "operations":[]}
+            policy = {"groups":{"base": basic, key: group}}
+            grants = permissions.grants({"desired":policy, "published":policy}, policy["groups"])
+            user = Actor("member","Member",grants)
+            self.assertEqual(user.directions(), {"sound"})
+            self.assertEqual(user.directions("replies"), {"sound"} if suffix else set())
+            self.assertEqual(user.directions("decisions"), {"sound"} if suffix else set())
+            self.assertEqual(user.actions() & permissions.DIRECTIONAL, permissions.DIRECTIONAL if suffix else set())
+            self.assertFalse(user.allows_kind("equipment") or user.allows_kind("bookings") or user.chief)
+            self.assertNotIn(permissions.LIMIT + "agent.auto", grants)
+
     def test_registry_permissions_limit_api_chat_and_attachments(self):
         self.grants("sound", {"roles":["tg-team","tg-sound","tg-verified","tg-sound-reply"],
                               "resources":["requests"], "operations":["token.create"]})

@@ -2,13 +2,13 @@
 # Build locally. Only the explicit push-all command publishes images.
 set -eu
 cd "$(dirname "$0")/.."
-portal=skabrits/texgroup-portal:1.20.1
+portal=skabrits/texgroup-portal:1.30.0
 local4b=skabrits/texgroup-assistant:qwen35-4b-sm61-v1
 qwen4b=skabrits/texgroup-assistant:qwen35-4b-v1
-agent=skabrits/texgroup-agent:1.6.1
-iam=skabrits/texgroup-iam:1.7.2
+agent=skabrits/texgroup-agent:1.10.0
+iam=skabrits/texgroup-iam:1.8.3
 postgres=skabrits/texgroup-postgres:16-1.2.0
-runner=skabrits/texgroup-runner:1.7.2
+runner=skabrits/texgroup-runner:1.9.1
 adapter=skabrits/texgroup-adapter:1.2.0
 case "${1:-all}" in
     portal) docker build --pull -t "$portal" -f Dockerfile . ;;

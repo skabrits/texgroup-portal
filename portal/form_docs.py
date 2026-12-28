@@ -1,4 +1,4 @@
-"""Private document workflow. Only public form data and opaque envelopes cross this API."""
+"""Personal profiles, consent for document fields and client-encrypted signatures."""
 from base64 import b64decode
 import json
 from typing import Annotated, Literal
@@ -10,15 +10,17 @@ from fastapi.responses import Response
 from io import BytesIO
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import iam, identity, transfers, word_forms as word
+from . import iam, identity, participants, transfers, word_forms as word
 from .access import from_row
 from .db import Problem, digest, now, pack, require, transaction, uid
 
 router = APIRouter(prefix="/api/v1/forms", tags=["Документы и подписи"])
+KEY_LIST = "roomkeyslistv1"
 DEFAULT = {"fio": "ФИО", "role": "Должность", "course": "Курс", "direction": "Направление",
            "phone": "Мобильный телефон", "workphone": "Служебный телефон", "note": "Примечание"}
 Label = Annotated[str, Field(min_length=1, max_length=160, pattern=r"^[^\x00-\x1f\u202a-\u202e]+$")]
 Key = Annotated[str, Field(pattern="^" + word.NAME + "$")]
+BioValue = Annotated[str, Field(max_length=500, pattern=r"^[^\x00-\x1f\u202a-\u202e⟦⟧]*$")]
 Value = Annotated[str, Field(max_length=3000, pattern=r"^[^\x00-\x08\x0b-\x1f\u202a-\u202e⟦⟧]*$")]
 
 
@@ -42,11 +44,18 @@ class Category(Strict):
 
 
 class Vault(Strict):
+    layout: Literal[1, 2] = 1
     public: str = Field(max_length=1024)
     revision: int = Field(ge=0)
     salt: str = Field(max_length=28)
     iv: str = Field(max_length=20)
     data: str = Field(max_length=365000)
+
+
+class Bio(Strict):
+    migrated_vault: Vault | None = None
+    revision: int = Field(ge=0)
+    values: dict[Key, BioValue] = Field(max_length=96)
 
 
 class Document(Strict):
@@ -63,6 +72,7 @@ class Document(Strict):
 class Consent(Strict):
     binding: str = Field(max_length=64)
     choice: Literal["approve", "decline", "withdraw"]
+    bio_revision: int | None = Field(default=None, ge=0)
     key: str = Field(default="", max_length=520)
     iv: str = Field(default="", max_length=20)
     data: str = Field(default="", max_length=350000)
@@ -94,9 +104,81 @@ def categories(s):
     return {**DEFAULT, **{v["code"]: v["label"] for v in s.rows("SELECT code,label FROM personal_fields ORDER BY label")}}
 
 
+def personal_session(a):
+    return a.channel == "web" and a.scope is None and a.human
+
+
+def bio_visitor(s, request, *, team=False, write=False):
+    a = identity.actor(s, request, force=True)
+    require(personal_session(a) and (not team or a.chief), "Нет доступа к анкете", 403)
+    if write:
+        require(request.headers.get("x-portal-actor") == a.id, "Обновите страницу перед сохранением", 409)
+    return a
+
+
+def bio_for(s, account):
+    row = s.one("SELECT revision,fields_json FROM personal_bios WHERE account=?", (account,))
+    if not row:
+        return {"revision": 0, "values": {}}
+    return {"revision": row["revision"], "values": json.loads(row["fields_json"])}
+
+
+@router.get("/bio")
+def my_bio(request: Request):
+    with transaction() as s:
+        a = bio_visitor(s, request)
+        vault = s.one("SELECT sealed FROM personal_vaults WHERE account=?", (a.id,))
+        return {**bio_for(s, a.id), "account": a.id, "labels": categories(s),
+                "hasVault": bool(vault), "legacy": bool(vault and json.loads(vault["sealed"]).get("layout", 1) == 1),
+                "documents": member(a), "admin": iam.is_admin(a)}
+
+
+@router.post("/bio")
+def save_bio(request: Request, body: Bio):
+    with transaction() as s:
+        a = bio_visitor(s, request, write=True)
+        require(set(body.values) <= categories(s).keys() and "signature" not in body.values,
+                "Проверьте список полей анкеты")
+        current = bio_for(s, a.id)
+        require(current["revision"] == body.revision, "Анкета изменилась. Откройте её заново", 409)
+        if body.migrated_vault is not None:
+            require(member(a) and body.migrated_vault.layout == 2 and body.migrated_vault.revision > 0,
+                    "Перенос доступен владельцу прежнего профиля с доступом к документам", 403)
+            store_vault(s, a.id, body.migrated_vault)
+        values = {k: v for k, v in body.values.items() if v}
+        revision = body.revision + 1
+        s.run("""INSERT INTO personal_bios(account,revision,fields_json) VALUES(?,?,?)
+                 ON CONFLICT(account) DO UPDATE SET revision=excluded.revision,fields_json=excluded.fields_json""",
+              (a.id, revision, pack(values)))
+        s.audit(a.id, "forms.bio", a.id, {"revision": revision})
+        return {"revision": revision, "values": values}
+
+
+@router.get("/bio/team")
+def team_bios(request: Request):
+    with transaction() as s:
+        bio_visitor(s, request, team=True)
+        people = participants.directory(s)
+        filled = {row["account"] for row in s.rows("SELECT account FROM personal_bios WHERE fields_json<>'{}'")}
+        return {"labels": categories(s), "people": [
+            {"id": ident, "name": name, "filled": ident in filled}
+            for ident, name in participants.labels(people).items()]}
+
+
+@router.get("/bio/team/{ident}")
+def participant_bio(request: Request, ident: str):
+    with transaction() as s:
+        a = bio_visitor(s, request, team=True)
+        person = participants.directory(s).get(ident)
+        require(person and person.account, "Анкета недоступна", 404)
+        info = bio_for(s, person.account)
+        s.audit(a.id, "forms.bio.read", person.account, {"revision": info["revision"]})
+        return info
+
+
 def templates(s):
     return [{**r, "fields": json.loads(r["fields"])} for r in
-            s.rows("SELECT id,title,fields FROM word_templates ORDER BY created DESC,id")]
+            s.rows("SELECT id,title,fields FROM word_templates WHERE id<>? ORDER BY created DESC,id", (KEY_LIST,))]
 
 
 def directory(s):
@@ -135,8 +217,7 @@ def read_vault(request: Request):
             "account":a.id, "revision":row["revision"], "public":row["public_key"], **json.loads(row["sealed"])}
 
 
-@router.post("/vault")
-def save_vault(request: Request, body: Vault):
+def store_vault(s, account, body):
     binary(body.iv, 12)
     binary(body.salt, 16)
     binary(body.data)
@@ -145,16 +226,21 @@ def save_vault(request: Request, body: Vault):
         require(isinstance(public, RSAPublicKey) and public.key_size == 2048, "Требуется ключ RSA-2048")
     except (TypeError, ValueError):
         raise Problem(422, "Недопустимый ключ") from None
+    old = s.one("SELECT revision,public_key FROM personal_vaults WHERE account=?", (account,))
+    require((old and old["revision"] == body.revision and old["public_key"] == body.public)
+            or (not old and body.revision == 0), "Профиль изменён, откройте его заново", 409)
+    sealed = pack(body.model_dump(include={"layout","iv","salt","data"}))
+    s.run("""INSERT INTO personal_vaults VALUES(?,?,?,?) ON CONFLICT(account)
+             DO UPDATE SET revision=excluded.revision, sealed=excluded.sealed""",
+          (account, body.revision+1, body.public, sealed))
+    return {"revision":body.revision+1}
+
+
+@router.post("/vault")
+def save_vault(request: Request, body: Vault):
     with transaction() as s:
         a = visitor(s, request, True)
-        old = s.one("SELECT revision,public_key FROM personal_vaults WHERE account=?", (a.id,))
-        require((old and old["revision"] == body.revision and old["public_key"] == body.public)
-                or (not old and body.revision == 0), "Профиль изменён, откройте его заново", 409)
-        sealed = pack(body.model_dump(include={"iv","salt","data"}))
-        s.run("""INSERT INTO personal_vaults VALUES(?,?,?,?) ON CONFLICT(account)
-                 DO UPDATE SET revision=excluded.revision, sealed=excluded.sealed""",
-              (a.id, body.revision+1, body.public, sealed))
-        return {"revision":body.revision+1}
+        return store_vault(s, a.id, body)
 
 
 @router.get("")
@@ -166,10 +252,12 @@ def home(request: Request):
                   (SELECT count(*) FROM word_consents WHERE draft=d.id AND decision='approve') AS signed,
                   (SELECT count(*) FROM word_consents WHERE draft=d.id) AS total
                   FROM word_drafts d JOIN word_templates t ON d.template=t.id
-                  WHERE d.author=? ORDER BY d.updated DESC,d.id""", (a.id,)) if write else []
+                  WHERE d.author=? AND (d.template<>? OR ?) ORDER BY d.updated DESC,d.id""",
+                      (a.id, KEY_LIST, a.key_manager)) if write else []
         inbox = s.rows("""SELECT d.id,d.title,d.phase,d.updated,c.decision,p.name AS author
                      FROM word_consents c JOIN word_drafts d ON d.id=c.draft JOIN principals p ON d.author=p.id
-                     WHERE c.account=? AND d.phase IN ('waiting','issued') ORDER BY d.updated DESC""", (a.id,))
+                     WHERE c.account=? AND d.phase IN ('waiting','issued') AND (d.template<>? OR ?)
+                     ORDER BY d.updated DESC""", (a.id, KEY_LIST, a.key_manager))
         return {"labels":categories(s), "admin":iam.is_admin(a), "write":write, "mine":mine, "inbox":inbox,
                 "people":directory(s) if write else [], "templates":templates(s) if write else [],
                 "hasVault":bool(s.one("SELECT account FROM personal_vaults WHERE account=?", (a.id,)))}
@@ -264,7 +352,7 @@ def verified(s, body):
     if body.send:
         require(not fields["person"] or body.people, "Добавьте участников")
         require(not fields["row"] or body.rows, "Добавьте строки таблицы")
-    return form, data
+    return form, data, fields
 
 
 @router.post("/drafts")
@@ -272,32 +360,54 @@ def save(request: Request, body: Document):
     with transaction() as s:
         a = visitor(s, request, True)
         a.action("document.save")
-        form, data = verified(s, body)
-        ident = body.id or uid()
-        old = draft(s, ident, a.id) if body.id else None
-        require((old and old["phase"] == "draft" and old["revision"] == body.revision)
-                or (not old and not body.revision), "Черновик уже отправлен или изменён", 409)
-        if body.send and old:
-            require(old["body"] == data and old["title"] == body.title and old["template"] == body.template,
-                    "Сохраните изменённый черновик и проверьте новую версию",409)
-        phase = "waiting" if body.send else "draft"
-        key = ""
-        if body.send and body.people:
-            vault = s.one("SELECT public_key FROM personal_vaults WHERE account=?", (a.id,))
-            require(vault, "Сначала создайте профиль «Мои данные» для получения ответов")
-            key = vault["public_key"]
-        revision = body.revision + 1
-        binding = digest(pack([ident, revision, body.title, form["id"], digest(form["source"]), data, key]))
-        preview = word.render(form["source"], data)
-        s.run("""INSERT INTO word_drafts VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
-                 title=excluded.title,template=excluded.template,revision=excluded.revision,phase=excluded.phase,
-                 body=excluded.body,binding=excluded.binding,updated=excluded.updated""",
-              (ident, body.title, a.id, body.template, revision, phase, pack(data), binding, now()))
-        if body.send:
-            for person in body.people:
-                s.run("INSERT INTO word_consents VALUES(?,?,?,?,?)", (ident,person,"pending","",now()))
-        s.audit(a.id, "forms.send" if body.send else "forms.save", ident, {"revision":revision})
-        return {"id":ident, "revision":revision, "phase":phase, "preview":preview}
+        return persist(s, a, body)
+
+
+def persist(s, a, body, *, key_list=None):
+    require((body.template == KEY_LIST) == (key_list is not None),
+            "Сформируйте список для вахты в разделе «Ключи»", 403)
+    form, data, fields = verified(s, body)
+    if key_list is not None:
+        data["key_list"] = key_list
+    ident = body.id or uid()
+    old = draft(s, ident, a.id) if body.id else None
+    require((old and old["phase"] == "draft" and old["revision"] == body.revision)
+            or (not old and not body.revision), "Черновик уже отправлен или изменён", 409)
+    if body.send and old:
+        require(old["body"] == data and old["title"] == body.title and old["template"] == body.template,
+                "Сохраните изменённый черновик и проверьте новую версию",409)
+    phase = "waiting" if body.send else "draft"
+    key = ""
+    # Only new unsigned requests use a Bio snapshot. Existing envelopes keep
+    # their original binding and require the author's original private key.
+    if body.send and body.people and "signature" not in fields["person"]:
+        data["bio_only"] = True
+    elif body.send and body.people:
+        vault = s.one("SELECT public_key FROM personal_vaults WHERE account=?", (a.id,))
+        require(vault, "Настройте получение подписей в разделе «Мои данные»")
+        key = vault["public_key"]
+    revision = body.revision + 1
+    binding = digest(pack([ident, revision, body.title, form["id"], digest(form["source"]), data, key]))
+    preview = word.render(form["source"], data)
+    s.run("""INSERT INTO word_drafts VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+             title=excluded.title,template=excluded.template,revision=excluded.revision,phase=excluded.phase,
+             body=excluded.body,binding=excluded.binding,updated=excluded.updated""",
+          (ident, body.title, a.id, body.template, revision, phase, pack(data), binding, now()))
+    if body.send:
+        for person in body.people:
+            s.run("INSERT INTO word_consents VALUES(?,?,?,?,?)", (ident,person,"pending","",now()))
+    s.audit(a.id, "forms.send" if body.send else "forms.save", ident, {"revision":revision})
+    return {"id":ident, "revision":revision, "phase":phase, "preview":preview}
+
+
+def check_list(s, a, doc, *, validate=False):
+    if doc["template"] == KEY_LIST:
+        if not validate and iam.managed():
+            a = from_row(identity.fresh_person(s, a.id, force=True))
+        require(a.key_manager and member(a), "Для просмотра списка нужны права на ключи помещений и документы", 403)
+        if validate:
+            from .room_keys import verify_signed_list
+            verify_signed_list(s, a, doc)
 
 
 @router.get("/drafts/{ident}")
@@ -306,6 +416,7 @@ def detail(request: Request, ident: str):
         a = visitor(s, request)
         a.action("document.save")
         doc = draft(s, ident, a.id)
+        check_list(s, a, doc)
         form, _ = template(s, doc["template"])
         consents = s.rows("""SELECT c.account,c.decision,c.updated,p.name FROM word_consents c
                              JOIN principals p ON p.id=c.account WHERE c.draft=?""", (ident,))
@@ -320,11 +431,14 @@ def review(request: Request, ident: str):
         require(row, "Запрос не найден", 404)
         doc = draft(s, ident)
         require(doc["phase"] in ("waiting","issued"), "Запрос закрыт", 409)
+        check_list(s, a, doc)
         form, spec = template(s, doc["template"])
-        owner = s.one("""SELECT p.name,v.public_key FROM principals p JOIN personal_vaults v ON p.id=v.account
+        owner = s.one("""SELECT p.name,v.public_key FROM principals p LEFT JOIN personal_vaults v ON p.id=v.account
                          WHERE p.id=?""", (doc["author"],))
         return {"title":doc["title"], "binding":doc["binding"], "phase":doc["phase"], "decision":row["decision"],
                 "author":owner["name"], "public":owner["public_key"], "required":spec["person"],
+                "bio_only":doc["body"].get("bio_only", False),
+                "key_list":doc["template"] == KEY_LIST,
                 "preview":word.render(form["source"], doc["body"], participant=a.id)}
 
 
@@ -340,10 +454,21 @@ def respond(request: Request, ident: str, body: Consent):
                 "Решение уже записано. Обновите страницу", 409)
         envelope = ""
         if body.choice == "approve":
-            binary(body.key, 256)
-            binary(body.iv, 12)
-            binary(body.data)
-            envelope = pack(body.model_dump(include={"key","iv","data"}))
+            check_list(s, a, doc, validate=True)
+            if doc["body"].get("bio_only"):
+                _, spec = template(s, doc["template"])
+                require("signature" not in spec["person"] and not (body.key or body.iv or body.data),
+                        "Проверьте тип подтверждения")
+                bio = bio_for(s, a.id)
+                require(body.bio_revision == bio["revision"] and bio["revision"] > 0,
+                        "Анкета изменилась. Проверьте свою строку заново", 409)
+                envelope = pack({"values": {k: bio["values"].get(k, "") for k in spec["person"]}})
+            else:
+                require(body.bio_revision is None, "Для этой версии нужен зашифрованный ответ")
+                binary(body.key, 256)
+                binary(body.iv, 12)
+                binary(body.data)
+                envelope = pack(body.model_dump(include={"key","iv","data"}))
         s.run("UPDATE word_consents SET decision=?, envelope=?, updated=? WHERE draft=? AND account=?",
               (body.choice,envelope,now(),ident,a.id))
         s.audit(a.id, "forms."+body.choice, ident, {"binding":body.binding})
@@ -371,6 +496,7 @@ def issue(request: Request, ident: str):
         a.action("document.save")
         doc = draft(s, ident, a.id)
         require(doc["phase"] in ("waiting","issued"), "Подтвердите черновик")
+        check_list(s, a, doc, validate=True)
         form, _ = template(s, doc["template"])
         entries = {r["account"]:r for r in s.rows("SELECT * FROM word_consents WHERE draft=?", (ident,))}
         rows = []
@@ -381,4 +507,5 @@ def issue(request: Request, ident: str):
         package = word.render(form["source"], doc["body"], export=True)
         s.run("UPDATE word_drafts SET phase='issued', updated=? WHERE id=?", (now(),ident))
         s.audit(a.id, "forms.issue", ident)
-        return {"package":package, "rows":rows, "binding":doc["binding"]}
+        return {"package":package, "rows":rows, "binding":doc["binding"],
+                "bio_only":doc["body"].get("bio_only", False)}

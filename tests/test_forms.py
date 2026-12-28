@@ -6,7 +6,7 @@ from zipfile import ZipFile
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from docx import Document
-from portal.db import Problem
+from portal.db import Problem, pack, transaction
 from portal import word_forms
 from tests.test_portal import PortalFixture
 
@@ -20,6 +20,59 @@ class PrivateDocuments(PortalFixture):
         resp = self.browsers[role].post("/api/v1/forms/"+path,json=data,headers={"X-Portal-Actor":self.people[role]})
         self.assertEqual(resp.status_code,expected,resp.text[:200])
         return resp.json()
+
+    def test_bio_access_and_separation_from_signature(self):
+        self.post("fields", {"code":"faculty","label":"Факультет"})
+        account = self.people["rookie"]
+        body = {"revision":0,"values":{"fio":"Иван Иванов","phone":"123-45","faculty":"ФФ"}}
+        self.post("bio",body,"rookie")
+        self.post("bio",body,"rookie",409)
+        self.post("bio",{"revision":1,"values":{"signature":"image"}},"rookie",422)
+        self.post("bio",{"revision":1,"values":{"unknown":"x"}},"rookie",422)
+        self.post("bio",dict(body,account=account),"chief",422)
+        self.assertEqual(self.get("rookie","forms/bio")["values"],body["values"])
+        self.assertEqual(self.get("rookie","forms/vault")["revision"],0)
+        with transaction() as s:
+            s.run("INSERT INTO personal_vaults VALUES(?,?,?,?)",(account,1,"private-user-key",pack({"data":"opaque-content"})))
+            s.run("UPDATE principals SET groups_json=? WHERE id=?",
+                  (pack(["tg-team","portal:iam-admin","portal:room-keys"]),self.people["sound"]))
+        self.assertTrue(self.get("rookie","forms/bio")["legacy"])
+        team = self.get("chief","forms/bio/team")
+        self.assertNotIn("123-45",str(team))
+        self.assertNotIn(self.people["service"],str(team))
+        self.assertIn(account,[v["id"] for v in team["people"] if v["filled"]])
+        path = "forms/bio/team/"+account
+        self.assertEqual(self.get("chief",path),dict(body,revision=1))
+        for role in ("sound","store","rookie","organizer","service"):
+            for target in ("forms/bio/team",path):
+                self.assertEqual(self.browsers[role].get("/api/v1/"+target).status_code,403)
+        self.assertEqual(self.browsers["service"].get("/api/v1/forms/bio").status_code,403)
+        token = self.cmd("chief","token.create",{"name":"bio","operations":[],"entities":["documents"]})
+        headers = {"Authorization":"Bearer "+token["token"]}
+        self.assertEqual(self.browsers["chief"].get("/api/v1/"+path,headers=headers).status_code,403)
+        self.post("bio",{"revision":1,"values":{}},"rookie")
+        self.assertEqual(self.get("rookie","forms/vault")["data"],"opaque-content")
+        self.assertEqual(self.get("chief",path)["values"],{})
+        with transaction() as s:
+            self.assertNotIn("123-45",str(s.rows("SELECT detail FROM audit WHERE action LIKE ?",("forms.bio%",))))
+
+    def test_unsigned_doc_uses_only_reviewed_bio_fields_at_confirmed_revision(self):
+        form = self.post("outline",{"title":"Список","body":"Имя {{ person.fio }}"})
+        doc = self.post("drafts",{"template":form["id"],"people":[self.people["rookie"]],"title":"ФИО","send":True})
+        inbox = "inbox/"+doc["id"]
+        issue = "issue/"+doc["id"]
+        review = self.get("rookie","forms/"+inbox)
+        self.assertTrue(review["bio_only"])
+        consent = {"choice":"approve","binding":review["binding"],"bio_revision":1}
+        self.post("bio",{"revision":0,"values":{"fio":"Ирина","phone":"private"}},"rookie")
+        self.post("bio",{"revision":1,"values":{"fio":"Ирина М.","phone":"private"}},"rookie")
+        self.post(inbox,consent,"rookie",409)
+        self.post(issue,{},expected=409)
+        self.post(inbox,dict(consent,bio_revision=2),"rookie")
+        self.post("bio",{"revision":2,"values":{"fio":"Позже"}},"rookie")
+        self.post(issue,{},"sound",404)
+        result = self.post(issue,{})
+        self.assertEqual(result["rows"],[{"account":self.people["rookie"],"values":{"fio":"Ирина М."}}])
 
     def test_exact_revision_consent_and_author_only(self):
         users = [self.people[r] for r in ("rookie","sound")]
@@ -51,6 +104,7 @@ class PrivateDocuments(PortalFixture):
         self.assertNotIn("envelope",json.dumps(visible))
         self.assertEqual(len(visible["preview"]),4)
         consent = {"binding":visible["binding"],"choice":"approve","key":encode(b"d"*256),"iv":vault["iv"],"data":vault["data"]}
+        self.post(inbox,{"binding":visible["binding"],"choice":"approve","bio_revision":1},"rookie",422)
         self.post(inbox,{**consent,"binding":"wrong"},"rookie",409)
         self.post(inbox,consent,"rookie")
         self.post(inbox,consent,"rookie",409)

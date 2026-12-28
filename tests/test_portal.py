@@ -109,6 +109,42 @@ class PortalFixture(unittest.TestCase):
             if not delivery.once(): break
 
 class PortalCase(PortalFixture):
+    def test_onboarding_is_optional_and_only_offered_in_first_dashboard_session(self):
+        path = "/api/v1/onboarding/"
+        user = self.browsers["rookie"]
+        headers = {"X-Portal-Actor": self.people["rookie"]}
+        self.assertEqual(self.get("rookie", "me")["onboarding"], {"state":"new", "bio":False})
+        self.assertEqual(user.post(path+"start").status_code, 409)
+        self.assertEqual(user.post(path+"dismiss", headers={"X-Portal-Actor":self.people["other"]}).status_code, 409)
+        self.assertEqual(user.post(path+"start", headers=headers).json()["state"], "open")
+        self.assertEqual(user.post(path+"start", headers=headers).json()["state"], "open")
+        with TestClient(app, base_url=BASE, follow_redirects=False, headers={"Origin":BASE}) as second:
+            second.get("/auth/demo/rookie")
+            self.assertEqual(second.post(path+"start", headers=headers).json()["state"], "closed")
+        response = user.post("/api/v1/forms/bio", headers=headers, json={"revision":0,"values":{"phone":"only-in-bio"}})
+        self.assertEqual(response.status_code, 200)
+        data = self.get("rookie", "me")
+        self.assertEqual(data["onboarding"], {"state":"open", "bio":True})
+        self.assertNotIn("only-in-bio", str(data))
+        self.assertEqual(user.post(path+"dismiss", headers=headers).json()["state"], "closed")
+        self.assertEqual(user.post(path+"start", headers=headers).json()["state"], "closed")
+        self.assertEqual(self.get("other", "me")["onboarding"]["state"], "new")
+        other = self.browsers["other"]
+        other_headers = {"X-Portal-Actor":self.people["other"]}
+        other.post(path+"start", headers=other_headers)
+        other.post("/auth/logout")
+        other.get("/auth/demo/other")
+        self.assertEqual(other.post(path+"start", headers=other_headers).json()["state"], "closed")
+
+    def test_service_and_delegated_access_cannot_skip_onboarding(self):
+        self.assertIsNone(self.get("service","me")["onboarding"])
+        path = "/api/v1/onboarding/dismiss"
+        self.assertEqual(self.browsers["service"].post(path,headers={"X-Portal-Actor":self.people["service"]}).status_code,403)
+        token = self.cmd("chief","token.create",dict(name="Тест", entities=["tasks"], operations=[]))
+        auth = {"Authorization":"Bearer "+token["token"], "X-Portal-Actor":self.people["chief"]}
+        self.assertEqual(self.browsers["chief"].post(path,headers=auth).status_code,403)
+        self.assertEqual(self.get("chief","me")["onboarding"]["state"],"new")
+
     def test_live_telegram_approval_versions_newcomer_and_threads(self):
         r=self.apply_request()
         self.assertIn(r["id"],{x["id"] for x in self.get("rookie","requests")})
@@ -301,6 +337,8 @@ class PortalCase(PortalFixture):
             screen = client.get(request.headers["location"])
             self.assertEqual(screen.status_code, 200)
             self.assertIn('href="https://id.example.test/flows/-/default/invalidation/"', screen.text)
+            self.assertIn('href="https://id.example.test/flows/-/cancel/"', screen.text)
+            self.assertIn('href="https://e.mail.ru/inbox/"', screen.text)
             self.assertIn('target="_blank"', screen.text)
             self.assertIn('href="/auth/login?page=guide%2Ftasks"', screen.text)
             self.assertEqual(discovery.call_count, 1)
@@ -325,6 +363,14 @@ class PortalCase(PortalFixture):
             self.assertIn("нет доступа", denied.text)
             self.assertNotIn(params["state"], denied.text)
             self.assertIn('href="/auth/login?page=guide%2Ftasks"', denied.text)
+            retry = client.get("/auth/login?page=guide%2Ftasks")
+            state = parse_qs(urlsplit(retry.headers["location"]).query)["state"][0]
+            with patch.object(identity, "finish_login", side_effect=AssertionError("unexpected code exchange")):
+                callback = client.get("/auth/callback", params={"state":state, "error":"access_denied"})
+            self.assertEqual(callback.headers["location"], "/auth/switch?denied=1&page=guide%2Ftasks")
+            self.assertNotIn("oidc_state", client.cookies)
+            self.assertEqual(client.get("/auth/callback", params={"state":state, "error":"access_denied"})
+                             .headers["location"], "/?login=stale")
             self.assertEqual(client.get("/api/v1/me").status_code, 401)
             fresh = client.get("/auth/login")
             state = parse_qs(urlsplit(fresh.headers["location"]).query)["state"][0]
@@ -416,6 +462,8 @@ class PortalCase(PortalFixture):
         client.cookies.clear()
         client.headers["X-Mini-Session"]=login.json()["mini_session"]
         self.assertEqual(client.get("/api/v1/me").json()["id"],self.people["sound"])
+        self.assertIsNone(client.get("/api/v1/me").json()["onboarding"])
+        self.assertEqual(client.post("/api/v1/onboarding/start",headers={"X-Portal-Actor":self.people["sound"]}).status_code,403)
         self.cmd("sound","telegram.unlink")
         self.assertEqual(client.get("/api/v1/me").status_code,401)
         self.assertEqual(client.post("/auth/telegram",json={"init_data":urlencode({**payload,"hash":"bad"})}).status_code,403)

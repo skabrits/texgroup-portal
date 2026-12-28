@@ -1,3 +1,4 @@
+import {connections, links as appLinks, cancellation} from "./assistant-apps.js";
 import {dialogApproval} from "./assistant-approval.js";
 import {session, h, api, act, nav, icon, labels, modal, notice} from "./ui.js";
 import {topics} from "./wiki.js";
@@ -9,6 +10,9 @@ const titles = {...labels.kinds, drive:"Диск", support:"Техподдерж
     desk:"Рабочий стол", guide:"Инструкции", profile:"Профиль", iam:"Центр доступа"};
 const iamTabs = {pending:"Приглашения", people:"Участники", groups:"Группы", applications:"Приложения"};
 const messages = {
+    connection:"Подключение приложения", external_review:"Нужно подтверждение", web_pause:"Пауза между запросами",
+    web_proposal:"Проверьте поисковый запрос", web_empty:"Поиск в интернете",
+    web_links:"Источники из интернета", web_error:"Поиск временно недоступен",
     partial:"Поручение выполнено частично", review:"Независимая проверка", capabilities:"Возможности и права · данные портала", model:"Ответ Qwen", truncated:"Ответ Qwen · достигнут лимит длины",
     search:"Из базы знаний", verified:"Из инструкции", navigate:"Открываю раздел",
     busy:"Сейчас Qwen занята. Попробуйте чуть позже.",
@@ -18,7 +22,7 @@ const messages = {
     bad_file:"Файл не читается. Нужен документ с текстом до 350 000 знаков или фото до 25 Мп.",
     too_long:"Вопрос слишком длинный для контекста. Сократите его или начните новый диалог.",
     unavailable:"Помощник временно недоступен. Повторите запрос.",
-    invite:"Центр доступа", records:"Данные портала", draft:"Задачи", inventory:"Импорт оборудования"
+    recipients:"Сверка с IAM", invite:"Центр доступа", records:"Данные портала", draft:"Задачи", inventory:"Импорт оборудования"
 };
 let drawer;
 
@@ -52,6 +56,58 @@ function sourceList(sources, hide, expanded) {
             h("details", {open:expanded && i === 0}, h("summary", {}, "Фрагмент инструкции"),
                 passiveText(source.text)));
     });
+}
+
+function webLink(source, text) {
+    let url;
+    try {
+        url = new URL(source.url);
+    } catch {
+        return document.createTextNode(text);
+    }
+    if (!["https:", "http:"].includes(url.protocol) || url.username || url.password ||
+            url.hostname.replace(/\.$/, "") !== source.host) return document.createTextNode(text);
+    return h("a", {href:url.href, target:"_blank", rel:"noopener noreferrer nofollow",
+        referrerpolicy:"no-referrer", title:source.host + " · " + source.title}, text);
+}
+
+function pageQuestion(parts, ask) {
+    const part = parts>1 ? h("select",{"aria-label":"Часть страницы"},
+        h("option",{value:0},"По всему тексту"),
+        Array.from({length:parts},(_,i)=> h("option",{value:i+1},"Часть "+(i+1)+" из "+parts))) : null;
+    const field = h("input",{type:"text",placeholder:"Что уточнить по странице?",required:true,maxlength:2000});
+    return h("details",{}, h("summary",{},"Спросить по странице"),
+        h("form",{class:"agent-row",onsubmit:event=>{
+            event.preventDefault();
+            if (field.value.trim()) ask(field.value.trim(),Number(part?.value || 0));
+        }},part,field, h("button",{type:"submit",class:"btn"},"Спросить")));
+}
+
+function webSources(data, read) {
+    return h("section", {class:"agent-web"}, h("small", {class:"agent-note"}, "Поиск · " + data.web_query),
+        data.web_sources.map((item, index) => h("div", {class:"agent-source"},
+            h("div", {}, "[" + (index + 1) + "]", webLink(item, item.title), icon("external")),
+            item.coverage ? h("small", {class:"agent-note"}, item.coverage) : "",
+            read && data.reader ? pageQuestion(item.parts,(q,part)=>read(item,index+1,q,part)) : "",
+            item.snippet ? h("details", {}, h("summary", {}, item.host), h("p", {}, item.snippet))
+                : h("small", {class:"agent-note"}, item.host))));
+}
+
+function citeWeb(answer, sources) {
+    const walk = document.createTreeWalker(answer, NodeFilter.SHOW_TEXT);
+    const nodes = [];
+    while (walk.nextNode()) {
+        if (!walk.currentNode.parentElement.closest("code,pre,a")) nodes.push(walk.currentNode);
+    }
+    for (const node of nodes) {
+        const parts = node.data.split(/\[(\d{1,3})\]/g);
+        if (parts.length === 1) continue;
+        node.replaceWith(...parts.map((part, i) => {
+            if (i % 2 === 0) return part;
+            const source = sources[Number(part) - 1];
+            return source ? webLink(source, "[" + part + "]") : "";
+        }));
+    }
 }
 
 function auditTable(report) {
@@ -125,6 +181,7 @@ function panel(allowed) {
     drawer.append(title, auto.bar);
     if (agent) drawer.append(h("div", {class:"agent-row agent-guide"},
         h("label", {class:"agent-check"}, guide, "Вести по разделам"),
+        modes.apps && act("Приложения", ()=>connections(input), "small subtle"),
         act("Мои права", explain, "small subtle", "help")));
     drawer.append(history, form);
     document.body.append(drawer);
@@ -200,6 +257,7 @@ function panel(allowed) {
             choice("Мои задачи", "Мои задачи", "board");
         }
         if (canPlan) choice("Составить план задач", "Составь план задач ", "list", true);
+        if (modes.web) choice("Поиск в интернете", "Загугли ", "external", true);
         if (canImport) choice("Добавить оборудование из таблицы", "Добавь оборудование из таблицы. Сопоставь помещения с существующими.", "equipment", true);
         else choice("Как добавить участника?", "Как добавить члена техгруппы?", "user");
         history.append(h("div", {class:"agent-intro"}, h("h2", {}, "Чем помочь?"), choices));
@@ -236,9 +294,36 @@ function panel(allowed) {
         event.preventDefault();
         sendTurn();
     });
-    async function sendTurn(audit = "") {
+    function closeSearchProposal(panel, message) {
+        const title = panel.closest(".agent-turn")?.querySelector('[role="status"]');
+        if (title) title.textContent = message;
+        panel.remove();
+    }
+    function webProposal(proposal) {
+        const terms = h("textarea", {rows:2, maxlength:320, required:true, value:proposal.query,
+            "aria-label":"Запрос для поисковиков", dir:"auto"});
+        const panel = h("form", {class:"agent-review agent-web-review"},
+            h("label", {class:"agent-field"}, "Поисковики получат только этот текст", terms),
+            h("div", {class:"agent-row"},
+                h("button", {type:"submit", class:"btn small primary"}, "Искать в интернете"),
+                act("Отмена", () => {
+                    closeSearchProposal(panel, "Поиск отменён");
+                    input.focus();
+                }, "small subtle")));
+        panel.addEventListener("submit", event => {
+            event.preventDefault();
+            if (active || !terms.value.trim()) return;
+            sendTurn("", {id:proposal.id, query:terms.value.trim()});
+        });
+        return panel;
+    }
+    async function sendTurn(audit = "", search = null) {
         if (active) return;
         const {page, id} = origin();
+        if (search && (file.files[0] || currentDraft || removed || !thread)) {
+            notice("Сначала завершите правки или уберите новое вложение.", "search");
+            return;
+        }
         if (audit && (file.files[0] || currentDraft || removed || !thread)) {
             notice(!thread || removed ? "Для проверки нужна исходная таблица в этом диалоге." :
                 "Сначала завершите правки или уберите новый файл.", "audit");
@@ -246,7 +331,7 @@ function panel(allowed) {
             return;
         }
         const chosen = file.files[0];
-        const question = audit ? "Перепроверь предложенную партию по исходной таблице." : input.value.trim() || (chosen ? "Кратко опиши файл" : "");
+        const question = search ? search.query : audit ? "Перепроверь предложенную партию по исходной таблице." : input.value.trim() || (chosen ? "Кратко опиши файл" : "");
         if (!question) { input.focus(); return; }
         const controller = new AbortController();
         active = controller;
@@ -260,7 +345,12 @@ function panel(allowed) {
                 if (removed) query.detach = true;
                 if (editing?.spec.tool === "inventory") query.revision = editing.spec;
                 else if (editing) query.prior = JSON.stringify(editing.spec).slice(0,12000);
-                if (audit) query.audit = audit;
+                if (search?.page) {
+                    query.web_page = search.page;
+                    query.web_url = search.url;
+                    query.web_part = search.part;
+                } else if (search) query.web_confirm = search.id;
+                else if (audit) query.audit = audit;
                 else if (caps.sections.includes(page) && /^[a-z0-9_-]{1,80}$/i.test(id)) {
                     query.record = id;
                     query.section = page;
@@ -284,11 +374,12 @@ function panel(allowed) {
         const note = h("small", {class:"agent-note"});
         const turn = h("article", {class:"agent-turn"}, h("div", {class:"agent-row"}, icon("chat"), status, elapsed),
             note, team, answer, cards, citations);
-        history.append(h("div", {class:"agent-question"}, question, chosen && h("small", {}, chosen.name)), turn);
-        while (history.childElementCount > 30) history.firstChild.remove();
+        const pendingSearch = history.querySelector(".agent-web-review");
+        if (pendingSearch) closeSearchProposal(pendingSearch, search ? "Запрос подтверждён" : "Предложение закрыто");
+        history.append(h("div", {class:"agent-question"}, search?.page ? "Страница [" + search.page + "] · " + question : search ? "Искать · " + question : question, chosen && h("small", {}, chosen.name)), turn);
         send.hidden = true;
         stop.hidden = false;
-        if (!audit) input.value = "";
+        if (!audit && !search) input.value = "";
         attach.disabled = true;
         if (chip.lastElementChild) chip.lastElementChild.disabled = true;
         bottom();
@@ -311,6 +402,7 @@ function panel(allowed) {
             if (data.context && data.tokens) {
                 usage.push((data.generations > 1 ? "Вход последнего шага · " : "Текст запроса и материалы · ") + data.tokens + " из " + data.context + " токенов");
             }
+            if (data.history_total) usage.push("История · " + data.history_used + " из " + data.history_total + " записей");
             if (data.clipped) usage.push("Использованы выбранные фрагменты");
             if (usage.length) note.textContent = usage.join(". ");
             if (data.state === "generating") {
@@ -319,6 +411,7 @@ function panel(allowed) {
                 if (data.sources?.length && !citations.childElementCount) {
                     citations.replaceChildren(...sourceList(data.sources, hide, false));
                 }
+                if (data.web_sources?.length && !citations.childElementCount) citations.append(webSources(data));
                 if (data.answer) answer.textContent = data.answer;
             } else {
                 final = data;
@@ -333,6 +426,7 @@ function panel(allowed) {
             if (final.dialog) {
                 thread = final.dialog;
                 if (chosen) currentFile = chosen.name;
+                if (final.opened_file) currentFile = final.opened_file;
                 if (!final.has_file) currentFile = "";
                 file.value = "";
                 removed = false;
@@ -340,6 +434,7 @@ function panel(allowed) {
                 showFile();
             } else if (!longContext) file.value = "";
             if (final.state === "changed") {
+                auto.clear();
                 if (final.access_changed) forget();
                 team.replaceChildren();
                 citations.replaceChildren();
@@ -350,13 +445,29 @@ function panel(allowed) {
             answer.replaceChildren();
             if (final.state === "capabilities") note.textContent = "От имени · " + session.me.name;
             if (final.answer) answer.append(passiveText(final.answer));
-            if (final.rows && !["draft","proposal","form","blueprint"].includes(final.state)) cards.append(results(final, hide, auto, !chosen && final.state === "records" && final.exact));
+            if (final.app_links) cards.append(appLinks(final.app_links));
+            if (final.state === "connection") cards.append(act("Подключить",()=>connections(input),"small"));
+            if (final.cancel_job) cards.append(cancellation(final.cancel_job));
+            for (const calc of final.calculations || []) cards.append(h("details",{class:"agent-source"},
+                h("summary",{},"Python · " + calc.status + (calc.rows ? " · строк на входе " + calc.rows : "")),
+                h("pre",{},calc.code),h("pre",{},calc.text || calc.csv || "")));
+            if (final.materials?.length) citations.append(h("details",{class:"agent-source"},
+                h("summary",{},"Материалы портала · " + final.materials.length),
+                final.materials.map(m=>h("div",{},h("a",{href:m.href},m.title)))));
+            if (final.web_proposal) cards.append(webProposal(final.web_proposal));
+            if (final.web_sources?.length) {
+                if (final.state === "model") status.textContent = "Ответ Qwen по результатам поиска";
+                citations.replaceChildren(webSources(final, (item,page,query,part) =>
+                    sendTurn("", {page, url:item.url, query,part})));
+                citeWeb(answer, final.web_sources);
+            }
+            if (final.rows && !["draft","proposal","form","blueprint","clarify","invite","recipients"].includes(final.state)) cards.append(results(final, hide, auto, !chosen && final.state === "records" && final.exact));
             const previous = lastProposal || editing?.card;
-            if (previous?.isConnected && ["proposal","inventory","form","draft","blueprint"].includes(final.state)
+            if (previous?.isConnected && ["proposal","inventory","form","draft","blueprint","invite","recipients"].includes(final.state)
                     && previous.querySelector(".agent-review") && !previous.querySelector(".agent-success")) {
                 previous.replaceChildren(h("small",{class:"agent-note"},"Новое предложение ниже"));
             }
-            if (["proposal","inventory","draft","blueprint"].includes(final.state)) lastProposal = cards;
+            if (["proposal","inventory","draft","blueprint","invite"].includes(final.state)) lastProposal = cards;
             if (final.proposal_note && final.state!=="clarify") cards.append(h("p",{},final.proposal_note));
             if (final.state==="blueprint") {
                 status.textContent="Новый шаблон Word";
@@ -395,7 +506,7 @@ function panel(allowed) {
                 cards.append(act("К проверяемой партии", () => target.scrollIntoView({block:"center"}), "small subtle"));
             }
             if (final.state === "draft" && canPlan) cards.append(taskDraft(final.titles, hide, auto, !chosen && final.typed,canUseTools?refine:null));
-            if (final.state === "invite" && caps.invite) cards.append(await inviteCard(final.email, hide, auto));
+            if (final.state === "invite" && caps.invite) cards.append(await inviteCard(final, hide, auto));
             if (!turn.isConnected || controller.signal.aborted) return;
             if (final.artifact) {
                 for (const item of [...(final.intermediate || []), final.artifact]) {

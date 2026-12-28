@@ -1,5 +1,5 @@
 import {
-    session, labels, h, act, actions, asyncButton, url, link, nav, firstName, getName, opts, mapped, categories,
+    session, labels, h, act, actions, asyncButton, url, link, nav, firstName, getName, opts, mapped, categories, icon,
     can, creationHint, status, isExternal, exBadge, sectionHead, panel, empty, dl, table, itemRow, back, when, dayKey, interval,
     notice, api, records, record, command, orderButton, invalidate, formDialog, field, grid, readFields, repeater, confirmAction, refresh, filters, upload, associatedFiles, attachmentLinks, nonce, safeLink
 } from "./ui.js";
@@ -164,7 +164,7 @@ function buildingsButton() {
     });
 }
 async function roomEditor(r = {}) {
-    const buildings = await records("buildings");
+    const [buildings, rooms] = await Promise.all([records("buildings"), records("rooms")]);
     const building = field("Здание", "text", r.building || "", {placeholder:"Выберите или впишите новое"});
     building.control.maxLength = 100;
     building.control.setAttribute("list", "room-buildings");
@@ -172,21 +172,36 @@ async function roomEditor(r = {}) {
     const title = field("Название", "text", r.title, {
         required: true
     }), visible = field("Доступно организаторам", "check", r.visible ?? true);
-    const warehouse = field("Склад", "check", !!r.warehouse);
+    const type = field("Тип помещения", "select", r.passage ? "passage" : r.warehouse ? "warehouse" : "room",
+        {choices:{room:"Обычное помещение", warehouse:"Склад", passage:"Проходное помещение"}});
+    const entrances = rooms.filter(candidate => candidate.passage && candidate.id !== r.id && !isExternal(candidate));
+    const via = field("Вход через", "select", r.via || "", {choices:{"":"Прямой вход", ...opts(entrances)}});
+    const hint = h("small", {class:"muted"});
+    function showType() {
+        const passage = type.read() === "passage";
+        visible.el.hidden = passage;
+        via.el.hidden = passage || !entrances.length;
+        hint.textContent = passage ? "Коридор или тамбур с отдельным ключом. Видно только внутри команды." :
+            type.read() === "warehouse" ? "В режиме «Взять по QR» код склада возвращает вещи на хранение." :
+            "Помещение можно сохранить пустым. Для коридора с ключом выберите «Проходное помещение».";
+    }
+    type.control.addEventListener("change", showType);
+    showType();
     formDialog(r.id ? "Изменить помещение" : "Новое помещение", [
-        title.el, building.el, choices,
-        visible.el, warehouse.el,
-        h("div", {class:"muted"}, "В режиме «Взять по QR» код склада возвращает все вещи с рук на хранение.")
+        title.el, building.el, choices, type.el, hint, via.el, visible.el
     ], (key)=>command("room.save", {
             ...r.id ? {
                 id: r.id, version:r.version
             } : {},
             title: title.read(), building:building.read(),
-            visible: visible.read(), warehouse:warehouse.read()
+            visible: type.read() !== "passage" && visible.read(), warehouse:type.read() === "warehouse",
+            passage: type.read() === "passage", via:type.read() === "passage" ? "" : via.read()
         }, key));
 }
 export async function roomsPage(id) {
     const all = await records("rooms");
+    const keys = session.me.registries.room_keys && link([icon("key"),
+        session.me.registries.key_manager ? "Ключи" : "Мои ключи"], "room-keys", id, "btn");
     if (id) {
         const r = await record("rooms", id);
         const [bookings, items] = await Promise.all([records("bookings", true), records("equipment", true)]);
@@ -195,17 +210,18 @@ export async function roomsPage(id) {
                 [p.status === "stored" ? "На хранении" : "В работе", p.shelf].filter(Boolean).join(" · "))));
         return [
             back("Все помещения", "rooms"),
-            sectionHead(firstName(r), r.warehouse ? "Склад" : r.visible ? "Доступно организаторам" : "Внутреннее помещение",
-                actions(!isExternal(r) && deliverButton(bookings, all, r),
+            sectionHead(firstName(r), r.passage ? "Проходное помещение" : r.warehouse ? "Склад" : r.visible ? "Доступно организаторам" : "Внутреннее помещение",
+                actions(!isExternal(r) && keys, !isExternal(r) && !r.passage && deliverButton(bookings, all, r),
                     !isExternal(r) && can("room.save", r) && labelButton(() => [r], true),
                     can("room.save", r) && asyncButton("Изменить", ()=>roomEditor(r), "", "edit"))),
-            (session.me.registries.team || session.me.registries.warehouse) && session.me.resources.includes("equipment")
+            r.via && actions("Вход через", link(getName(all, r.via), "rooms", r.via)),
+            (!r.passage || here.length > 0) && (session.me.registries.team || session.me.registries.warehouse) && session.me.resources.includes("equipment")
                 && panel("Оборудование в помещении", here.length ? here : empty("Здесь пока нет оборудования"))
         ];
     }
     return [
         sectionHead("Помещения", creationHint("room.save", "Редактировать помещения", "Склад"),
-            actions(scannerButton(), can("room.save") && labelButton(() => all, true),
+            actions(keys, scannerButton(), can("room.save") && labelButton(() => all, true),
             can("room.save") && buildingsButton(),
             can("room.save") && asyncButton("Добавить помещение", ()=>roomEditor(), "primary", "plus"))),
         h("div", {
@@ -214,7 +230,7 @@ export async function roomsPage(id) {
             "Помещение",
             "Видимость"
         ], all.map((r)=>[
-                link(firstName(r) + (r.warehouse ? " · склад" : ""), "rooms", r.id),
+                link(firstName(r) + (r.passage ? " · проходное" : r.warehouse ? " · склад" : ""), "rooms", r.id),
                 r.visible ? "Доступно организаторам" : "Внутреннее"
             ]), "Помещений пока нет"))
     ];

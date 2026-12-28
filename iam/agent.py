@@ -11,8 +11,10 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent)]
 import managed_oauth as oauth
+import mail_repair
 import migrate as m
 import provision as p
+import removal
 from portal import iam
 from portal.config import demo
 from portal.db import epoch, pack, transaction
@@ -26,6 +28,8 @@ def account(ak, mid, users, vw):
     user = users[ak] if ak else {}
     return {"uuid": ak, "mid": mid, "pk": user.get("pk"), "active": user.get("is_active", False),
             "name": user.get("name") or user.get("username", ""), "status": member["status"],
+            "joined": user.get("date_joined") or "",
+            "protected": bool(user.get("is_superuser") or user.get("roles")),
             "vw_groups": m.member_groups(member),
             "direct": len(member.get("collections") or []), "role": member.get("type"),
             "all": member.get("accessAll") is True}
@@ -380,6 +384,7 @@ def reconcile(auth, vault, snapshot):
         latest = s.one("SELECT installation,revision FROM iam_state WHERE id=1")
     m.check(latest and latest["installation"] == portal["installation"], "Сменилась база портала.")
     if latest["revision"] == revision:
+        mail_repair.reconcile(auth, mapping, wanted, users, saved["sources"]["Mail.ru"]["id"])
         p.update_gate(auth, mapping, state, saved, True)
     else:
         m.log("Новая версия в портале. Открытие входа OAuth отложено до следующей сверки.")
@@ -393,6 +398,7 @@ def reconcile(auth, vault, snapshot):
         if snapshot["completed"] != revision or snapshot["observed"] != observed or snapshot["failure"]:
             iam.event(s, "system", "sync", f"Сверка завершена · групп обновлено {changed}", revision)
             s.run("UPDATE principals SET checked=0 WHERE iam_uuid<>''")
+    removal.process_next(auth, vault)
     m.log(f"OK sync revision={revision} groups_changed={changed} paired={len(mapping['pairs'])} "
           f"pending={sum(v.get('enabled', True) for v in mapping['pending'].values())}")
 
@@ -416,6 +422,11 @@ def execute(command, key=None):
     try:
         run(command, key)
         return True
+    except m.StateBusy as exc:
+        # Another sync or an operator may hold the same lock.
+        # No sync has started, so preserve the last directory health result.
+        m.log(str(exc))
+        return False
     except Exception as exc:
         message = str(exc) if isinstance(exc, m.Stop) else type(exc).__name__
         if isinstance(exc, PermissionError):

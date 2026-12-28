@@ -29,6 +29,10 @@ class Stop(Exception):
     pass
 
 
+class StateBusy(Stop):
+    """A different IAM operation owns the state lock."""
+
+
 def check(condition, message):
     if not condition:
         raise Stop(message)
@@ -110,7 +114,7 @@ def lock_state():
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise Stop("Другой экземпляр уже работает. Дождись его завершения.") from None
+            raise StateBusy("Другой экземпляр уже работает. Дождись его завершения.") from None
         with (STATE / "audit.log").open("a", encoding="utf-8") as audit:
             AUDIT = audit
             try:

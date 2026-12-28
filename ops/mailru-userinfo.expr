@@ -1,0 +1,29 @@
+# Authentik → Mail.ru → OAuth Source Property Mapping
+# Use the profile returned for this very login. Retry userinfo only for a missing address.
+data = info if isinstance(info, dict) else {}
+email = data.get("email")
+if not isinstance(email, str) or not email.strip():
+    if not token.get("access_token"):
+        raise ValueError("tg-mailru-no-token")
+    try:
+        response = client.do_request("GET", "https://oauth.mail.ru/userinfo", token=token,
+                                     params={"access_token": token["access_token"]})
+        response.raise_for_status()
+        extra = response.json()
+    except Exception:
+        raise ValueError("tg-mailru-userinfo") from None
+    if not isinstance(extra, dict) or extra.get("error"):
+        raise ValueError("tg-mailru-profile-error")
+    if data.get("id") is not None and str(data["id"]) != str(extra.get("id")):
+        raise ValueError("tg-mailru-profile-mismatch")
+    data = extra
+    email = data.get("email")
+if (not isinstance(email, str) or not email.isascii() or email.strip().count("@") != 1
+        or len(email.strip()) > 254):
+    raise ValueError("tg-mailru-missing-email")
+email = email.strip().lower()
+return {
+    "username": data.get("nickname") or email,
+    "email": email,
+    "name": data.get("name") or data.get("nickname") or email,
+}

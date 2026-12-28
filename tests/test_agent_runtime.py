@@ -376,6 +376,129 @@ class AgentRuntime(PortalFixture):
             return base(request)
         self.local_model = scripted
 
+    def test_long_history_keeps_goal_relevant_correction_and_tail_with_a_file(self):
+        from portal import dialog_memory
+        self.enable_llama(32768)
+        self.chat_steps(("answer",{}),"Беру второй вариант.",("answer",{}),"Готово.")
+        read = dialog_memory.read
+        def seed(handle, owner):
+            work = read(handle, owner)
+            work.add({"пользователь":"Цель — открытие сцены"})
+            for n in range(360):
+                text = "Репетиция в зале " + str(n)
+                if n == 40:
+                    text = "Фестиваль Полюс, номер пульта 7085."
+                if n == 61:
+                    text = "Полюс, замена пульта на 2184."
+                work.add({"пользователь":text,"ответ":"Проверим после занятия. " * 23})
+            work.add({"пользователь":"Нужен последний вариант"})
+            return work
+        with patch.object(dialog_memory, "read", seed):
+            reply = self.ask("Что решили про пульт фестиваля Полюс?",
+                             ("plan.txt", b"test-file " * 11200), mode="chat")
+        self.assertEqual(reply["state"], "model")
+        self.assertEqual(reply["history_total"], 362)
+        self.assertGreater(reply["history_used"], 20)
+        self.assertLess(reply["history_used"], 362)
+        self.assertLessEqual(reply["tokens"]+self.outgoing[-1]["max_tokens"]+128, 32768)
+        for body in self.outgoing:
+            text = body["messages"][-1]["content"]
+            self.assertNotIn("отбор истории",text)
+            self.assertIn("test-file",text)
+            for item in ("Цель — открытие", "7085", "2184", "Нужен последний вариант"):
+                self.assertIn(item, text)
+            self.assertLess(text.index("7085"), text.index("2184"))
+        self.ask("Что было в зале 98?",mode="chat",dialog=reply["dialog"],detach=True)
+        self.assertIn("Репетиция в зале 98", self.outgoing[-1]["messages"][-1]["content"])
+
+    def test_own_edit_retains_user_context_and_hides_stale_answers(self):
+        from portal import dialog_memory as memory
+        owner = ("session","owner","rights")
+        work = memory.Dialog(owner)
+        work.add({"пользователь":"Фестиваль", "ответ":"Полюс"})
+        work.references = [{"kind":"api","id":"list","version":1}]
+        work.add({"пользователь":"Запомни 102", "ответ":"Старые данные"})
+        handle = memory.save("",work)
+        self.addCleanup(memory.forget,handle,owner)
+        memory.receipt(handle,owner,"command",{"state":"done","results":[]})
+        updated = memory.read(handle,owner)
+        self.assertEqual(updated.turns[0]["ответ"],"Полюс")
+        self.assertEqual(updated.turns[1],{"пользователь":"Запомни 102"})
+        self.assertEqual(updated.turns[-1]["портал"]["итог"],"done")
+        self.assertFalse(updated.references)
+
+    def test_table_invite_grounds_group_and_continues_without_second_generation(self):
+        self.enable_llama(32768)
+        before = self.get("chief", "agent/invitation")
+        self.chat_steps(("ask", {"option.1":"Выдуманная","option.2":"Неизвестная"}, "В какой IAM-группе?"))
+        table = ("Человек;Контакт для связи\nПервый;sound@example.org\nВторой;pending1@example.org\n"
+                 "Третий;one@gmail.com\nКопия;ONE@GMAIL.COM\nПустой;\nОшибка;нет\nПоследний;two@vk.com")
+        draft = self.ask("Поручение. Пригласи тех, кого ещё нет в портале", ("a.csv", table.encode()), mode="chat")
+        self.assertEqual(draft["state"], "invite")
+        self.assertEqual(draft["counts"], dict(total=7, known=2, duplicate=1, empty=1, invalid=1))
+        self.assertEqual(draft["emails"], ["one@gmail.com", "two@vk.com"])
+        self.assertEqual(draft["groups"], [])
+        self.assertNotIn("Выдуманная", pack(draft))
+        self.assertNotIn("rows", draft)
+        self.assertNotIn("lookup", self.outgoing[-1]["messages"][-1]["content"])
+        wrong = self.ask("Выдуманная", mode="chat", dialog=draft["dialog"])
+        self.assertEqual(wrong["groups"], [])
+        self.assertIn("нет такого", wrong["answer"])
+        chosen = self.ask(before["groups"]["group-1"], mode="chat", dialog=draft["dialog"])
+        self.assertTrue(chosen["has_file"])
+        self.assertEqual(chosen["groups"], ["group-1"])
+        self.assertEqual(chosen["emails"], draft["emails"])
+        self.assertEqual(len(self.outgoing), 1)
+        self.assertEqual(self.get("chief", "agent/invitation"), before)
+
+    def test_invite_named_fields_bind_actual_table(self):
+        self.enable_llama(32768)
+        self.chat_steps(pack({"tool":"invite", "fields":{"column.email":"B","filter":"C","equals":"да"}}))
+        data = "Кто;Связь;Выбран\nА;one@gmail.com;да\nБ;two@vk.com;нет"
+        result = self.ask("Пригласи по таблице тех, у кого Выбран = да", ("test.csv", data.encode()), mode="chat")
+        self.assertEqual(result["emails"], ["one@gmail.com"])
+        self.assertEqual(result["groups"], [])
+        request = self.outgoing[-1]
+        self.assertNotIn("one@gmail.com", pack(request["messages"]))
+        invite, other = request["response_format"]["json_schema"]["schema"]["anyOf"]
+        self.assertEqual(invite["properties"]["tool"]["const"], "invite")
+        props = invite["properties"]["fields"]["properties"]
+        self.assertEqual(props["column.email"]["enum"], ["", "B"])
+        self.assertEqual(props["filter"]["enum"], ["", "A", "B", "C"])
+        self.assertFalse({"source", "group", "email", "sheet"} & props.keys())
+        self.assertNotIn("invite", other["properties"]["tool"]["enum"])
+
+    def test_invite_arbitrary_table_filter_and_ambiguous_columns(self):
+        self.enable_llama()
+        self.chat_steps(("invite", {"filter":"A", "equals":"да", "group":"trusted", "email":"other@gmail.com"}))
+        data = "Признак\tРабочая\tЗапасная\nда\ta@vk.com\tbackup@vk.com\nнет\tb@vk.com\tb2@vk.com"
+        start = self.ask("Для отмеченных подготовь приглашения", ("x.tsv", data.encode()), mode="chat")
+        self.assertEqual(start["state"], "clarify")
+        self.assertEqual(start["options"], ["B · Рабочая", "C · Запасная"])
+        chosen = self.ask("B", mode="chat", dialog=start["dialog"])
+        self.assertEqual(chosen["emails"], ["a@vk.com"])
+        self.assertEqual(chosen["groups"], [])
+        self.assertEqual(len(self.outgoing), 1)
+
+    def test_answer_bound_to_question_and_lookup_does_not_leak_into_clarification(self):
+        self.enable_llama()
+        self.cmd("chief", "task.save", {"title":"Неподходящая запись"})
+        prompt = "В какой комнате ставить?"
+        options = {"option.1":"Зал", "option.2":"Коридор"}
+        self.chat_steps(("lookup", {"section":"tasks"}), ("ask", options, prompt),
+                        ("ask", options, "В какой комнате ставить?"), ("create", {"title.1":"Проверить сцену в зале"}))
+        first = self.ask("Создай задачу на проверку сцены", mode="chat")
+        self.assertEqual(first["state"], "clarify")
+        for key in ["page", "rows", "count", "section"]:
+            self.assertNotIn(key, first)
+        final = self.ask("Зал", mode="chat", dialog=first["dialog"])
+        self.assertEqual(final["state"], "proposal", final)
+        self.assertEqual(final["generations"], 2)
+        facts = json.loads(self.outgoing[-1]["messages"][-1]["content"])["материалы портала"]["уточнение"]
+        self.assertEqual(facts["выбрано"], "Зал")
+        self.assertEqual(facts["вопрос помощника"], prompt)
+        self.assertIn("проверку сцены", facts["исходное поручение"])
+
     def test_dialog_infers_unfamiliar_columns_and_remembers_clarification(self):
         self.enable_llama(32768)
         room = self.cmd("chief","room.save",{"title":"Е-102","building":"ФФ"})
@@ -446,7 +569,7 @@ class AgentRuntime(PortalFixture):
             draft = self.ask("Добавь позиции",file,mode="chat")
         self.assertEqual([m["reasoning_budget_tokens"] for m in self.outgoing],[1024,3072])
         self.assertEqual(draft["team"][0]["title"],"Проверка столбцов")
-        stock, other = self.outgoing[1]["response_format"]["json_schema"]["schema"]["anyOf"]
+        stock, *_, other = self.outgoing[1]["response_format"]["json_schema"]["schema"]["anyOf"]
         self.assertEqual(stock["properties"]["tool"]["const"], "inventory")
         self.assertEqual(other["properties"]["tool"]["enum"], ["ask"])
         self.assertIn("выбран дважды",self.outgoing[-1]["messages"][-1]["content"])
@@ -461,7 +584,8 @@ class AgentRuntime(PortalFixture):
         self.enable_llama(32768)
         task = self.cmd("chief","task.save",{"title":"Осветить площадку","description":"Только бесшумный свет"})
         self.chat_steps(("lookup",{"section":"tasks","query":"Осветить площадку"}),
-                        ("inspect",{"record":"1"}),("guide",{"query":"задачи"}),"С ответом по инструкции.")
+                        ("inspect",{"record":"1"}),("guide",{"query":"задачи"}),"С ответом по инструкции.",
+                        ("answer",{}),"Ответ.")
         first = self.ask("Поясни задачу по инструкции",mode="chat")
         self.assertTrue(first["sources"])
         self.assertIn("бесшумный",str(self.outgoing[-1]))
@@ -472,6 +596,11 @@ class AgentRuntime(PortalFixture):
         self.assertEqual(changed["state"],"changed")
         self.assertEqual(len(self.outgoing),4)
         self.assertNotIn("бесшумный",pack(changed))
+        self.assertEqual(changed["dialog"],first["dialog"])
+        resumed = self.ask("Какой был вопрос?",mode="chat",dialog=changed["dialog"])
+        self.assertEqual(resumed["state"],"model")
+        self.assertIn("Поясни задачу по инструкции",pack(self.outgoing[-1]))
+        self.assertNotIn("бесшумный",pack(self.outgoing[-1]))
 
     def test_dialog_can_make_tasks_from_spreadsheet_and_rejects_executable_tool(self):
         self.enable_llama(32768)
@@ -480,7 +609,7 @@ class AgentRuntime(PortalFixture):
         self.assertEqual(draft["spec"]["titles"],["Проверить звук","Настроить свет"])
         bad = self.ask("Выполни",mode="chat",dialog=draft["dialog"])
         self.assertEqual(bad["state"],"unavailable")
-        stock, other = self.outgoing[0]["response_format"]["json_schema"]["schema"]["anyOf"]
+        stock, *_, other = self.outgoing[0]["response_format"]["json_schema"]["schema"]["anyOf"]
         self.assertEqual(stock["properties"]["tool"]["const"], "inventory")
         tools = other["properties"]["tool"]["enum"]
         self.assertIn("create",tools)
@@ -494,7 +623,7 @@ class AgentRuntime(PortalFixture):
                                        "category":"dean","numbered":"true"}))
         reply = self.ask("Добавь оборудование, пронумеруй дубли. Вынос по приказу.", csv, mode="chat")
         self.assertEqual(reply["generations"], 1)
-        stock, other = self.outgoing[0]["response_format"]["json_schema"]["schema"]["anyOf"]
+        stock, *_, other = self.outgoing[0]["response_format"]["json_schema"]["schema"]["anyOf"]
         self.assertNotIn("inventory", other["properties"]["tool"]["enum"])
         fields = stock["properties"]["fields"]
         self.assertFalse(fields["additionalProperties"])
@@ -523,7 +652,7 @@ class AgentRuntime(PortalFixture):
                 self.assertEqual(reply["state"], "inventory")
                 self.assertEqual(reply["generations"], 2)
                 self.assertEqual(reply["spec"]["rows"][0]["title"], "Камера")
-                stock, other = self.outgoing[1]["response_format"]["json_schema"]["schema"]["anyOf"]
+                stock, *_, other = self.outgoing[1]["response_format"]["json_schema"]["schema"]["anyOf"]
                 self.assertEqual(stock["properties"]["fields"]["properties"]["title"]["enum"], ["B","C","D"])
                 self.assertEqual(other["properties"]["tool"]["enum"], ["ask"])
                 self.assertEqual(self.get("chief","equipment"), self.catalog)
@@ -540,6 +669,39 @@ class AgentRuntime(PortalFixture):
         self.assertEqual(spec["category"],"dean")
         self.assertEqual([r["title"] for r in spec["rows"]],["Пульт №1","Пульт №2","Стойка"])
         self.assertEqual(self.get("chief","equipment"),self.catalog)
+
+    def test_batch_rejects_missing_duplicate_or_unknown_rows(self):
+        contract = {"действие":"sample", "перечень рецензента":{"Первая":"роль A", "Вторая":"роль B"},
+                    "пакет":{"key":"name", "limit":15, "columns":{"name":"text", "roles":["A","B"]}}}
+        spec = {"batch_contract":contract, "allowed_tools":["command"]}
+        a = {"name":"Первая", "roles":["A"]}
+        b = {"name":"Вторая", "roles":["B"]}
+        for rows in ([a], [a,a], [a,b,a], [b,{**a,"name":"Третья"}], [b,{**a,"roles":["C"]}]):
+            reply = service.action_event(pack({"tool":"command","rows":rows}),spec)
+            self.assertEqual(json.loads(reply)["state"], "invalid_action")
+        flat = service.action_event(pack({"tool":"command","fields":[],"message":""}),spec)
+        self.assertEqual(json.loads(flat)["state"], "invalid_action")
+        valid = service.action_event(pack({"tool":"command","rows":[a,b]}),spec)
+        self.assertEqual(json.loads(valid)["state"], "action")
+
+    def test_inventory_retry_uses_evidence_only_for_the_same_range(self):
+        self.enable_llama(32768)
+        self.cmd("chief","room.save",{"title":"Е-102","building":"ФФ"})
+        content = "Где;Код;Сколько;Что\n102;01;1;Стойка\n102;02;1;Стойка\n205;;2;Шнур"
+        self.chat_steps(("inventory",{"title":"A","room":"B","qty":"C","inventory":"D"}),
+                        ("inventory",{"title":"D","room":"A","qty":"C","inventory":"B","numbered":"true"}))
+        result = self.ask("Импорт оборудования", ("list.csv",content.encode()), mode="chat")
+        self.assertEqual(result["state"], "inventory")
+        body = self.outgoing[1]
+        material = json.loads(body["messages"][1]["content"])["материалы портала"]
+        self.assertIn("A", material["вложение"]["проверка со второй строки"]["совпадают с помещениями"])
+        fields = service.inventory_format(material)["properties"]["fields"]["properties"]
+        self.assertNotIn("B", fields["room"]["enum"])
+        self.assertNotIn("D", fields["inventory"]["enum"])
+        self.assertEqual(fields["qty"]["enum"], ["A","C","one"])
+        material["проверка"]["поля"].append({"key":"last","value":"3"})
+        fields = service.inventory_format(material)["properties"]["fields"]["properties"]
+        self.assertIn("B", fields["room"]["enum"])
 
     def test_research_stops_on_revoked_access_during_worker_call(self):
         self.enable_llama(32768)
@@ -590,7 +752,7 @@ class AgentRuntime(PortalFixture):
         self.assertTrue(reply["sources"])
         for job in self.outgoing[3:5]+self.outgoing[6:8]:
             allowed = job["response_format"]["json_schema"]["schema"]["properties"]["tool"]["enum"]
-            self.assertLessEqual(set(allowed),{"profile","table","calculate","guide","lookup","inspect","report"})
+            self.assertLessEqual(set(allowed),{"profile","table","calculate","guide","lookup","inspect","materials","report"})
             self.assertNotIn("квадрокоптер",pack(job))
         self.assertNotIn("00012",pack(self.outgoing[6:8]))
         self.assertIn("В двух комнатах",pack(self.outgoing[-1]))

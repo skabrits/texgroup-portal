@@ -16,7 +16,7 @@ services:
       timeout: 3s
       retries: 30
   acceptance:
-    image: ${PORTAL_IMAGE:-skabrits/texgroup-portal:1.20.1}
+    image: ${PORTAL_IMAGE:-skabrits/texgroup-portal:1.30.0}
     environment:
       PORTAL_TEST_PG_URL: postgresql://acceptance@db/acceptance
     command: ["python", "-m", "unittest", "-v", "tests.test_portal", "tests.test_acceptance_extra", "tests.test_links", "tests.test_iam", "tests.test_group_operations", "tests.test_telegram", "tests.test_agent", "tests.test_qr_print"]
@@ -25,6 +25,7 @@ services:
     volumes:
       - ./tests:/app/tests:ro
       - ./iam:/app/iam:ro
+      - ./ops/mailru-userinfo.expr:/app/ops/mailru-userinfo.expr:ro
     networks: [test]
 networks:
   test:

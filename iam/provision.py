@@ -84,7 +84,9 @@ def policy_data(mapping, sources):
     accounts = {uid: row["email"] for uid, row in mapping["pairs"].items() if row.get("enabled", True)}
     m.check(len(set(accounts.values())) == len(accounts) and not set(invites).intersection(accounts.values()),
             "Адрес повторяется среди привязок и приглашений.")
-    return oauth.expression(sources, invites, accounts)
+    recovery = {accounts[uid]: target for uid, target in mapping.get("mail_restore", {}).items()
+                if uid in accounts}
+    return oauth.expression(sources, invites, accounts, recovery)
 
 
 def update_gate(auth, mapping, state, saved, apply):
@@ -123,8 +125,9 @@ def connection(auth, user, source):
             "Для автоматической привязки нужна активная обычная учётка.")
     rows = auth.pages(CONNECTIONS + "?user=" + str(user["pk"]))
     matches = [row for row in rows if row["user"] == user["pk"]
-               and m.ident(row["source"]) == source["id"] and row.get("identifier")]
-    m.check(len(matches) == 1, f"У user={user['uuid']} нет однозначной связи с {source['slug']}.")
+               and m.ident(row["source"]) == source["id"]]
+    m.check(len(matches) == 1 and not oauth.missing_identifier(matches[0].get("identifier")),
+            f"У user={user['uuid']} нет однозначной связи с {source['slug']}.")
     return m.plan_id([source["id"], matches[0]["identifier"]])
 
 

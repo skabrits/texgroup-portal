@@ -40,6 +40,7 @@ def roles(applications=None):
         auth.team_group: "Участник команды",
         auth.trusted_group: "Доверенный участник",
         auth.stock_group: "Склад",
+        permissions.KEY_MANAGER: "Ключи помещений",
         auth.finance_group: "Закупки",
         auth.integrations_group: "Интеграции",
         auth.chief_group: "Глава техгруппы",
@@ -142,6 +143,13 @@ def load(s):
         for key in ("desired", "published", "observed"):
             state[key] = json.loads(state[key])
     return state
+
+
+def admin_state(s, actor):
+    require(is_admin(actor), "Требуется администратор доступа", 403)
+    if demo():
+        demo_state(s)
+    return load(s)
 
 
 def initialize(s, installation, policy, observed):
@@ -287,9 +295,9 @@ def view(s, actor=None):
             "checked": state["checked"], "failure": state["failure"], "now": epoch()}
 
 
-def selection(items, allowed):
+def selection(items, allowed, *, invalid="Проверьте выбранные назначения"):
     require(isinstance(items, list) and all(isinstance(k, str) and k in allowed for k in items),
-            "Проверьте выбранные назначения")
+            invalid)
     require(len(items) == len(set(items)), "Повтор назначения")
     return sorted(items)
 
@@ -314,12 +322,53 @@ def name_field(data):
     return value.strip()
 
 
-def change(policy, observed, action, data, *, applications=None):
+def group_plan(state, entries, applications):
+    """Validate explicit names and role assignments against the live IAM catalog."""
+    require(state, "Сначала завершите настройку IAM.", 503)
+    require(isinstance(entries, list) and 1 <= len(entries) <= 15, "Укажите от 1 до 15 групп.")
+    existing = {g["name"].casefold(): g for g in state["desired"]["groups"].values()}
+    titles = roles(applications)
+    bundles = permissions.bundles()
+    items, lines, skipped, seen = [], [], [], set()
+    for entry in entries:
+        require(isinstance(entry, dict) and entry.keys() == {"name", "roles"},
+                "Для каждой новой группы нужны только название и список ролей.")
+        name = name_field(entry)
+        folded = name.casefold()
+        require(folded not in seen and not folded.startswith("setup-"),
+                "Повтор или зарезервированное название «" + name + "».")
+        seen.add(folded)
+        selected = selection(entry["roles"], titles, invalid=f"Неизвестная роль для «{name}». Сверьте коды через schema.")
+        registry.validate_assignment(selected, applications)
+        operations = sorted(set().union(*(bundles.get(role, ()) for role in selected)))
+        current = existing.get(folded)
+        if current:
+            same = (sorted(current["roles"]) == selected and not current["collections"]
+                    and not current.get("delegation") and current.get("resources") is None
+                    and current.get("operations") is not None and sorted(current["operations"]) == operations
+                    and (current.get("roles_only") or current.get("direction_only")))
+            skipped.append(("Уже есть · " if same else "Имя занято, проверьте права · ") + current["name"])
+            continue
+        items.append({"name": name, "roles": selected, "operations": operations, "collections": []})
+        names = ", ".join(titles[role] for role in selected) or "без ролей"
+        lines.append(f"{name} — {names}")
+    if items:
+        lines.append("Новые группы без участников и коллекций. Назначаются только перечисленные роли.")
+    return {"op": "iam.group.create", "revision": state["revision"], "items": items,
+            "label": f"Создать группы IAM · {len(items)}" if items else "Новых групп нет",
+            "lines": lines + skipped, "data": {"entries": entries}}
+
+
+COMMAND_FIELDS = {
+    "group": {"id", "name", "roles", "people", "collections", "operations", "resources", "delegation"},
+    "alias": {"id", "name"}, "invite": {"email", "source", "groups"},
+    "membership": {"id", "groups"}, "access": {"id", "enabled"},
+}
+
+
+def change(policy, observed, action, data, *, applications=None, roles_only=False):
     groups, people, collections = policy["groups"], policy["people"], policy["collections"]
-    fields = {"group": {"id", "name", "roles", "people", "collections", "operations", "resources", "delegation"},
-              "alias": {"id", "name"}, "invite": {"email", "source", "groups"},
-              "membership": {"id", "groups"}, "access": {"id", "enabled"}}
-    require(action in fields and data.keys() <= fields[action], "Неизвестные параметры команды")
+    require(action in COMMAND_FIELDS and data.keys() <= COMMAND_FIELDS[action], "Неизвестные параметры команды")
     key = data.get("id", "")
     require(isinstance(key, str), "Неверный идентификатор")
     if action == "group":
@@ -334,9 +383,10 @@ def change(policy, observed, action, data, *, applications=None):
             key = str(uuid.uuid4())
         selected = selection(data.get("roles"), roles(applications))
         registry.validate_assignment(selected, applications or {})
-        resources = data.get("resources", groups.get(key, {}).get("resources"))
-        operations = data.get("operations", groups.get(key, {}).get("operations"))
-        delegated = data.get("delegation", groups.get(key, {}).get("delegation", {}))
+        previous = groups.get(key, {})
+        resources = data.get("resources", previous.get("resources"))
+        operations = data.get("operations", previous.get("operations"))
+        delegated = data.get("delegation", previous.get("delegation", {}))
         require(isinstance(delegated, dict) and delegated.keys() <= PENDING_ACTIONS.keys(),
                 "Неизвестное право на приглашения")
         groups[key] = {"name": name, "roles": selected,
@@ -355,6 +405,11 @@ def change(policy, observed, action, data, *, applications=None):
             allowed = permissions.actions_for_resources(selected, resources)
         if operations is not None:
             groups[key]["operations"] = selection(operations, allowed)
+        # Preserve the scope when only membership changes, including groups from 1.24.3.
+        scoped = previous.get("roles_only") or previous.get("direction_only")
+        if roles_only or (scoped and selected == previous["roles"] and resources is None
+                          and groups[key].get("operations") == previous.get("operations")):
+            groups[key]["roles_only"] = True
         if "people" in data:
             assigned = set(selection(data["people"], people))
             for person_id, person in people.items():
@@ -414,7 +469,20 @@ def submit(s, actor, action, data, revision, key):
     if not admin:
         check_delegated(state, scopes, action, data)
     policy = copy.deepcopy(state["desired"])
-    label = change(policy, state["observed"], action, data, applications=registry.catalog(s))
+    applications = registry.catalog(s)
+    if action == "groups.create":
+        require(data.keys() == {"entries"}, "Проверьте параметры создания групп.")
+        plan = group_plan(state, data["entries"], applications)
+        for item in plan["items"]:
+            change(policy, state["observed"], "group", item, applications=applications, roles_only=True)
+        label = f"Группы IAM · создано {len(plan['items'])}"
+        data = {**data, "groups": [k for k in policy["groups"] if k not in state["desired"]["groups"]]}
+    else:
+        label = change(policy, state["observed"], action, data, applications=applications)
+    for job in s.rows("SELECT person FROM iam_removals WHERE phase IN ('waiting','detaching')"):
+        person = job["person"]
+        require(policy["people"].get(person) == state["desired"]["people"].get(person),
+                "Идёт удаление участника. Обновите список после завершения.", 409)
     require(policy != state["desired"], "Изменений нет")
     revision += 1
     s.run("UPDATE iam_state SET revision=?,desired=? WHERE id=1", (revision, pack(policy)))

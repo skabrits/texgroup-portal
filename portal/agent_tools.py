@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Body, Request
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import commands, iam, identity, inventory_csv, permissions, registry, stock, wiki
+from . import agent_api, agent_commands, approval, commands, dialog_memory, iam, identity, inventory_csv, permissions, registry, stock, wiki
 from .access import can_read, present, readable
 from .config import base_url, cfg, demo, enabled
 from .db import digest, epoch, pack, require, transaction, uid
@@ -24,6 +24,10 @@ def capabilities(actor):
         return {}
     granted = {op.split(".")[1]: permissions.LIMIT not in actor.groups or permissions.LIMIT + op in actor.groups
                for op in permissions.AGENT_OPERATIONS}
+    granted["web"] = granted["web"] and enabled("PORTAL_WEB_SEARCH")
+    granted["code"] = granted["code"] and enabled("PORTAL_AGENT_LAB")
+    granted["apps"] = (granted["apps"] and granted["lookup"] and enabled("PORTAL_AGENT_APPS")
+                       and actor.channel == "web" and actor.human and actor.scope is None)
     granted["invite"] = granted["propose"] and (iam.is_admin(actor) or bool(iam.delegation(actor).get("invite")))
     granted["auto"] = granted["propose"] and granted["auto"]
     granted["auto_invite"] = granted["auto"] and granted["invite"] and granted["auto_invite"]
@@ -143,7 +147,9 @@ class Custody(Target):
 
 class Invite(Strict):
     tool: Literal["invite"]
-    email: str = Field(min_length=3, max_length=254)
+    email: str = Field(default="", max_length=254)
+    emails: list[Annotated[str, Field(min_length=3, max_length=254)]] = Field(default_factory=list, max_length=100)
+    providers: dict[str, Literal["Google", "Mail.ru"]] = Field(default_factory=dict, max_length=100)
     groups: list[str] = Field(min_length=1, max_length=100)
     source: Literal["Google", "Mail.ru", ""] = ""
     revision: int = Field(ge=1)
@@ -215,22 +221,31 @@ def invitation_plan(s, actor, body):
     state, choices = invite_choices(s, actor)
     require(body.revision == state["revision"], "Группы изменились. Выберите их заново.", 409)
     groups = iam.selection(body.groups, choices)
-    email = body.email.lower()
-    require(iam.EMAIL.fullmatch(email), "Проверьте адрес")
-    provider = iam.invitation_source(email, body.source)
-    data = {"email": email, "source": provider, "groups": groups}
-    if not iam.is_admin(actor):
-        iam.check_delegated(state, iam.delegation(actor), "invite", data)
+    require(bool(body.email) != bool(body.emails), "Укажите один адрес или список получателей.")
+    emails = [address.strip().lower() for address in (body.emails or [body.email])]
+    require(len(set(emails)) == len(emails), "Повтор адреса в списке.")
+    require(set(body.providers) <= set(emails) and not (body.emails and body.source),
+            "Проверьте способы входа для выбранных адресов.")
     policy = state["desired"]
-    iam.change(copy.deepcopy(policy), state["observed"], "invite", data)
-    lines = [email, "Вход через " + provider, "Бессрочное приглашение. Группы назначаются сразу.",
-             "Будет создано приглашение в организацию Vaultwarden."]
+    draft = copy.deepcopy(policy)
+    items, lines = [], []
+    for email in emails:
+        require(iam.EMAIL.fullmatch(email), "Проверьте адрес")
+        provider = iam.invitation_source(email, body.providers.get(email, body.source))
+        data = {"email": email, "source": provider, "groups": groups}
+        if not iam.is_admin(actor):
+            iam.check_delegated(state, iam.delegation(actor), "invite", data)
+        iam.change(draft, state["observed"], "invite", data)
+        items.append(data)
+        lines.append(f"{email} · Вход через {provider}")
+    lines.extend(["Бессрочный доступ. Группы назначаются сразу.",
+                  "Каждый адрес получит приглашение в организацию Vaultwarden."])
     roles = iam.roles(registry.catalog(s))
     for key in groups:
         lines.append("Группа «" + safe_text(choices[key]) + "»")
         lines.extend(invite_rights(policy, roles, key))
-    return {"op": "iam.invite", "items": [data], "revision": body.revision,
-            "label": "Пригласить в TeXgroup", "lines": lines}
+    return {"op": "iam.invite", "items": items, "revision": body.revision,
+            "label": f"Пригласить в TeXgroup · {len(items)}", "lines": lines}
 
 
 def task_plan(s, actor, body):
@@ -302,7 +317,12 @@ def place_name(s, actor, place):
     return " · ".join(filter(None, [readable(s, actor, room, "rooms")["title"], shelf]))
 
 
-def plan(s, actor, body):
+def plan(s, actor, body, request=None):
+    if isinstance(body,agent_commands.Command):
+        require(capabilities(actor)["lookup"], "Нет доступа к поручениям", 403)
+        if " " in body.action:
+            return agent_api.plan(s, request, actor, body)
+        return agent_commands.plan(s,actor,body,agent_api.catalog(request.app,actor,True))
     if isinstance(body, Room):
         actor.action("room.save")
         require(capabilities(actor)["lookup"], "Нет доступа к поиску", 403)
@@ -323,17 +343,21 @@ def plan(s, actor, body):
 
 
 @router.post("/preview")
-def preview(request: Request, body: Annotated[Create | Room | Move | Comment | Custody | Invite | inventory_csv.Import, Body(discriminator="tool")]):
+def preview(request: Request, body: Annotated[Create | Room | Move | Comment | Custody | Invite | inventory_csv.Import | agent_commands.Command, Body(discriminator="tool")]):
     with transaction() as s:
         actor = principal(s, request, "propose", force=True)
-        proposed = plan(s, actor, body)
+        proposed = plan(s, actor, body, request)
+        if body.tool == "command" and not proposed["items"]:
+            return {"label": proposed["label"], "lines": proposed["lines"], "units": 0, "tool": body.tool}
         key = uid()
         info = {"actor": actor.id, "session": session_key(request), "key": key,
                 "spec": body.model_dump(), "fingerprint": digest(pack(proposed)), "rights": rights(actor)}
+        info["auto_scope"] = approval.scope(s, actor, body.tool, proposed)
         token = identity.challenge(s, "agent-review", info, TTL)
         s.audit(actor.id, "agent.preview", key, {"operation": proposed["op"], "count": len(proposed["items"])})
         return {"token": token, "label": proposed["label"], "lines": proposed["lines"],
-                "actor": actor.name, "ttl": TTL, "tool": body.tool, "units": len(proposed["items"])}
+                "actor": actor.name, "ttl": TTL, "tool": body.tool, "units": len(proposed["items"]),
+                "auto_scope": info["auto_scope"]}
 
 
 AUTO = "agent-permit"
@@ -348,12 +372,12 @@ def turn_grants(actor):
     return {**capabilities(actor), "rights": rights(actor)}
 
 
-def issue_permit(s, actor, ticket, choice):
+def issue_permit(s, actor, ticket, choice, dialog, label):
     caps = capabilities(actor)
     require(caps["auto"], "Группы не разрешают автоподтверждение", 403)
     repeated = choice.scope == "repeat"
     require(repeated == (choice.count is not None), "Укажите число повторов только для однотипных действий")
-    tool = ticket["spec"]["tool"] if repeated else "all"
+    tool = ticket["auto_scope"] if repeated else "all"
     if choice.invitations:
         require(caps["auto_invite"] and tool in {"invite", "all"},
                 "Нет разрешения на автоподтверждение приглашений", 403)
@@ -361,7 +385,10 @@ def issue_permit(s, actor, ticket, choice):
     session = ticket["session"]
     expires = s.one("SELECT expires FROM sessions WHERE digest=?", (session,))["expires"]
     settings = {"tool": tool, "remaining": choice.count, "invitations": choice.invitations, "expires": expires}
-    grant = {**settings, "actor": actor.id, "session": session, "rights": rights(actor), "key": ticket["key"]}
+    if repeated:
+        settings["label"] = label
+    grant = {**settings, "dialog": dialog, "actor": actor.id, "session": session,
+             "rights": rights(actor), "key": ticket["key"]}
     token = identity.challenge(s, AUTO, grant, expires - epoch())
     s.audit(actor.id, "agent.auto.start", ticket["key"], settings)
     return {**settings, "permit": token}
@@ -378,12 +405,13 @@ def read_permit(s, actor, session, token):
     return signature, grant
 
 
-def consume_permit(s, actor, ticket, token, units):
+def consume_permit(s, actor, ticket, token, units, dialog):
     # The same transaction locks the quota, validates the current plan and commits every operation.
     signature, grant = read_permit(s, actor, ticket["session"], token)
     caps = capabilities(actor)
     require(caps["auto"] and grant["rights"] == rights(actor), "Изменились права. Подтвердите вручную.", 403)
-    tool = ticket["spec"]["tool"]
+    require(grant.get("dialog") == dialog, "Разрешение выдано для другого диалога", 403)
+    tool = ticket["auto_scope"]
     require(grant["tool"] in {"all", tool}, "Разрешён другой вид действия", 403)
     if tool == "invite":
         require(grant["invitations"] and caps["auto_invite"], "Подтвердите приглашение вручную", 403)
@@ -412,13 +440,12 @@ def stop(request: Request, body: AutoToken):
 def decide(request: Request, body: Decision):
     owner, tool, outcome = decide_and_commit(request, body)
     if body.dialog:
-        from . import dialog_memory
         dialog_memory.receipt(body.dialog, owner, tool, outcome)
     return outcome
 
 
 def decide_and_commit(request, body):
-    with transaction() as s:
+    with transaction(threaded=True) as s:
         actor = principal(s, request, "propose", force=True)
         ticket = identity.take(s, "agent-review", body.token)
         require(ticket["session"] == session_key(request) and ticket["actor"] == actor.id,
@@ -435,25 +462,39 @@ def decide_and_commit(request, body):
                 "Права изменились. Откройте предварительный просмотр заново.", 403)
         spec = ticket["spec"]
         schema = {"room": Room, "create": Create, "invite": Invite, "status": Move, "comment": Comment,
-                  "take": Custody, "return": Custody, "inventory": inventory_csv.Import}[spec["tool"]]
-        if schema in {Room, inventory_csv.Import}:
-            require(not (body.permit or body.allow), "Для изменения каталога подтвердите план вручную", 403)
-        proposed = plan(s, actor, schema.model_validate(spec))
+                  "take": Custody, "return": Custody, "inventory": inventory_csv.Import, "command":agent_commands.Command}[spec["tool"]]
+        proposed = plan(s, actor, schema.model_validate(spec), request)
         require(ticket["fingerprint"] == digest(pack(proposed)), "Данные изменились. Проверьте заново.", 409)
+        if body.permit or body.allow:
+            scope = approval.scope(s, actor, tool, proposed)
+            require(scope and scope == ticket.get("auto_scope"), "Подтвердите это действие вручную", 403)
+            if body.dialog:
+                dialog_memory.require_live(body.dialog, owner)
         op = proposed["op"]
         results = []
         extra = {}
         if body.permit:
-            extra["remaining"] = consume_permit(s, actor, ticket, body.permit, len(proposed["items"]))
+            extra["remaining"] = consume_permit(s, actor, ticket, body.permit, len(proposed["items"]), body.dialog)
         if body.allow:
-            extra["allowance"] = issue_permit(s, actor, ticket, body.allow)
+            extra["allowance"] = issue_permit(s, actor, ticket, body.allow, body.dialog, proposed["label"])
         if schema is inventory_csv.Import:
             results = inventory_csv.apply(s, actor, proposed)
             response = {"state":"done", "results":results, "imported":proposed["total"],
                         "skipped":proposed["skipped"]}
+        elif "api_call" in proposed:
+            response = agent_api.execute(s, request, actor, proposed, key)
+            results = response["results"]
         elif op == "iam.invite":
-            result = iam.submit(s, actor, "invite", proposed["items"][0], proposed["revision"], key)
-            response = {"state": "queued", "revision": result["revision"]}
+            # A single transaction covers the ticket, permit and all per-person IAM events.
+            revision = proposed["revision"]
+            for index, item in enumerate(proposed["items"]):
+                event_id = key if not index else digest(f"{key}:invite:{index}")[:32]
+                result = iam.submit(s, actor, "invite", item, revision, event_id)
+                revision = result["revision"]
+            response = {"state": "queued", "revision": revision, "invite_count": len(proposed["items"])}
+        elif op == "iam.group.create":
+            result = iam.submit(s, actor, "groups.create", proposed["data"], proposed["revision"], key)
+            response = {"state": "queued", "revision": result["revision"], "group_count": len(proposed["items"])}
         else:
             for item in proposed["items"]:
                 row = commands.execute(s, actor, op, item)
@@ -463,4 +504,4 @@ def decide_and_commit(request, body):
             response = {"state": "done", "results": results}
         s.audit(actor.id, "agent.approve", key, {"operation": op, "auto": bool(body.permit),
                                                 "results": [r["id"] for r in results]})
-        return owner, tool, {**response, **extra}
+        return owner, op if op == "iam.group.create" else tool, {**response, **extra}

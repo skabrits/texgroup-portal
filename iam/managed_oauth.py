@@ -17,50 +17,103 @@ FLOWS = {"enrollment_flow": "default-source-enrollment",
 
 require = m.check
 
+
+def missing_identifier(value):
+    return str(value or "").strip().casefold() in ("", "none", "null", "undefined")
+
+
 # The policy runs on the server, before the source's Prompt/User Write or User Login.
 # JSON constants are generated only from validated UUIDs and email strings.
-def expression(sources, invites, accounts):
+def expression(sources, invites, accounts, recovery=None):
     trusted = {s["slug"]: s["id"] for s in sources.values()}
     return (
         "# TeXgroup OAuth. Permanent invitations by email and source slug.\n"
         "invited = " + json.dumps(invites, sort_keys=True, indent=4) + "\n"
         "members = " + json.dumps(accounts, sort_keys=True, indent=4) + "\n"
         "sources = " + json.dumps(trusted, sort_keys=True, indent=4) + "\n"
+        "mail_restore = " + json.dumps(recovery or {}, sort_keys=True) + "\n"
+        "mail_source = " + json.dumps(sources.get("Mail.ru", {}).get("slug", "")) + "\n"
     ) + """
 from authentik.core.models import User
 
+def denied(reason):
+    ak_logger.warning("tg-oauth-deny-" + reason)
+    hints = {
+        "mail-identifier": "Почта не вернула идентификатор пользователя. Передайте код администратору.",
+        "missing-email": "Сервис входа не передал почту. Проверьте разрешение на передачу адреса.",
+        "profile-mismatch": "Адрес и привязка учётной записи расходятся. Передайте код администратору.",
+        "other-provider": "Выберите сервис входа из приглашения.",
+        "email-taken": "Адрес уже привязан. Обратитесь к администратору.",
+        "unlisted-account": "У выбранного аккаунта нет действующего допуска.",
+        "other-identity": "Адрес уже связан с другой идентичностью. Обратитесь к администратору.",
+        "mail-repair": "Автоматическое восстановление Mail.ru пока не завершилось. Начните вход заново.",
+        "mail-proof": "Для восстановления требуется подтверждённый профиль Mail.ru. Обратитесь к администратору.",
+        "mail-conflict": "В Mail.ru обнаружено расхождение привязок. Нужна проверка администратора.",
+    }
+    hint = hints.get(reason, "Проверьте адрес из приглашения, включая домен.")
+    if source and source.slug == mail_source and reason not in ("other-identity", "mail-conflict", "mail-proof"):
+        hint += " Для смены ящика выберите его в Почте Mail.ru и начните вход заново через «Сменить аккаунт» в портале."
+    ak_message(hint + " Код проверки: " + reason)
+    return False
+
 source = request.context.get("source")
 if not ak_is_sso_flow or not source:
-    return False
+    return denied("no-source")
 source_id = str(source.pk)
 if source.slug not in sources:
-    # Keep other providers on their own rules. A renamed managed source fails closed.
-    return source_id not in sources.values()
+    # A renamed managed source fails closed. Other providers keep their own rules.
+    if source_id in sources.values():
+        return denied("source-renamed")
+    return True
 if sources[source.slug] != source_id:
-    return False
+    return denied("source-changed")
+
+if source.slug == mail_source:
+    # Authentik computes the OIDC connection identifier before property mappings.
+    # A second email lookup cannot turn a missing raw identifier into a valid link.
+    info = request.context.get("oauth_userinfo")
+    identifier = (info.get("sub") or info.get("id")) if isinstance(info, dict) else None
+    if (not isinstance(identifier, (str, int)) or isinstance(identifier, bool)
+            or str(identifier).strip().lower() in ("", "none", "null", "undefined") or info.get("error")):
+        return denied("mail-identifier")
+    if info.get("email_verified", True) is not True:
+        return denied("mail-proof")
 
 profile = request.context.get("prompt_data") or {}
 raw = profile.get("email")
 user = request.context.get("pending_user")
 if user and user.pk:
     if not user.is_active or not user.email:
-        return False
-    # Existing imported users have already been matched to a stable authentik UUID.
+        return denied("inactive")
     expected = members.get(str(user.uuid))
     if expected:
         if user.email.lower() != expected:
-            return False
-        return raw is None or (isinstance(raw, str) and raw.isascii() and raw.lower() == expected)
+            return denied("identity-changed")
+        if raw is None or (isinstance(raw, str) and raw.isascii() and raw.strip().lower() == expected):
+            return True
+        return denied("profile-mismatch")
 
-if not isinstance(raw, str) or not raw.isascii():
-    return False
-address = raw.lower()
-if invited.get(address) != source.slug or address in members.values():
-    return False
+if not isinstance(raw, str) or not raw.strip():
+    return denied("missing-email")
+if not raw.isascii() or "@" not in raw:
+    return denied("invalid-email")
+address = raw.strip().lower()
+if user and user.pk and user.email.lower() != address:
+    return denied("profile-mismatch")
+if address in members.values():
+    if source.slug == mail_source and address in mail_restore and not (user and user.pk):
+        return denied("mail-repair")
+    return denied("other-identity")
+if address not in invited:
+    return denied("unlisted-account" if user and user.pk else "no-invite")
+if invited[address] != source.slug:
+    return denied("other-provider")
 same = User.objects.filter(email__iexact=address)
 if user and user.pk:
-    return user.email.lower() == address and not same.exclude(pk=user.pk).exists()
-return not same.exists()
+    same = same.exclude(pk=user.pk)
+if same.exists():
+    return denied("email-taken")
+return True
 """
 
 

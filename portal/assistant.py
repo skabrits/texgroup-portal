@@ -26,7 +26,7 @@ log = logging.getLogger("uvicorn.error")
 BUSY = threading.BoundedSemaphore(1)
 GENERATION_LIMIT = 600
 PROGRESS_PERIOD = 3
-STOP = set("как мне это где что кто зачем можно какой каких какие хочу для или при почему нужно если мне его себя мой про надо когда тут есть".split())
+STOP = set("как мне это где что кто зачем можно какой каких какие хочу для или при почему нужно если его себя мой про надо когда тут есть да нет ок ага".split())
 ALIASES = {"фьюжн": "fusion", "фьюжен": "fusion", "бамбудди": "bambuddy",
            "канбан": "задач", "доска": "задач", "оборудка": "оборуд",
            "оборудку": "оборуд", "технику": "оборуд", "техники": "оборуд",
@@ -70,8 +70,11 @@ def local_deadline():
     return 60 + 300 * max(16384, local_context()) // 16384
 
 
-def search(pages, question, topic, *, formatted=False, passages=1):
+def search(pages, question, topic, *, formatted=False, passages=1, focused=False):
     query = terms(question)
+    original = query.copy()
+    if not query:
+        return []
     people = {"член", "члена", "члены", "члено", "участ", "челов", "польз"}
     if query & people and query & {"добав", "пригл", "завес"}:
         query.update({"добав", "пригл", "участ"})
@@ -80,13 +83,22 @@ def search(pages, question, topic, *, formatted=False, passages=1):
     for page in pages:
         title = terms(page["title"])
         for chunk in chunks(page["body"], formatted=formatted):
-            matches = (terms(chunk) | title) & query
+            words = terms(chunk)
+            # Automatic context needs evidence in the passage itself. A mention
+            # in a long article's title alone would match every section.
+            matches = (words if focused else words | title) & query
             frequency.update(matches)
             pieces.append((page, chunk, matches, title & matches))
     results = {}
     for page, chunk, matches, title in pieces:
         if not matches:
             continue
+        if focused:
+            overlap = matches & original
+            if len(overlap) < min(2, len(original)) or len(overlap) * 3 < len(original):
+                continue
+            if min(frequency[word] for word in overlap) > max(1, len(pieces) / 8):
+                continue
         score = sum(math.log(1 + len(pieces) / frequency[word]) * (1.65 if word in title else 1)
                     for word in matches)
         score *= 1.2 if page["id"] == topic else 1
@@ -100,7 +112,8 @@ def search(pages, question, topic, *, formatted=False, passages=1):
         count = 1 if page["id"] == "team-invite" else passages
         hit["text"] = "\n\n".join(dict.fromkeys(row[1] for row in ranked[:count]))
         hits.append((score, hit))
-    return [source for _, source in sorted(hits, key=lambda pair: -pair[0])[:3]]
+    limit = 1 if focused else 3
+    return [source for _, source in sorted(hits, key=lambda pair: -pair[0])[:limit]]
 
 
 def numbered_sources(sources):

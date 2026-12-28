@@ -12,16 +12,18 @@ LETTERS = list(ascii_uppercase) + ["A" + c for c in ascii_uppercase]
 NAMES = {"title":"Название", "room":"Помещение", "qty":"Количество",
          "inventory":"Инвентарный номер", "building":"Здание"}
 RANGE = {"sheet", "first", "last"}
+FILTER = "Для точного отбора filter — буква столбца условия, equals — значение из ячейки. "
 SELECT = (
     "sheet — номер листа, first и last — первая и последняя строки данных включительно, по умолчанию от 2 до конца. "
-    "columns — буквы через запятую. filter и equals — столбец и точное значение для фильтра. "
+    "columns — буквы через запятую. " + FILTER +
     "group — буква для группировки, sum — буква числовой колонки для суммы. Без sum считай строки. "
-    "Сохраняет CSV. source=file для оригинала, result для последнего результата или код таблицы t1, t2 и т.д."
+    "Сохраняет выборку как новый CSV. Исходный файл доступен без поля source."
 )
 MAP = (
     "Импорт оборудования. По смыслу заголовков и примерам выбери букву для каждого поля. "
     "title — название предмета, room — помещение, qty — количество штук, "
-    "inventory — инвентарный или учётный номер, building — здание. "
+    "inventory — инвентарный или учётный номер, building — здание. Для title и room нужны "
+    "заполненные ячейки. Номера inventory могут отсутствовать, но обязаны быть уникальными. "
     "Если нет количества и одна строка означает один экземпляр, qty=one. "
     "Если общее помещение задано пользователем, передай room_value. "
     "Для каждого непустого столбца выбери одно поле или явно пропусти его через ignore. "
@@ -31,7 +33,7 @@ MAP = (
     "Справочник помещений сверит портал. Не изменяй номера. "
     "По умолчанию бери весь файл со второй строки до конца. Для части таблицы укажи first, last "
     "(номера строк данных включительно). Для нескольких листов укажи номер sheet. "
-    "Для рабочего CSV укажи source=result или код t1, t2 и т.д. Для правок названий используй fix."
+    "Для правок названий используй fix."
 )
 
 
@@ -126,6 +128,8 @@ def summary(file, limit=6000):
 
 def include_outputs(material, work):
     if work.tables:
+        material["источники таблиц"] = {"file": "вложение по умолчанию", "result": work.artifact["ref"],
+                                        "допустимые коды source": list(work.tables)}
         material["рабочий CSV"] = summary(work.artifact)
         material["сохранённые таблицы"] = {
             ref: {"имя": file["name"], "строк": len(file["rows"]) - 1,
@@ -179,6 +183,37 @@ def profile(sheets, args):
     return {"строк": len(data), "столбцы": report}
 
 
+def inventory_evidence(sheets, rooms):
+    """Describe the data, not inferred labels. Bound room matching across large uploads."""
+    if len(sheets) != 1 or len(sheets[0]["rows"]) < 2:
+        return {}
+    rows = [row for row in sheets[0]["rows"][1:] if any(row)]
+    if not rows:
+        return {}
+    hints = {"пропуски": [], "повторы": [], "целые количества": [], "совпадают с помещениями": []}
+    matches = {}
+    for letter, column_data in zip(LETTERS, zip(*rows)):
+        values = [value.strip() for value in column_data if value.strip()]
+        if not values:
+            continue
+        unique = dict.fromkeys(values)
+        if len(values) < len(rows):
+            hints["пропуски"].append(letter)
+        if len(unique) < len(values):
+            hints["повторы"].append(letter)
+        if len(values) == len(rows) and all(re.fullmatch(r"[0-9]{1,4}", v) and 0 < int(v) <= 1000 for v in unique):
+            hints["целые количества"].append(letter)
+        for value in list(unique)[:3]:
+            if len(value) > 120 or not re.fullmatch(stock.CLEAN, value):
+                continue
+            if value not in matches:
+                matches[value] = bool(stock.room_candidates(rooms, stock.Place(title=value)))
+            if matches[value]:
+                hints["совпадают с помещениями"].append(letter)
+                break
+    return hints
+
+
 def import_data(sheets, args):
     header, data = area(sheets, args)
     edits = {k:v for k,v in args.items() if re.fullmatch(r"fix\.[1-9]\d{0,3}", k)}
@@ -226,14 +261,19 @@ def import_data(sheets, args):
     return parsed, labels + corrections
 
 
-def transform(sheets, args):
-    require(args.keys() <= RANGE | {"filter","equals","columns","sum","group","source"},
-            "Доступны отбор, выбор столбцов, группировка, подсчёт и сумма.")
+def filtered_area(sheets, args):
     header, data = area(sheets, args)
     if "filter" in args or "equals" in args:
         require("filter" in args and "equals" in args, "Для отбора нужны столбец и значение.")
         pos = column(args["filter"], header)
         data = [(i,row) for i,row in data if row[pos].casefold() == args["equals"].casefold()]
+    return header, data
+
+
+def transform(sheets, args):
+    require(args.keys() <= RANGE | {"filter","equals","columns","sum","group","source"},
+            "Доступны отбор, выбор столбцов, группировка, подсчёт и сумма.")
+    header, data = filtered_area(sheets, args)
     if "group" in args or "sum" in args:
         group = column(args["group"],header) if "group" in args else None
         total = column(args["sum"],header) if "sum" in args else None

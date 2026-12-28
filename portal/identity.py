@@ -68,7 +68,7 @@ def equipment_route(equipment, room=""):
 def login_destination(equipment="", room="", page=""):
     if not page:
         return equipment_route(equipment, room)
-    require(not equipment and not room and re.fullmatch(r"(?:board|timeline|(?:guide|dev|tour|tasks|drive|support)(?:/[a-z0-9-]{1,80})?)", page),
+    require(not equipment and not room and re.fullmatch(r"(?:board|timeline|profile/start|(?:guide|dev|tour|tasks|drive|support|room-keys)(?:/[a-z0-9-]{1,80})?)", page),
             "Некорректный адрес страницы")
     return "/#/" + page
 
@@ -261,7 +261,7 @@ def actor(s,request,force=False):
 
 
 def require_access(a):
-    require(a.organizer or a.stock or a.finance or a.integrations or iam.is_admin(a)
+    require(a.organizer or a.stock or a.key_manager or a.finance or a.integrations or iam.is_admin(a)
             or ((iam.managed() or demo()) and iam.MEMBER in a.groups), "Нет доступа к порталу",403)
 
 

@@ -4,7 +4,7 @@ import time
 from . import agent_tables as tables, planning
 from .db import Problem, require
 
-ROLES = {"research": "Поиск по порталу", "analyst": "Аналитик таблиц", "review": "Рецензент", "mapping": "Проверка столбцов"}
+ROLES = {"api":"Подбор операции OpenAPI", "reader":"Читатель страницы", "research": "Поиск по порталу", "analyst": "Аналитик таблиц", "review": "Рецензент", "mapping": "Проверка столбцов"}
 MAX_JOBS = 2
 MAX_CALLS = 8
 REPORT = "Заверши подзадачу. В message краткий вывод с цифрами и ограничениями, fields пустой."
@@ -33,8 +33,11 @@ def roles(material):
 
 
 def delegation_api(material):
+    options = roles(material)
+    if "schema" in material["API"]:
+        options["api"] = "подобрать операцию OpenAPI по цели и вернуть её параметры"
     return ("Поручить отдельную часть сложной задачи. Обязательны role и task (точный вопрос специалисту). "
-            "Варианты role: " + ", ".join(k + " — " + v for k, v in roles(material).items()) +
+            "Варианты role: " + ", ".join(k + " — " + v for k, v in options.items()) +
             ". Для простого импорта сразу используй inventory. Специалисты выполняют только чтение.")
 
 
@@ -51,6 +54,37 @@ def end(entry, start, status, text):
 
 def subset(material, keys):
     return {k:material[k] for k in keys if k in material}
+
+
+async def outline_batch(contract, question, progress, generate):
+    """Plan the requested objects separately from encoding their permissions."""
+    batch = contract["пакет"]
+    if len(progress.get("team", [])) >= MAX_JOBS or progress["generations"] + 2 > MAX_CALLS:
+        return
+    start = time.monotonic()
+    entry = begin(progress, "review", "Сверить состав пакета и требования к каждому объекту")
+    # Describe the values in user language. API codes and the write tool stay with the coordinator.
+    catalog = {section: list(items.values()) for section, items in contract.get("коды ролей", {}).items()}
+    data = {"API": {"report": "Перечень запрошенных объектов и условия для каждого."},
+            "история": [], "справочник": catalog, "план пакета": batch["limit"]}
+    entry["calls"] = 1
+    result = await generate("action", "work", role="review", context=data, question=question)
+    if not isinstance(result, planning.Choice) or result.tool != "report" or not result.fields:
+        end(entry, start, "Нет перечня", "Не удалось независимо перечислить объекты.")
+        return
+    items = {}
+    for field in result.fields:
+        name, sep, goal = field.value.partition("|")
+        name = name.strip()
+        if not (sep and name and len(name) <= 160 and goal.strip() and name not in items):
+            end(entry, start, "Нет перечня", "Нужна проверка названий и условий.")
+            return
+        items[name] = goal.strip()[:150]
+    if len(items) > batch["limit"]:
+        end(entry, start, "Нет перечня", "Запрошено больше объектов, чем допускает одна операция.")
+        return
+    contract["перечень рецензента"] = items
+    end(entry, start, "Готово", f"Объектов · {len(items)}. " + ", ".join(items)[:320])
 
 
 def review_context(material, work):
@@ -93,7 +127,7 @@ async def repair_mapping(material, progress, generate):
     return decision
 
 
-async def run(role, task, material, work, sheets, progress, generate, lookup, guide, allowance):
+async def run(role, task, material, work, sheets, progress, generate, lookup, guide, allowance, *, materials=None):
     """Use a fresh context. Lookup numbers and tool outputs live only inside this assignment."""
     require(role in roles(material) and 0 < len(task) <= 600, "Укажите доступную роль и конкретную подзадачу.")
     require(allowance > 0, "Лимит шагов исчерпан.")
@@ -102,6 +136,8 @@ async def run(role, task, material, work, sheets, progress, generate, lookup, gu
     api = {"report": REPORT}
     data = {"API": api, "история": [], "результаты": []}
     if role == "research":
+        if materials and "materials" in material["API"]:
+            api["materials"] = material["API"]["materials"]
         api["guide"] = "Поиск по инструкциям. Передай query."
         if "lookup" in material["API"]:
             api["lookup"] = material["API"]["lookup"]
@@ -160,6 +196,10 @@ async def run(role, task, material, work, sheets, progress, generate, lookup, gu
                         result = {"строк": len(file["rows"]) - 1, "вычисления": tables.excerpt(file["rows"], 4000)}
                         detail = "Контрольный расчёт"
                 findings["факты"].append({"операция":op,"поля":args,"результат":result})
+            elif op == "materials":
+                result = await materials(args)
+                detail = result["охват"]
+                findings["факты"].append({"источники":[m["название"] for m in result["материалы"]]})
             elif op == "guide":
                 require(0 < len(args.get("query","")) <= 300, "Нужна поисковая фраза.")
                 hits = await guide(args["query"])

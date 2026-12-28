@@ -615,15 +615,26 @@ def change(s,a,op,p,*,to_person=False,placed_event=""):
     if op=="equipment.save": return item_save(s,a,p)
     if op=="room.save":
         title=name(p.get("title"))
-        fields = {"visible":bool(p.get("visible"))}
+        old = readable(s,a,p["id"],"rooms") if p.get("id") else {}
+        fields = {key: p.get(key, old.get(key, False)) for key in ("visible", "warehouse", "passage")}
+        require(all(type(value) is bool for value in fields.values()), "Проверьте тип и видимость помещения")
+        via = p.get("via", old.get("via", ""))
+        require(isinstance(via, str), "Выберите проходное помещение")
+        if fields["passage"]:
+            require(not (fields["warehouse"] or fields["visible"] or via),
+                    "Проходное помещение должно быть внутренним, без склада и входа через другое помещение")
+        if old.get("passage") and not fields["passage"]:
+            require(not any(room.get("via") == old["id"] for room in s.all("rooms")),
+                    "Сначала уберите этот проход из связанных помещений", 409)
+        if via:
+            entrance = readable(s,a,via,"rooms")
+            require(via != old.get("id") and entrance.get("passage"), "Выберите отдельное проходное помещение")
+        fields["via"] = via
         if "building" in p:
             value = short(p["building"], 100).strip()
             fields["building"] = transfers.register(s, a, value) if value else ""
-        if "warehouse" in p or not p.get("id"):
-            require(type(p.get("warehouse", False)) is bool, "Укажите тип помещения")
-            fields["warehouse"] = p.get("warehouse", False)
-        if p.get("id"):
-            return s.update(readable(s,a,p["id"],"rooms"),title=title,**fields)
+        if old:
+            return s.update(old,title=title,**fields)
         return s.put("rooms",fields,title=title,owner=a.id)
     if op=="stock.reserve": return reserve(s,a,p,instance=p.get("instance"))
     b=readable(s,a,p.get("id",""),"bookings")

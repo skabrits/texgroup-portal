@@ -1,7 +1,7 @@
 name: ${COMPOSE_PROJECT_NAME:-texgroup}
 
 x-portal: &portal
-  image: ${PORTAL_IMAGE:-skabrits/texgroup-portal:1.20.1}
+  image: ${PORTAL_IMAGE:-skabrits/texgroup-portal:1.30.0}
   init: true
   read_only: true
   cap_drop: [ALL]

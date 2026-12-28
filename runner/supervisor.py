@@ -1,13 +1,17 @@
 """Trusted host service. One operator-managed process per source slot."""
 import argparse
 import base64
+from concurrent.futures import ThreadPoolExecutor
+from decimal import Decimal
 import fcntl
 import hashlib
 import json
 import ipaddress
+import math
 import multiprocessing
 import os
 from pathlib import Path
+import re
 import selectors
 import socket
 import stat
@@ -17,7 +21,7 @@ import time
 
 from .broker import METHODS, parse_endpoint, serve_socket
 from .protocol import (MAX_BATCH, MAX_JOB, VERSION, RunnerError, bounded_file, canonical_uuid,
-                       digest, json_bytes, make_payload, valid_slot, validate_batch, write_once)
+                       digest, json_bytes, lab_seconds, make_payload, valid_slot, validate_batch, write_once)
 
 WALL_SECONDS = 45
 RETENTION_SECONDS = 86400
@@ -86,15 +90,30 @@ def regular_job(path):
         return json.loads(raw), metadata.st_mtime
 
 
+def lab_resources():
+    """Only the operator's environment may set disposable calculation limits."""
+    cpus = os.environ.get("TEXGROUP_LAB_CPUS", "1")
+    memory = os.environ.get("TEXGROUP_LAB_MEMORY_MIB", "1024")
+    if not re.fullmatch(r"[0-9]{1,5}(?:\.[0-9]{1,3})?", cpus) or Decimal(cpus) < Decimal("0.01"):
+        raise RunnerError("Проверьте TEXGROUP_LAB_CPUS")
+    if not re.fullmatch(r"[0-9]{1,9}", memory) or int(memory) < 6:
+        raise RunnerError("Проверьте TEXGROUP_LAB_MEMORY_MIB")
+    # RLIMIT_CPU measures accumulated CPU time. Allow for scheduler rounding.
+    seconds = math.ceil(lab_seconds() * Decimal(cpus)) + 2
+    return cpus, int(memory), seconds
+
+
 def container_args(image, sock_file, owner):
+    cpus, memory, cpu = lab_resources() if sock_file is None else ("0.5", 128, 25)
     return [
         "docker", "run", "--rm", "-i", "--pull=never",
         "--name", "texgroup-adapter-" + owner, "--label", "texgroup.runner.owner=" + owner,
         "--init", "--network=none", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
-        "--user=65532:65532", "--log-driver=none", "--pids-limit=16", "--cpus=0.5",
-        "--memory=128m", "--memory-swap=128m", "--ulimit=cpu=25:26", "--ulimit=nofile=64:64",
+        "--user=65532:65532", "--log-driver=none", "--pids-limit=16", f"--cpus={cpus}",
+        f"--memory={memory}m", f"--memory-swap={memory}m", f"--ulimit=cpu={cpu}:{cpu+1}", "--ulimit=nofile=64:64",
         "--ulimit=fsize=4194304:4194304", "--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=8m",
-        "--mount", f"type=bind,source={sock_file},target=/run/adapter-broker.sock,readonly",
+        *(["--mount", f"type=bind,source={sock_file},target=/run/adapter-broker.sock,readonly"]
+          if sock_file is not None else []),
         image
     ]
 
@@ -176,6 +195,14 @@ def execute(payload, *, image, socket_root, policy, owner):
                         broker.join(1)
 
 
+def execute_lab(payload, *, image, owner):
+    # Deliberately skip the adapter network broker and all host bind mounts.
+    try:
+        return collect(container_args(image, None, owner), json_bytes(payload), time.monotonic() + lab_seconds())
+    finally:
+        clear_owned_container(owner)
+
+
 def process_job(src, dest, slot, execute_job):
     identifier = canonical_uuid(src.stem)
     response = {"protocol": VERSION, "slot": slot, "id": identifier, "digest": "", "status": "error"}
@@ -203,7 +230,7 @@ def process_job(src, dest, slot, execute_job):
     write_once(dest, json_bytes(response))
 
 
-def drain(folder, execute_job):
+def drain(folder, execute_job, retention=RETENTION_SECONDS):
     now = time.time()
     completed = 0
     for src in sorted((folder / "in").glob("*.json")):
@@ -213,7 +240,7 @@ def drain(folder, execute_job):
             continue
         dest = folder / "out" / src.name
         if dest.exists():
-            if now - dest.stat().st_mtime > RETENTION_SECONDS:
+            if now - dest.stat().st_mtime > retention:
                 src.unlink(missing_ok=True)
                 dest.unlink(missing_ok=True)
             continue
@@ -234,6 +261,9 @@ def main():
     args = parser.parse_args()
     try:
         policy = policy_for(args.policy, args.slot)
+        lab_enabled = os.getenv("TEXGROUP_LAB") == "1"
+        if lab_enabled:
+            lab_resources()
         if args.check:
             print("Конфигурация слота корректна")
             return
@@ -247,11 +277,30 @@ def main():
             clear_owned_container(owner)
             def run_payload(payload):
                 return execute(payload, image=args.image, socket_root=args.socket_root, policy=policy, owner=owner)
-            while True:
-                drain(folder, run_payload)
-                if args.once:
-                    break
-                time.sleep(0.3)
+            lab = folder.parent / "agentlab"
+            if lab_enabled:
+                if folder == lab or lab.is_symlink() or any((lab / k).is_symlink() or not (lab / k).is_dir()
+                                                            for k in ("in","out")):
+                    raise RunnerError("Некорректный каталог вычислений")
+                clear_owned_container(owner+"-lab")
+
+            def run_lab(payload):
+                return execute_lab(payload, image=args.image, owner=owner+"-lab")
+
+            # The normal adapter mailbox must remain responsive during long calculations.
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                pending = None
+                while True:
+                    if lab_enabled and (pending is None or pending.done()):
+                        if pending is not None:
+                            pending.result()
+                        pending = pool.submit(drain, lab, run_lab, retention=90)
+                    drain(folder, run_payload)
+                    if args.once:
+                        if pending is not None:
+                            pending.result()
+                        break
+                    time.sleep(0.3)
     except KeyboardInterrupt:
         return
     except Exception:

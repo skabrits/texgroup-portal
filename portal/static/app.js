@@ -4,9 +4,10 @@ import {
 } from "./ui.js";
 import { requestEditor, requestsPage, eventsPage, messagesPage, calendarPage, tasksPage, timelinePage } from "./work.js";
 import { roomsPage, equipmentPage, bookingsPage, movementsPage, purchasesPage, compensationsPage } from "./store.js";
+import { roomKeysPage } from "./room-keys.js";
 import { equipmentRoute, roomRoute, scannerButton } from "./equipment-qr.js";
 import { myLoans, takeScanner } from "./checkout.js";
-import { docsPage, sourcesPage, externalPage, profilePage, jobsPage, formErrorView } from "./settings.js";
+import { docsPage, sourcesPage, externalPage, profilePage, dashboardWelcome, jobsPage, formErrorView } from "./settings.js";
 import {drivePage} from "./drive.js";
 import {SUPPORT} from "./task-access.js";
 
@@ -114,6 +115,7 @@ const pages = {
         "rooms",
         roomsPage
     ],
+    "room-keys": ["Ключи помещений", "key", roomKeysPage],
     movements: [
         "Складской журнал",
         "log",
@@ -245,7 +247,7 @@ function login(error = null) {
     let destination = "";
     if (route) destination = "?equipment=" + [route.item, route.instance].filter(Boolean).join("/");
     else if (room) destination = "?room=" + encodeURIComponent(room);
-    else if (/^(?:board|timeline|(?:guide|dev|tour|tasks|drive|support)(?:\/[a-z0-9-]{1,80})?)$/.test(page)) {
+    else if (/^(?:board|timeline|profile\/start|(?:guide|dev|tour|tasks|drive|support|room-keys)(?:\/[a-z0-9-]{1,80})?)$/.test(page)) {
         destination = "?page=" + encodeURIComponent(page);
     }
     document.title = "Вход · Техгруппа";
@@ -361,7 +363,7 @@ function scaffold(page) {
         }, group));
         for (const k of subset){
             const [title, sym] = pages[k];
-            const current = k === page || (page === "tasks" && k === "board");
+            const current = k === page || (page === "tasks" && k === "board") || (page === "room-keys" && k === "rooms");
             groups.append(h("a", {
                 href: url(k),
                 class: "nav-link" + (current ? " active" : ""),
@@ -499,8 +501,9 @@ async function dashboard() {
         }, h("div", {}, icon(s.icon === "box" ? "equipment" : s.icon || "external"), h("strong", {}, s.name)), icon("external"))))));
     return [
         top,
+        await dashboardWelcome(),
         navAllowed("tour") && h("div", {class: "desk-help"},
-            link("С чего начать", "tour"), link("Инструкции", "guide"),
+            link("С чего начать", "tour", "", "desk-tour"), link("Инструкции", "guide"),
             navAllowed("board") && link("Открыть канбан", "board")),
         setup && h("section", {class: "role-setup"},
             h("div", {}, h("h2", {}, "Настройте рабочие роли"),

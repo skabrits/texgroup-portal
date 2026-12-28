@@ -16,7 +16,7 @@ FIELDS={
     "stock.take":"item version qty instance place booking","stock.ask":"item version qty instance place",
     "stock.deliver":"room event loans","stock.collect":"id version place instance qty",
     "stock.give_back":"id version room loans","stock.withdraw":"id version",
-    "room.save":"id title visible warehouse building","calendar.block":"title directions room start end","calendar.unblock":"id",
+    "room.save":"id title visible warehouse building passage via","calendar.block":"title directions room start end","calendar.unblock":"id",
     "task.save":"id "+TASK,"task.comment":"id text","document.save":"id text status","event.archive":"id","event.restore":"id","event.delete":"id",
     "purchase.save":"id title amount currency date category buyer project task need_comp lines","purchase.receive":"id line qty room shelf item new reference",
     "purchase.correct":"id line qty room shelf item reference","compensation.create":"title purchases","compensation.send":"id version recipient_id",
@@ -24,7 +24,7 @@ FIELDS={
     "external.convert":"id room directions note","external.note":"id note local_links","token.create":"name operations entities directions",
     "token.revoke":"id","telegram.link":"","telegram.unlink":"","job.retry":"id confirm","job.resolve":"id external_id","calendar.export":"id source_id"}
 ARRAYS={"visibility_groups","directions","assignees","entities","purchases","files","operations","links","local_links","readers"}
-BOOLS={"follow_event","visible","warehouse","need_comp","new","confirm","as_team","full","enabled"}
+BOOLS={"follow_event","visible","warehouse","passage","need_comp","new","confirm","as_team","full","enabled"}
 REQ={
  "stock.take":"version","stock.ask":"item version","stock.give_back":"id version","stock.withdraw":"id version",
  "stock.deliver":"room loans","stock.collect":"id version",
@@ -80,9 +80,11 @@ def install(app,actions):
         for path,endpoints in doc["paths"].items():
             if path.startswith("/api/v1/") and path!="/api/v1/public":
                 for obj in endpoints.values():
-                    obj["security"] = [{"Session": []}] if path.startswith(("/api/v1/wiki/", "/api/v1/help/", "/api/v1/forms", "/api/v1/agent/", "/api/v1/qr-print/")) else [{"ApiToken": []}, {"Session": []}]
+                    obj["security"] = [{"Session": []}] if path.startswith(("/api/v1/wiki/", "/api/v1/help/", "/api/v1/forms", "/api/v1/agent/", "/api/v1/qr-print/", "/api/v1/room-keys")) else [{"ApiToken": []}, {"Session": []}]
         for action in actions:
             op=doc["paths"]["/api/v1/commands/"+action]["post"]
+            if action not in FIELDS:
+                continue  # Keep FastAPI's native request contract for new typed handlers.
             fields=FIELDS[action].split()
             if action in {"task.save","document.save","purchase.save","equipment.save","room.save","event.archive","event.restore","event.delete"}:
                 fields.append("version")

@@ -1,7 +1,7 @@
 import json
 from dataclasses import dataclass
 from .permissions import (ACTION_KIND, ENDPOINT, READ, RESOURCE_KINDS, DECISIONS, FINANCE, INTEGRATE, LIFECYCLE, LIMIT, ORGANIZE,
-                          PERSONAL, SELF_SERVICE, STOCK, WORK)
+                          KEY_MANAGER, PERSONAL, SELF_SERVICE, STOCK, WORK)
 from .config import cfg, source_limits, source_operations
 from .db import require
 from . import workspace
@@ -42,6 +42,12 @@ class Actor:
     @property
     def stock(self):
         return self.chief or cfg().auth.stock_group in self.groups
+
+    @property
+    def key_manager(self):
+        return (self.human and self.channel == "web" and self.scope is None and self.allows_kind("rooms")
+                and (self.chief or KEY_MANAGER in self.groups)
+                and (LIMIT not in self.groups or LIMIT + "room.keys" in self.groups))
 
     @property
     def finance(self):
@@ -145,7 +151,7 @@ def domain_access(s, a, row, seen=None):
     if k=="movements":
         return a.stock
     if k=="rooms":
-        return a.stock or a.team or (a.organizer and row.get("visible",False))
+        return a.stock or a.team or a.key_manager or (a.organizer and row.get("visible",False))
     if k=="equipment":
         return row.get("owner_id")==a.id or a.stock or a.team or (a.organizer and row.get("visible",False))
     if k=="external":
@@ -225,6 +231,8 @@ def present(s,a,row):
             result["direction_audience"] = workspace.audiences(s, row["directions"])
         custom = workspace.internal(s)
         result["direction_names"] = {d: custom[d]["name"] for d in row["directions"] if d in custom}
+    if row["kind"]=="rooms" and row.get("via") and not can_read(s, a, s.get(row["via"], "rooms")):
+        result.pop("via", None)
     if row["kind"]=="series":
         from .annual import expose
         expose(s,a,row,result)

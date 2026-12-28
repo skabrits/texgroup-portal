@@ -3,7 +3,7 @@ import {
     directions, ds, can, canAction, status, isExternal, exBadge, sectionHead, panel, empty, dl, table, itemRow, back, when,
     interval, notice, api, records, record, command, modal, formDialog, field, grid, readFields, confirmAction, refresh, filters, upload, associatedFiles, attachmentLinks, invalidate, safeLink, lineList
 } from "./ui.js";
-import {formTabs, formsPage, adminFields} from "./forms.js";
+import {formTabs, formsPage, adminFields, personalPanel, openBioEditor} from "./forms.js";
 const vis = {
     team: "Техгруппа",
     public: "Все допущенные пользователи",
@@ -566,9 +566,57 @@ function tokenDialog() {
         }
     });
 }
-function telegramPanel(me) {
-    if (!me.telegram_enabled && !me.telegram_id) return null;
-    const join = (chat)=>asyncButton("Вступить · " + chat.title, async ()=>{
+function canConnectTelegram(me) {
+    return me.telegram_enabled && (me.demo || !!session.public.bot_name?.trim()) && can("telegram.link");
+}
+
+async function connectTelegram(button) {
+    const owner = session.me.id;
+    const result = await command("telegram.link", {});
+    if (!button.isConnected || session.me?.id !== owner) return;
+    const target = safeLink(result.url);
+    if (!target) throw Error("Проверьте настройки Telegram.");
+    const status = h("p", {class:"sub", role:"status"});
+    const open = h("a", {class:"btn primary", href:target, target:"_blank", rel:"noopener noreferrer"}, "Открыть бота");
+    const check = act("Проверить привязку", verify);
+    const content = h("div", {class:"wf-stack"},
+        h("p", {}, "Нажмите «Запустить» в Telegram и подтвердите привязку в личном чате. Затем вернитесь в портал."),
+        actions(open, check), status);
+    const close = modal("Привязка Telegram", content, false, ()=>{
+        window.removeEventListener("focus", verify);
+        document.removeEventListener("visibilitychange", verify);
+        clearTimeout(expiry);
+    });
+    const expiry = setTimeout(()=>{
+        open.replaceWith(asyncButton("Получить новую ссылку", ()=>connectTelegram(button), "primary"));
+        status.textContent = "Срок действия ссылки истёк.";
+    }, result.expires_in * 1000);
+    status.textContent = "Ссылка действует пять минут.";
+    async function verify() {
+        if (document.hidden || check.disabled || !content.isConnected) return;
+        check.disabled = true;
+        try {
+            const me = await api("/api/v1/me");
+            if (!content.isConnected || owner !== me.id) return;
+            if (me.telegram_id) {
+                close();
+                notice("Telegram подключён");
+                refresh();
+            } else {
+                status.textContent = "Ждём подтверждения в чате с ботом.";
+            }
+        } catch (error) {
+            status.textContent = error.message;
+        } finally {
+            check.disabled = false;
+        }
+    }
+    window.addEventListener("focus", verify);
+    document.addEventListener("visibilitychange", verify);
+}
+
+function telegramChats(chats) {
+    return actions(...chats.map(chat=>asyncButton("Вступить · " + chat.title, async ()=>{
         const invite = await api("/api/v1/telegram/chats/" + encodeURIComponent(chat.id) + "/invite", {method: "POST"});
         const url = safeLink(invite.url);
         if (!url) throw Error("Telegram вернул некорректную ссылку.");
@@ -576,29 +624,85 @@ function telegramPanel(me) {
             h("p", {}, "Откройте ссылку с привязанного аккаунта и отправьте запрос на вступление. Бот проверит права. Ссылка действует час."),
             actions(h("a", {class:"btn primary", href:url, target:"_blank", rel:"noopener noreferrer"}, "Открыть в Telegram"),
                 navigator.clipboard && window.isSecureContext && asyncButton("Скопировать ссылку", ()=>copyText(url), "", "link"))));
-    }, "", "link");
+    }, "", "link")));
+}
+
+function telegramPanel(me) {
+    if (!me.telegram_enabled && !me.telegram_id) return null;
     if (me.telegram_id) {
         const chats = me.telegram_chats || [];
         return panel("Telegram", h("div", {},
             h("p", {}, "Привязан аккаунт " + me.telegram_id + "."),
-            chats.length ? actions(...chats.map(join)) : h("p", {}, "Уведомления и переписка приходят в личный чат с ботом."),
+            chats.length ? telegramChats(chats) : h("p", {}, "Уведомления и переписка приходят в личный чат с ботом."),
             h("div", {class:"sectiongap"},
                 confirmAction("Отвязать Telegram", "Связанный аккаунт потеряет доступ к операциям портала.", "telegram.unlink", {}, "danger"))));
     }
-    if (!can("telegram.link")) return null;
-    const connect = asyncButton("Привязать Telegram", async ()=>{
-        const result = await command("telegram.link", {});
-        const target = safeLink(result.url);
-        if (!target) throw Error("Проверьте настройки Telegram.");
-        const content = h("div", {}, h("p", {},
-            "Нажмите «Запустить» в Telegram и подтвердите привязку. Ссылка действует пять минут."),
-            h("a", {class:"btn primary", href:target, target:"_blank", rel:"noopener noreferrer"}, "Открыть бота"));
-        modal("Привязка Telegram", content, false, refresh);
-    }, "primary", "link");
+    if (!canConnectTelegram(me)) return null;
+    const connect = asyncButton("Привязать Telegram", ()=>connectTelegram(connect), "primary", "link");
     return panel("Telegram", h("div", {}, h("p", {}, "Получайте уведомления и отвечайте на сообщения в Telegram."), connect));
 }
 
-export async function profilePage() {
+function firstSteps(me, onDesk) {
+    const bio = me.onboarding.bio;
+    const telegram = me.telegram_id ? me.telegram_enabled : canConnectTelegram(me);
+    const chats = me.telegram_chats || [];
+    const ready = bio && (!telegram || me.telegram_id);
+    function step(symbol, title, description, action, done=false) {
+        const content = [
+            h("span", {class:"start-icon"}, icon(done ? "check" : symbol)),
+            h("span", {}, h("strong", {}, title), h("small", {}, description)),
+            action && icon("right")
+        ];
+        const cls = "start-step" + (done ? " complete" : "");
+        if (!action) return h("div", {class:cls}, content);
+        if (typeof action === "string") return h("a", {class:cls, href:action}, content);
+        const button = asyncButton(content, ()=>action(button), cls);
+        return button;
+    }
+    const finish = onDesk && asyncButton(ready ? "Готово" : "Пропустить", async ()=>{
+        me.onboarding = await api("/api/v1/onboarding/dismiss", {method:"POST"});
+        if (finish.isConnected) {
+            welcome.remove();
+            document.querySelector("#content")?.focus({preventScroll:true});
+        }
+    }, "subtle small");
+    const welcome = h("section", {class:"first-steps", "aria-label":"Первые шаги"},
+        onDesk && h("div", {class:"start-heading"},
+            h("div", {}, h("h2", {}, "Добро пожаловать в TeXgroup"),
+                h("p", {class:"sub"}, "К настройке можно вернуться в разделе «Профиль → Первые шаги».")), finish),
+        h("div", {class:"start-options"},
+            step("user", bio ? "Анкета сохранена" : "Заполнить Bio",
+                bio ? "Посмотреть или изменить Bio" : "ФИО и контакты для документов", openBioEditor, bio),
+            telegram && (me.telegram_id
+                ? step("chat", "Telegram подключён", chats.length ? "Вступить в рабочие чаты" : "Уведомления в личном чате",
+                    chats.length ? ()=>modal("Рабочие чаты", telegramChats(chats)) : null, true)
+                : step("chat", "Подключить Telegram", "Уведомления и переписка", connectTelegram)),
+            me.wiki?.guide && step("book", "Освоиться в портале", "Учебные примеры для вашей роли", url("tour"))));
+    return welcome;
+}
+
+export async function dashboardWelcome() {
+    const me = session.me;
+    if (!me?.onboarding || me.onboarding.state === "closed") return null;
+    if (me.onboarding.state === "new") {
+        try {
+            me.onboarding = await api("/api/v1/onboarding/start", {method:"POST"});
+        } catch (error) {
+            notice(error.message, "onboarding");
+            return null;
+        }
+    }
+    return me.onboarding.state === "open" ? firstSteps(me, true) : null;
+}
+
+export async function profilePage(id) {
+    if (id === "start" && session.me.onboarding) {
+        return [back("Профиль","profile"), sectionHead("Первые шаги"), firstSteps(session.me, false)];
+    }
+    if (id==="bio" || id==="team") {
+        return [back("Профиль","profile"),id==="bio" && sectionHead("Мои данные"),
+            h("div",{class:"wf-root"},await personalPanel(id))];
+    }
     const tokens = await records("tokens", true), me = session.me;
     const logOut = asyncButton("Выйти", async ()=>{
         await api("/auth/logout", {
@@ -607,7 +711,9 @@ export async function profilePage() {
         location.assign("/");
     });
     return [
-        sectionHead("Профиль", "Личные привязки и доступ к API.", actions(!session.miniSession && session.me.registries?.team && session.me.resources?.includes("documents") && link("Мои данные","documents","wf-profile","btn"),switchAccount(), logOut)),
+        sectionHead("Профиль", "Личные привязки и доступ к API.", actions(
+            me.registries?.bio && link("Мои данные","profile","bio","btn"),
+            me.registries?.team_bios && link("Анкеты команды","profile","team","btn"),switchAccount(),logOut)),
         ...(session.me.iam_admin && !session.miniSession ? [await adminFields()] : []),
         h("div", {
             class: "detail-grid"
@@ -621,7 +727,8 @@ export async function profilePage() {
             h("dl", {}, me.access_help.roles.map(r => [h("dt", {}, r.name), h("dd", {}, r.help)])),
             h("a", {href:"#/guide/access"}, "Условия и сочетания ролей")),
             me.access_help?.actions?.length > 0 && h("details", {class:"iam-help"}, h("summary", {}, "Мои рабочие действия"),
-                h("dl", {}, me.access_help.actions.map(a => [h("dt", {}, a.name), h("dd", {}, a.help)]))))), telegramPanel(me)),
+                h("dl", {}, me.access_help.actions.map(a => [h("dt", {}, a.name), h("dd", {}, a.help)])))),
+            me.onboarding && link("Первые шаги","profile","start","btn small")), telegramPanel(me)),
         h("div", {
             class: "sectiongap"
         }, panel("Именованные API-ключи", table([

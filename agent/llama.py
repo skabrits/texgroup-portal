@@ -68,6 +68,21 @@ class TooLong(ValueError):
     pass
 
 
+def select_history(turns, priority, sizes, budget):
+    """Fit complete exchanges by relevance and return them in conversation order."""
+    keep = []
+    for i in priority:
+        if sizes[i] <= budget:
+            keep.append(i)
+            budget -= sizes[i]
+    return [turns[i] for i in sorted(keep)], sum(sizes[i] for i in keep)
+
+
+def encode_prompt(data):
+    # Keep user text containing template delimiters inside a JSON string.
+    return json.dumps(data, ensure_ascii=False).replace("<", r"\u003c").replace(">", r"\u003e")
+
+
 async def prepare(client, job, spec, attachment, context):
     messages = spec["messages"]
     user = messages[-1]
@@ -81,8 +96,13 @@ async def prepare(client, job, spec, attachment, context):
     elif effort == "repair" and context == 32768:
         thinking = min(3072, thinking + thinking // 2)
     answer = answer_budget(context)
+    material = data.get("материалы портала")
+    if job.mode=="answer" and isinstance(material,dict) and "чтение страницы" in material:
+        answer = min(answer,512)
     # A read-only worker emits one small tool call or a 500-character report.
     action = min(answer, 640) if getattr(job, "role", "lead") in ("analyst", "research", "review") else answer
+    if isinstance(material, dict) and "план пакета" in material:
+        action = answer
     output = {"answer": answer, "action": action, "tasks": answer * 5 // 8, "route": 96}[job.mode] + thinking + 16
     # /apply-template counts text. Keep headroom for image embeddings and their markers.
     budget = context - output - 128 - (1024 if image else 0)
@@ -92,30 +112,61 @@ async def prepare(client, job, spec, attachment, context):
         "предыдущий вопрос для контекста": job.previous,
     }
     lengths = {key: min(len(text), 6 * context) for key, text in fields.items() if text}
-    # Trim complete old turns rather than slicing through field names, tool schemas or the latest request.
     material = data.get("материалы портала", {}) if effort != "default" else {}
     turns = material.get("история", [])
+    selection = material.pop("отбор истории", {})
+    total = selection.get("всего", len(turns))
+    priority = selection.get("приоритет", [])
+    if sorted(priority) != list(range(len(turns))):
+        priority = list(reversed(range(len(turns))))
+    sizes = [len(json.dumps(t, ensure_ascii=False)) + 2 for t in turns]
+    history_size = sum(sizes)
+    # Limit the quick tool selector to about a quarter-window of dialogue.
+    # Evidence, files and the answer stage can use the full available budget.
+    quick = job.mode == "action" and effort == "select" and bool(turns)
+    fixed = None
     reduced = False
     for _ in range(16):
+        if turns:
+            material["история"], history_size = select_history(turns, priority, sizes, history_size)
         for key, length in lengths.items():
             data[key] = select_text(fields[key], job.question, length)
-        # Keep user text containing template delimiters inside a JSON string.
-        user["content"] = json.dumps(data, ensure_ascii=False).replace("<", r"\u003c").replace(">", r"\u003e")
+        if turns:
+            # Place the latest instruction after the chronological transcript and the attachment.
+            data["текущий запрос"] = data.pop("текущий запрос")
+        user["content"] = encode_prompt(data)
         used = await count_tokens(client, messages)
+        if quick and used > context // 4:
+            quick = False
+            without_history = {**data, "материалы портала": {**material, "история":[]}}
+            full = user["content"]
+            user["content"] = encode_prompt(without_history)
+            history_tokens = used - await count_tokens(client, messages)
+            user["content"] = full
+            if history_tokens > context // 4:
+                history_size = history_size * (context // 4) // history_tokens
+                continue
         if used <= budget:
             break
-        if len(turns) > 1:
-            del turns[:max(1, len(turns) // 2)]
-            reduced = True
+        # Reduce optional inputs together. Cutting the entire transcript first
+        # would lose the user's instructions whenever a long file is attached.
+        if fixed is None:
+            mandatory = {k:v for k,v in data.items() if k not in lengths}
+            if turns:
+                mandatory["материалы портала"] = {**material, "история":[]}
+            user["content"] = encode_prompt(mandatory)
+            fixed = await count_tokens(client, messages)
+        if fixed < budget and (history_size or any(n > 100 for n in lengths.values())):
+            ratio = min(0.94, 0.96 * (budget - fixed) / (used - fixed))
+            history_size = int(history_size * ratio)
+            lengths = {key: min(n, max(100, int(n * ratio))) for key, n in lengths.items()}
             continue
         if material.get("фрагменты"):
             material.pop("фрагменты")
+            fixed = None
             reduced = True
             continue
-        if not lengths:
-            raise TooLong
-        ratio = min(0.85, 0.92 * budget / used)
-        lengths = {key: max(100, int(length * ratio)) for key, length in lengths.items()}
+        raise TooLong
     else:
         raise TooLong
     if image:
@@ -131,8 +182,10 @@ async def prepare(client, job, spec, attachment, context):
     if "format" in spec:
         body["response_format"] = {"type": "json_schema", "json_schema": {
             "name": job.mode, "strict": True, "schema": spec["format"]}}
-    clipped = reduced or any(len(fields[k]) > size for k, size in lengths.items())
-    return body, {"clipped": clipped, "tokens": used, "context": context, "thinking_budget": thinking}
+    retained = len(material.get("история", []))
+    clipped = reduced or retained < total or any(len(fields[k]) > size for k, size in lengths.items())
+    return body, {"clipped": clipped, "tokens": used, "context": context, "thinking_budget": thinking,
+                  "history_used":retained, "history_total":total}
 
 
 async def stream(client, body):

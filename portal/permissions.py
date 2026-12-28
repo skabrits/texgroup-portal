@@ -84,6 +84,8 @@ RESOURCE_KINDS = KINDS - {"tokens"}
 GUIDE_EDITOR = "portal:guide-editor"
 DEV_READER = "portal:dev-reader"
 DEV_EDITOR = "portal:dev-editor"
+KEY_MANAGER = "portal:room-keys"
+KEY_OPERATIONS = {"room.keys": "Вести допуски к ключам и готовить списки для вахты"}
 WIKI_OPERATIONS = {
     "wiki.guide.create": "Создавать инструкции для пользователей",
     "wiki.guide.edit": "Править, перемещать и восстанавливать инструкции",
@@ -93,6 +95,9 @@ WIKI_OPERATIONS = {
 # The handbook has its own session-only routes. It is not a record registry or a token scope.
 AGENT_OPERATIONS = {
     "agent.lookup": "Искать и разбирать доступные записи",
+    "agent.code": "Запускать изолированные вычисления Python",
+    "agent.apps": "Обращаться к подключённым приложениям",
+    "agent.web": "Искать в интернете",
     "agent.attach": "Загружать документы и фото в диалог",
     "agent.propose": "Поручать изменения в портале",
     "agent.auto": "Включать автоподтверждение в диалоге",
@@ -103,7 +108,8 @@ DRIVE_OPERATIONS = {
     "drive.write": "Загружать файлы и вести папки",
     "drive.share": "Предоставлять группам доступ к своим материалам",
 }
-GROUP_SECTIONS = {**SECTIONS, "Диск": DRIVE_OPERATIONS, "База знаний": WIKI_OPERATIONS, "Помощник": AGENT_OPERATIONS}
+GROUP_SECTIONS = {**SECTIONS, "Ключи помещений": KEY_OPERATIONS, "Диск": DRIVE_OPERATIONS,
+                  "База знаний": WIKI_OPERATIONS, "Помощник": AGENT_OPERATIONS}
 # Existing v1 endpoints dispatch several business operations based on the payload.
 ENDPOINT = {**{op:"request.decide" for op in DECISIONS}, "request.rehearsal":"request.change",
             "document.sent":"document.save", "document.confirmed":"document.save", "document.declined":"document.save"}
@@ -111,6 +117,7 @@ ACTION_KIND = {**ACTIONS, "source.code":"sources", **{op:ACTIONS[parent] for op,
 ACTION_KIND.update(dict.fromkeys(WIKI_OPERATIONS, "wiki"))
 ACTION_KIND.update(dict.fromkeys(AGENT_OPERATIONS, "agent"))
 ACTION_KIND.update(dict.fromkeys(DRIVE_OPERATIONS, "drive"))
+ACTION_KIND.update(dict.fromkeys(KEY_OPERATIONS, "rooms"))
 
 
 def resource_bundles():
@@ -125,6 +132,7 @@ def resource_bundles():
     add(auth.organiser_group, organizer)
     add(auth.chief_group, RESOURCE_KINDS - {"jobs"})
     add(auth.stock_group, common | {"movements"})
+    add(KEY_MANAGER, {"rooms"})
     add(auth.finance_group, {"purchases","compensations","rooms","equipment","external","files","sources"})
     add(auth.integrations_group, {"jobs", "sources", "external", "files"})
     return result
@@ -157,6 +165,8 @@ def bundles():
     add(auth.trusted_group, WORK | SELF_SERVICE)
     add(auth.chief_group, STOCK | SELF_SERVICE | FINANCE | ORGANIZE | LIFECYCLE | DIRECTIONAL)
     add(auth.chief_group, WIKI_OPERATIONS)
+    add(auth.chief_group, KEY_OPERATIONS)
+    add(KEY_MANAGER, KEY_OPERATIONS)
     add(auth.team_group, DRIVE_OPERATIONS)
     add(auth.chief_group, DRIVE_OPERATIONS)
     add(GUIDE_EDITOR, {"wiki.guide.create", "wiki.guide.edit"})
@@ -190,6 +200,10 @@ def grants(state, ids):
             if group.get("resources") is not None:
                 restrict_read = True
                 group_resources.intersection_update(group["resources"])
+        # An additive role grant must not restore a restricted user's implicit sections.
+        if any(g.get("roles_only") or g.get("direction_only") for g in (want, done)):
+            bundles_by_role = resource_bundles()
+            group_resources.intersection_update(set().union(*(bundles_by_role.get(r, ()) for r in common)))
         readable.update(group_resources)
         allowed = available(common)
         for group in (want, done):

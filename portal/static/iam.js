@@ -89,6 +89,36 @@ function invite(data) {
     "Пригласить", {after: after(data, "pending")});
 }
 
+async function reviewRemoval(data, id, page) {
+    const person = data.people[id];
+    const check = await api(endpoint + "/removals/preview", {method: "POST", body: {id}});
+    const {counts, blockers, plan} = check;
+    const identity = h("strong", {}, person.email);
+    const date = check.created && muted("Создано " + when(check.created));
+    if (blockers.length) {
+        modal("Удаление недоступно", h("div", {class: "form"}, identity, date,
+            h("ul", {}, blockers.map(reason => h("li", {}, reason))),
+            act("Вернуться", () => editPerson(data, id, page))));
+        return;
+    }
+    const confirm = field("Повторите адрес для удаления", "email", "", {required: true});
+    const extra = [counts.bio && "Bio", counts.signature && "зашифрованная подпись",
+        counts.tokens > 0 && "ключи API · " + counts.tokens].filter(Boolean);
+    formDialog("Удалить без восстановления?", [
+        identity, date,
+        h("p", {}, "Будут удалены профиль портала, учётная запись Authentik при наличии и приглашение в организацию Vaultwarden."),
+        h("div", {}, "Личные файлы · " + counts.files + " · папки · " + counts.folders +
+            " · версии · " + counts.versions + " · " + (counts.bytes / 1048576).toLocaleString("ru", {maximumFractionDigits: 2}) + " МиБ"),
+        extra.length > 0 && muted("Также удаляются " + extra.join(", ")),
+        muted("Сеансы закроются сразу. Для нового входа потребуется новое приглашение. В журнале сохранится факт удаления."),
+        confirm.el
+    ], () => api(endpoint + "/removals/confirm", {method: "POST", body: {id, plan, email: confirm.read()}}),
+    "Удалить навсегда", {danger: true, after: () => {
+        notice("Удаление принято. Результат появится в журнале Центра доступа.");
+        refresh();
+    }});
+}
+
 function editPerson(data, id, page) {
     const person = data.people[id], user = account(data, id);
     const groups = groupsField(data, person.groups, "membership");
@@ -99,7 +129,8 @@ function editPerson(data, id, page) {
         direct && muted("Отдельные права Vaultwarden · " + direct),
         (!data.delegation || person.pending_actions.includes("access")) &&
         act(person.enabled ? (user.uuid ? "Приостановить доступ" : "Отозвать приглашение") : "Возобновить доступ",
-            () => confirmAccess(data, id, page), "iam-text")
+            () => confirmAccess(data, id, page), "iam-text"),
+        !data.delegation && !data.demo && asyncButton("Удалить навсегда…", () => reviewRemoval(data, id, page), "iam-text danger")
     ], key => save(data, "membership", {id, groups: groups.read()}, key), "Сохранить группы",
     {after: after(data, page)});
 }
@@ -190,7 +221,7 @@ function operationPicker(data, roles, initial, resources) {
     const count = h("strong", {"aria-live": "polite"});
     const selected = () => [...available()].filter(op => current.has(op));
     function total() {
-        count.textContent = "Разрешено " + selected().length + " из " + available().size;
+        count.textContent = "Отмечено " + selected().length + " из " + available().size;
     }
     function toggle(value) {
         for (const op of available()) {
@@ -201,12 +232,19 @@ function operationPicker(data, roles, initial, resources) {
     }
     function draw() {
         const allowed = available();
+        const assigned = roles.read();
+        const descriptions = {};
+        for (const op of allowed) {
+            const sources = assigned.filter(r => data.role_operations[r]?.includes(op)).map(r => data.roles[r]);
+            const origin = sources.length ? "Через " + sources.join(", ") : "Личное право";
+            descriptions[op] = [data.explanations.actions[op],origin].filter(Boolean).join(" ");
+        }
         if (mode.read() === "preset") {
-            const list = h("details", {class:"iam-help"}, h("summary", {}, "Все действия по ролям · " + allowed.size));
+            const list = h("details", {class:"iam-help"}, h("summary", {}, "Действия по ролям до проверки условий · " + allowed.size));
             for (const [name, options] of Object.entries(data.operation_sections)) {
                 const items = Object.entries(options).filter(([op]) => allowed.has(op));
                 if (items.length) list.append(h("h4", {}, name), h("div", {class:"checks"}, items.map(([id, title]) =>
-                    explainPermission(h("span", {}, title), title, data.explanations.actions[id]))));
+                    explainPermission(h("span", {}, title), title, descriptions[id]))));
             }
             sections.replaceChildren(list);
             return;
@@ -222,7 +260,7 @@ function operationPicker(data, roles, initial, resources) {
             let hint = "";
             if (choices["equipment.autoapprove"]) hint = "Для автосогласования владельцу нужно также право «Согласовывать выдачу своей вещи».";
             if (title === "Самообслуживание") hint = "Для проверенных участников и сотрудников склада. Для переноса по QR откройте также раздел «Помещения».";
-            const picker = field(title, "many", [...current], {choices, hint, descriptions:data.explanations.actions});
+            const picker = field(title, "many", [...current], {choices, hint, descriptions});
             picker.control.addEventListener("change", e => {
                 if (e.target.checked) current.add(e.target.value);
                 else current.delete(e.target.value);
@@ -269,6 +307,122 @@ function delegatedInvites(data, group, id) {
     };
 }
 
+function hierarchy(data, roles, operations) {
+    const status = h("span", {"aria-live":"polite"});
+    const tree = h("div", {class:"iam-tree"});
+    const panel = h("details", {class:"iam-hierarchy"},
+        h("summary", {}, "Иерархия прав ", status), tree);
+    const names = Object.assign({}, ...Object.values(data.operation_sections));
+    const title = code => data.roles[code] || names[code] || code;
+    const open = new Set();
+    const markers = new Map();
+    for (const input of roles.control.querySelectorAll("input[type=checkbox]")) {
+        const label = input.closest("label");
+        const code = input.value;
+        if (!label || !data.roles[code]) continue;
+        const tag = h("small", {class:"iam-via", hidden:true});
+        const caption = h("span", {class:"iam-role-label"}, title(code), tag);
+        label.replaceChildren(input,caption);
+        markers.set(code,{input, label, tag});
+    }
+
+    function branch(code, includes, actions, conditions) {
+        const details = h("details", {open:open.has(code)},
+            h("summary", {}, code ? title(code) : "Личные права",
+                h("span", {}, [includes.length && "включает " + includes.length,
+                    actions.length && "действий " + actions.length].filter(Boolean).join(" · "))));
+        details.addEventListener("toggle", () => {
+            if (!details.isConnected) return;
+            if (details.open) open.add(code);
+            else open.delete(code);
+        });
+        if (conditions[code]) details.append(h("small", {class:"iam-needs"}, conditions[code]));
+        if (includes.length) details.append(h("div", {class:"iam-includes"},
+            includes.map(k => h("span", {}, title(k), conditions[k] && h("small", {class:"iam-needs"}, conditions[k])))));
+        if (actions.length) details.append(h("ul", {}, actions.map(k => h("li", {}, title(k)))));
+        if (!actions.length && !includes.length) details.append(small(data.explanations.roles[code]));
+        return details;
+    }
+
+    function showInheritance({input, label}, inherited) {
+        if (inherited || input.disabled) input.checked = inherited;
+        input.disabled = inherited;
+        label.classList.toggle("iam-inherited", inherited);
+    }
+
+    function draw(result, direct) {
+        const {inherited, conditions, directions, effective, pending} = result;
+        for (const [code,marker] of markers) {
+            const {tag} = marker;
+            const sources = inherited[code] || [];
+            showInheritance(marker, sources.length > 0 && !direct.includes(code));
+            const via = sources.length && (direct.includes(code) ? "Также через " : "Через ") + sources.map(title).join(", ");
+            tag.textContent = [via, conditions[code]].filter(Boolean).join(" · ");
+            tag.hidden = !tag.textContent;
+            tag.classList.toggle("iam-needs", Boolean(conditions[code]));
+        }
+        roles.refreshCounts();
+        const extra = Object.keys(inherited).filter(k => !direct.includes(k));
+        const attention = Object.keys(conditions).length;
+        status.textContent = ["Выбрано " + direct.length, extra.length && "включено " + extra.length,
+            attention && "с условиями " + attention].filter(Boolean).join(" · ");
+        const branches = direct.filter(k => !k.startsWith("portal:app:") || k.split(":").length === 3)
+            .map(code => {
+                const includes = Object.keys(inherited).filter(k => inherited[k].includes(code));
+                if (code.startsWith("portal:app:")) includes.push(...direct.filter(k => k.startsWith(code + ":")));
+                return branch(code,includes,(data.role_operations[code] || []).filter(k => effective.includes(k)),conditions);
+            });
+        const personal = data.personal_operations.filter(k => effective.includes(k));
+        if (personal.length) branches.push(branch("",[],personal,{}));
+        const blocks = [muted("Расчёт для одной группы. Другие группы могут дополнить доступ. Права на запись зависят от её содержимого.")];
+        if (directions.length) {
+            const columns = {read:"Чтение",reply:"Ответы",decide:"Решения",export:"Экспорт"};
+            blocks.push(h("div", {class:"iam-table-wrap"}, h("table", {},
+                h("thead", {}, h("tr", {}, h("th", {scope:"col"}, "Направление"),
+                    Object.values(columns).map(label => h("th", {scope:"col"}, label)))),
+                h("tbody", {}, directions.map(row => h("tr", {}, h("th", {scope:"row"}, row.title),
+                    Object.keys(columns).map(k => h("td", {}, row[k] ? "Да" : "—"))))))));
+        }
+        tree.replaceChildren(...blocks,...branches);
+        if (pending.length) tree.append(h("details", {class:"iam-pending"},
+            h("summary", {}, "Действия, которым нужны дополнительные условия · " + pending.length),
+            h("ul", {}, pending.map(k => h("li", {}, title(k))))));
+    }
+
+    let serial = 0, timer;
+    function update() {
+        const turn = ++serial;
+        clearTimeout(timer);
+        panel.setAttribute("aria-busy","true");
+        timer = setTimeout(async () => {
+            if (!panel.isConnected) return;
+            const body = {roles:roles.read(), operations:operations.read(), resources:operations.readAreas()};
+            try {
+                const result = await api(endpoint + "/effective", {method:"POST",body});
+                if (turn === serial) draw(result,body.roles);
+            } catch (error) {
+                if (turn !== serial) return;
+                for (const marker of markers.values()) {
+                    showInheritance(marker, false);
+                    marker.tag.hidden = true;
+                }
+                roles.refreshCounts();
+                status.textContent = "Расчёт недоступен";
+                tree.replaceChildren(muted(error.message));
+            } finally {
+                if (turn === serial) panel.removeAttribute("aria-busy");
+            }
+        },120);
+    }
+    roles.control.addEventListener("change",update);
+    operations.el.addEventListener("change",update);
+    operations.el.addEventListener("click",e => {
+        if (e.target.closest("button")) update();
+    });
+    update();
+    return panel;
+}
+
 function editGroup(data, id = "", focusApp = "") {
     const group = data.groups[id];
     const title = field("Название группы", "text", group?.name, {required: true, placeholder: "Например, Медиагруппа"});
@@ -299,7 +453,7 @@ function editGroup(data, id = "", focusApp = "") {
             h("summary", {}, "Состав группы ", memberCount), members.el),
         h("details", {class: "iam-roles", open: true},
             h("summary", {}, "Роли и приложения"),
-            roles.el, privileged, operations.el),
+            hierarchy(data, roles, operations), roles.el, privileged, operations.el),
         delegation.el,
         h("details", {class:"iam-roles iam-vault"}, h("summary", {}, "Коллекции Vaultwarden"), matrix.el)
     ], key => save(data, "group", {id, name: title.read(), people: members.read(), roles: roles.read(),
@@ -335,8 +489,11 @@ function personRow(data, [id, person], page) {
             person.groups.every(k => user.vw_groups.includes(data.observed.groups[k]?.vw));
         assignment = verified ? "Проверено в Vaultwarden" : "Ожидает сверки с Vaultwarden";
     }
+    const job = data.removals?.[id];
     let manage;
-    if (!data.delegation || person.pending_actions.includes("membership")) {
+    if (job && job.phase !== "blocked") {
+        manage = badge("Удаление…");
+    } else if (!data.delegation || person.pending_actions.includes("membership")) {
         manage = act("Группы", () => editPerson(data, id, page), "small", "edit");
     } else if (person.pending_actions.includes("access")) {
         manage = act("Отозвать", () => confirmAccess(data, id, page), "small iam-text");
@@ -345,7 +502,8 @@ function personRow(data, [id, person], page) {
         h("div", {class: "iam-person"}, h("span", {class: "iam-avatar"}, user.name ? initials(user.name) : icon("user")),
             h("div", {}, h("strong", {}, user.name || person.email),
                 small([user.name && person.email, person.source, !user.uuid && "Бессрочно"].filter(Boolean).join(" · ")))),
-        h("div", {}, tags(labels), assignment && small(assignment), rights && small(rights)),
+        h("div", {}, tags(labels), assignment && small(assignment), rights && small(rights),
+            job?.error && h("small", {role:"alert"}, job.error)),
         userState(person, user), manage);
 }
 
@@ -503,7 +661,9 @@ export async function iamPage(tab) {
         collections: "Названия коллекций зашифрованы. Задайте подписи по UUID, затем настройте доступ в разделе «Группы».",
         groups: "В состав группы можно сразу включить участников и приглашённых. Права на коллекции наследуются от группы."
     }[tab];
-    if (!data.demo && data.revision > data.completed && !data.failure) {
+    const removals = Object.values(data.removals || {});
+    const cleanup = removals.filter(job => job.phase === "files");
+    if (!data.demo && !data.failure && (data.revision > data.completed || removals.some(job => job.phase !== "blocked"))) {
         const poll = () => {
             if (!list.isConnected) return;
             if (document.querySelector(".dialog") || search.value || document.hidden) setTimeout(poll, 5000);
@@ -519,6 +679,7 @@ export async function iamPage(tab) {
             [!data.delegation && act("Новая группа", () => editGroup(data), "", "plus"),
              (!data.delegation || data.delegation.invite) && act("Пригласить", () => invite(data), "primary", "user") ])),
         statusLine(data), data.failure && h("p", {class: "alert"}, data.failure),
+        cleanup.length > 0 && muted(cleanup.find(job => job.error)?.error || "Очищаю личные файлы на Диске…"),
         nav, apps ? h("section", {class:"iam-catalog", "aria-label":name},
             h("div", {class:"iam-app-toolbar"}, search,
                 h("a", {href:url("guide","access-apps")}, icon("help"), "Как настроить доступ")), list)

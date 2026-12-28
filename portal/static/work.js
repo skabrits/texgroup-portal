@@ -62,7 +62,7 @@ export async function requestEditor(row = null, mode = "create", prefill = {}) {
         records("equipment", true),
         mode === "create" ? api("/api/v1/people/readers") : []
     ]);
-    const rooms = rawRooms.filter((x)=>!isExternal(x)), items = rawItems.filter((x)=>!isExternal(x));
+    const rooms = rawRooms.filter((x)=>!isExternal(x) && !x.passage), items = rawItems.filter((x)=>!isExternal(x));
     const r = {
         ...row ? reqData(row) : {},
         ...prefill

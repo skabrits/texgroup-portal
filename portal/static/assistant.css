@@ -68,6 +68,14 @@
 .agent-source {margin:.7rem 0;border-top:1px solid var(--line);padding-top:.7rem;font-size:.86rem}
 .agent-source a,.agent-results a {font-weight:650}
 .agent-source summary {color:var(--muted);cursor:pointer;margin-top:.35rem;font-size:.82rem}
+.agent-web {margin-top:.8rem}
+.agent-web .agent-source > div {align-items:baseline;font-size:.88rem;color:var(--muted)}
+.agent-web .agent-source a {flex:1;line-height:1.4}
+.agent-web .ico {flex:none;width:.9rem;height:.9rem}
+.agent-web details p {font-size:.87rem;line-height:1.5;margin:.4rem 0;unicode-bidi:plaintext}
+.agent-web-review label {font-size:.89rem}
+.agent-web-review textarea {width:100%;resize:vertical}
+.agent-prose a[referrerpolicy] {color:var(--teal);font-weight:650;text-decoration:underline;text-underline-offset:.18em}
 .agent-source .rich-text {font-size:.87rem;background:var(--paper);padding:.3rem .8rem;border-radius:.6rem}
 .agent-cards,.agent-results,.agent-review,.agent-field,.agent-success,.agent-values {
   display:grid;grid-template-columns:minmax(0,1fr);gap:.6rem;min-width:0
@@ -119,6 +127,10 @@
 .agent-allowance small {display:block; margin-top:.2rem; font-size:.82rem}
 .agent-policy {display:grid; gap:.6rem; padding:.7rem; border-radius:.6rem; background:white}
 .agent-policy .agent-check {align-items:flex-start}
+.agent-recipients summary {cursor:pointer;font-weight:600}
+.agent-recipients .agent-check {overflow-wrap:anywhere;flex-wrap:wrap}
+.agent-recipients .agent-note {margin-left:auto}
+.agent-recipients select {width:100%;font-size:.87rem}
 .agent-rights {display:grid; gap:.3rem; margin:.35rem 0 .5rem 1.5rem}
 
 .stock-place {

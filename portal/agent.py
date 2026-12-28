@@ -13,17 +13,20 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.concurrency import run_in_threadpool
 
-from . import agent_tools as tools, assistant, dialog_memory, iam, inventory_csv, wiki, workspace, planning
+from . import agent_tools as tools, assistant, dialog_memory, iam, inventory_csv, wiki, workspace, planning, web_search
 from .access import present, readable
 from .agent_tools import capabilities
+from . import personal_apps
+from .config import enabled
 from .db import Problem, pack, require, transaction
 
 router = APIRouter()
 router.include_router(tools.router)
+router.include_router(personal_apps.router)
 log = logging.getLogger("uvicorn.error")
 LIMIT = 180
 HINTS = {
-    "task-visibility": "board", "drive-files": "drive", "private-docs": "documents",
+    "task-visibility": "board", "drive-files": "drive", "private-docs": "documents", "team-profiles": "profile",
     "access-apps": "iam", "access-work": "iam", "access-tech": "iam", "access-agent": "iam",
     "team-invite": "iam", "access": "iam", "invite": "iam", "tasks": "board", "planning": "timeline",
     "catalog": "equipment", "qr": "equipment", "reserve": "bookings", "request": "requests",
@@ -51,6 +54,10 @@ class Query(BaseModel):
     dialog: str = Field(default="", pattern=r"^[A-Za-z0-9_-]{32}$")
     detach: bool = False
     audit: str = Field(default="", pattern=r"^t[0-9]{1,12}$")
+    web_page: int = Field(default=0, ge=0, le=5)
+    web_part: int = Field(default=0, ge=0, le=64)
+    web_url: str = Field(default="", max_length=2048)
+    web_confirm: str = Field(default="", pattern=r"^(?:[A-Za-z0-9_-]{32})?$")
     mode: Literal["chat", "auto", "tasks", "find", "card", "help", "inventory", "actions"] = "auto"
     with_tools: bool = False
     prior: str = Field(default="", max_length=12000)
@@ -60,7 +67,7 @@ class Query(BaseModel):
     mine: bool = False
 
 
-def wiki_sources(s, actor, query):
+def wiki_sources(s, actor, query, *, focused=False):
     pages = []
     for space in wiki.spaces(actor):
         pages.extend(s.rows("SELECT id,title,body,space,version FROM wiki_pages WHERE space=? ORDER BY position",
@@ -68,8 +75,8 @@ def wiki_sources(s, actor, query):
     search = query.question
     if query.previous and re.match(r"^(а |ещ[её] |потом|дальше|подробнее|уточни)", search, re.I):
         search = query.previous + " " + search
-    return assistant.search(pages, search, query.topic, formatted=True,
-                            passages=3 if assistant.local_context() else 1)
+    return assistant.search(pages, search, query.topic, formatted=True, focused=focused,
+                            passages=3 if assistant.local_context() and not focused else 1)
 
 
 def navigation(actor, page, *, direct=False):
@@ -103,6 +110,15 @@ def profile(actor):
     if tools_allowed:
         add("actions", "Поручение", "ищет записи и готовит черновик действия. Для правок нажмите «Уточнить».")
     add("help", "Инструкции", "отвечает по доступным вам статьям вики и показывает источники.")
+    if caps["web"] and assistant.local_context():
+        add("web", "Поиск в интернете", "после «Загугли» отправляет текст после команды в поисковики. Запрос от Qwen можно изменить и подтвердить. Вложения и история остаются на сервере.")
+    if caps.get("apps") and assistant.local_context():
+        add("apps","Приложения","проверяет доступ через IAM. Для очереди и библиотеки Bambuddy нужен личный ключ. В Vaultwarden можно выбрать поля одной записи в браузере.")
+    if caps.get("code") and assistant.local_context():
+        add("python","Вычисления","запускает Python в одноразовом контейнере без сети. Можно обработать таблицу и скачать результат CSV.")
+    if caps["lookup"] and assistant.local_context():
+        add("materials","Материалы","Поиск по содержимому доступных записей" +
+            (", документов, вложений и Диска." if caps["attach"] else " и документов."))
     if caps["sections"]:
         add("find", "Поиск", "находит записи по названию в выбранном разделе. Есть фильтр «Только мои».")
         add("card", "По карточке", "отвечает по доступным полям открытой записи. Сначала откройте карточку.")
@@ -126,20 +142,25 @@ def profile(actor):
             changes.append("подготовить шаблон Word или заполнить общие поля")
         if changes:
             policy.append("Можно поручить " + ", ".join(changes) + ".")
+    if caps["lookup"] and enabled("PORTAL_AGENT_COMMANDS"):
+        policy.append("Для подбора операции OpenAPI помощник может вызвать отдельного специалиста. Доступ к каждой записи проверяет сам раздел.")
+        if caps["propose"]:
+            if iam.is_admin(actor):
+                policy.append("Для IAM доступны создание групп, изменение прав, состава и доступа участников.")
     if caps["invite"]:
         policy.append("Можно подготовить приглашение в разрешённые вам группы IAM.")
+        if caps["attach"] and assistant.local_context():
+            policy.append("Для приглашений из таблицы портал сверяет адреса с IAM и показывает получателей и группы.")
     if caps["auto"]:
         policy.append("После ручной проверки можно разрешить повторы или автоподтверждение в диалоге.")
         if caps["invite"]:
             policy.append("Приглашения включаются отдельной галочкой." if caps["auto_invite"] else
                           "Приглашения всегда подтверждаете вручную.")
-        manual = []
-        if "inventory" in modes:
-            manual.append("импорт оборудования")
-        if tools_allowed and "room.save" in actions:
-            manual.append("создание помещений")
-        if manual:
-            policy.append("Всегда подтверждайте вручную " + " и ".join(manual) + ".")
+        if caps["lookup"] and enabled("PORTAL_AGENT_COMMANDS"):
+            policy.append("Через OpenAPI можно автоматически подтверждать задачи, комментарии, черновики, "
+                          "правки вики и каталога, папки и обычные брони. Повторы относятся к одному виду действия.")
+        policy.append("Подтверждайте вручную изменение прав, допуски к ключам, финансовые операции, выдачу, "
+                      "возврат, удаление, отправку, массовый импорт и изменения во внешних приложениях.")
     elif caps["propose"]:
         policy.append("Каждое изменение требует вашего подтверждения.")
     else:
@@ -241,6 +262,14 @@ def prepare(request, query, attached):
     with transaction() as s:
         actor = tools.principal(s, request, force=True)
         caps = tools.turn_grants(actor)
+        require(not query.web_part or query.web_page, "Выберите источник.")
+        if query.web_page:
+            require(query.mode == "chat" and query.dialog and caps["web"] and not (query.web_confirm or attached or query.audit or query.detach), "Выберите ссылку из текущего поиска.")
+        if query.web_confirm:
+            require(query.mode == "chat" and query.dialog and not (query.audit or attached or query.revision
+                    or query.prior or query.record or query.detach), "Подтвердите поиск отдельно в исходном диалоге.")
+        if query.web_confirm or (query.mode == "chat" and web_search.explicit(query.question) is not None):
+            require(caps["web"], "Поиск в интернете отключён или недоступен вашим группам.", 403)
         if query.audit:
             require(query.mode == "chat" and not (attached or query.detach or query.prior or query.revision or query.record),
                     "Проверяйте сохранённое предложение отдельно от правок.")
@@ -251,6 +280,10 @@ def prepare(request, query, attached):
             require(assistant.local_context(), "Для диалога нужен локальный профиль Qwen.")
             owner = tools.dialog_owner(request, actor.id, caps)
             work = dialog_memory.read(query.dialog,owner)
+            if query.web_confirm:
+                require(work.pending_web and work.pending_web["id"] == query.web_confirm,
+                        "У этого запроса уже нет активного подтверждения.", 409)
+                web_search.validate(query.question)
             if query.audit:
                 inventory_csv.access(actor, caps)
                 require(work.spec and work.spec.get("tool") == "inventory" and query.audit == work.draft_ref
@@ -312,14 +345,26 @@ def prepare(request, query, attached):
 
 
 def check(request, user, caps, sources, records=None, *, force=False):
-    with transaction() as s:
+    with transaction(threaded=True) as s:
         actor = tools.principal(s, request, force=force)
         require(actor.id == user and tools.turn_grants(actor) == caps, "Доступ изменился. Повторите запрос.", 409)
         for hit in sources:
             require(hit["space"] in wiki.spaces(actor) and
                     s.one("SELECT id FROM wiki_pages WHERE id=? AND version=? AND space=?",
                           (hit["id"], hit["version"], hit["space"])), "Инструкция изменилась", 409)
+        visible_drive = None
         for ref in records or []:
+            if ref["kind"] == "api":
+                if force:
+                    from . import agent_api
+                    agent_api.verify(s, request, actor, ref)
+                continue
+            if ref["kind"] == "drive":
+                from . import drive, knowledge
+                if visible_drive is None:
+                    visible_drive = drive.entries(s,actor)
+                knowledge.verify_drive(s,actor,visible_drive,ref)
+                continue
             row = readable(s, actor, ref["id"], ref["kind"])
             require(row["version"] == ref["version"], "Карточка изменилась", 409)
         return actor
@@ -379,6 +424,8 @@ async def call_service(job, attachment, progress, legacy_tokens=None):
                             progress.update(tokens=int(chunk["tokens"]), context=int(chunk["context"]))
                             if "thinking_budget" in chunk:
                                 progress["thinking_budget"] = int(chunk["thinking_budget"])
+                            progress["history_used"] = int(chunk.get("history_used", 0))
+                            progress["history_total"] = int(chunk.get("history_total", 0))
                 elif state in {"busy", "bad_file", "unavailable", "too_long"}:
                     return {"state": state}
                 elif state == "end" and job["mode"] == "answer" and progress["answer"].strip():
@@ -481,6 +528,9 @@ async def stream(request, query, attachment, user, caps, selected, sources):
     task = asyncio.create_task(process(request, query, attachment, user, caps, selected, sources, progress, history))
     try:
         limit = assistant.local_deadline() if assistant.local_context() else LIMIT
+        if selected["tool"] == "chat" and caps.get("code"):
+            from . import lab
+            limit += lab.MAX_RUNS * lab.wait_limit()
         async with asyncio.timeout(limit):
             yield pack({**progress, "state": "generating", "limit": limit}) + "\n"
             while True:
@@ -509,6 +559,13 @@ async def stream(request, query, attachment, user, caps, selected, sources):
                 if done:
                     return
     except Problem as exc:
+        if work and query.dialog and exc.status == 409 and (work.references or work.pages):
+            with suppress(Problem):
+                await run_in_threadpool(check, request, user, caps, [], force=True)
+                handle = dialog_memory.refresh(query.dialog, work.owner, work.revision)
+                yield pack({"state":"changed", "dialog":handle, "has_file":False,
+                            "detail":exc.message + " Ваши сообщения сохранены. Повторите запрос."}) + "\n"
+                return
         yield pack({"state": "changed", "detail": exc.message, "access_changed":exc.status in (401,403,404,409)}) + "\n"
     except ERRORS as exc:
         log.warning("agent stopped: %s", type(exc).__name__)

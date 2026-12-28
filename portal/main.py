@@ -7,19 +7,19 @@ from html import escape
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 from urllib.parse import quote
 from fastapi import FastAPI, Request, Body, File, UploadFile, Query
 from fastapi.responses import JSONResponse, Response, RedirectResponse, FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
-from . import machines, permissions, commands, events, files, iam, identity, sources, stock, telegram, wiki
-from . import apps, assistant, agent, registry, access_help, workspace, drive, transfers, form_docs, qr_print
+from . import account_removal, dialog_memory, personal_apps, machines, permissions, commands, events, files, iam, identity, sources, stock, telegram, wiki
+from . import apps, assistant, agent, registry, access_help, access_preview, workspace, drive, transfers, form_docs, qr_print, room_keys
 from .access import can_read, readable, present, from_row
 from .config import SOURCE_OPERATIONS, source_limits, cfg, demo, data_dir, enabled, secret, base_url, check_runtime
 from .db import transaction, Problem, require, digest, uid, now, pack, epoch
 
-app=FastAPI(title="Техгруппа физфака",version="1.20.1",docs_url=None,redoc_url=None,openapi_url="/api/v1/openapi.json",
+app=FastAPI(title="Техгруппа физфака",version="1.30.0",docs_url=None,redoc_url=None,openapi_url="/api/v1/openapi.json",
     description="Права владельца и области программного ключа проверяются для каждой команды. Все интервалы — ISO 8601 с часовым поясом.")
 STATIC=Path(__file__).with_name("static")
 app.mount("/static",StaticFiles(directory=STATIC),name="static")
@@ -29,6 +29,7 @@ app.include_router(assistant.router)
 app.include_router(agent.router)
 app.include_router(drive.router)
 app.include_router(form_docs.router)
+app.include_router(room_keys.router)
 app.include_router(qr_print.router)
 
 
@@ -129,17 +130,25 @@ def account_screen(request: Request, equipment: str = "", room: str = "", page: 
         <p>{message}</p>
         <script defer src="/static/switch.js"></script>
         <section>
-          <h2>1. Завершите сеанс в Authentik</h2>
-          <p>Откроется новая вкладка. Подтвердите выход, если потребуется.
+          <h2>1. Завершите предыдущий вход</h2>
+          <p>В новой вкладке подтвердите выход из Authentik, если потребуется.
              Это может затронуть другие приложения с единым входом.</p>
-          <a class="btn primary" href="{origin}/flows/-/default/invalidation/" target="_blank"
-             rel="noopener noreferrer">Выйти из Authentik ↗</a>
-          <p class="fallback">Если выход не сработал, <a href="{origin}/" target="_blank"
-             rel="noopener noreferrer">откройте Authentik</a> и выйдите через меню пользователя.</p>
+          <a class="btn" href="{origin}/flows/-/cancel/" target="_blank"
+             rel="noopener noreferrer">Сбросить вход и выйти из Authentik ↗</a>
+          <p class="fallback">Если сеанс ещё открыт, <a href="{origin}/flows/-/default/invalidation/"
+             target="_blank" rel="noopener noreferrer">выйдите напрямую</a>.</p>
         </section>
         <section>
-          <h2>2. Вернитесь в эту вкладку</h2>
-          <p>Выберите нужный аккаунт Google или Mail.ru. Если уже вышли из Authentik, начните с этого шага.</p>
+          <h2>2. Если входите через Mail.ru</h2>
+          <p>Почта запоминает выбранный ящик отдельно. Откройте её в этом же браузере,
+             нажмите на аватар и выберите адрес из приглашения, включая домен.
+             Если снова открывается старый ящик, выйдите из него в Почте.</p>
+          <a class="btn" href="https://e.mail.ru/inbox/" target="_blank"
+             rel="noopener noreferrer">Выбрать ящик в Почте ↗</a>
+        </section>
+        <section>
+          <h2>3. Начните новый вход</h2>
+          <p>Вернитесь сюда и выберите свой сервис входа. Обновление страницы с отказом повторяет старый запрос.</p>
           <a class="btn primary" href="{login_path}">Продолжить вход</a>
         </section>"""
     return HTMLResponse(f"""<!doctype html>
@@ -178,6 +187,8 @@ def callback(request: Request, code: str = "", state: str = "", error: str = "")
         return RedirectResponse("/?login=stale", 303)
 
     try:
+        if error == "access_denied":
+            raise Problem(403, "Сервис входа отказал в доступе")
         require(code and not error, "Вход отменён", 400)
         with transaction() as s:
             value, destination = identity.finish_login(s, code, info, with_destination=True)
@@ -235,6 +246,38 @@ def public(request: Request):
             "has_session_cookie": bool(request.cookies.get("portal_session"))}
 
 
+def onboarding_state(s, actor, request):
+    if not form_docs.personal_session(actor):
+        return None
+    row = s.one("""SELECT o.account, o.first_session,
+                          EXISTS(SELECT 1 FROM personal_bios WHERE account=? AND fields_json<>'{}') AS bio
+                   FROM principals p LEFT JOIN onboarding o ON o.account=p.id WHERE p.id=?""",
+                (actor.id, actor.id))
+    state = "closed"
+    if not row["account"]:
+        state = "new"
+    elif row["first_session"] and row["first_session"] == identity.credential_digest("session", request.cookies["portal_session"]):
+        state = "open"
+    return {"state": state, "bio": bool(row["bio"])}
+
+
+@app.post("/api/v1/onboarding/{action}", tags=["Вход"])
+def onboarding(request: Request, action: Literal["start", "dismiss"]):
+    with transaction() as s:
+        a = identity.actor(s, request)
+        require(form_docs.personal_session(a), "Войдите в портал через браузер", 403)
+        require(request.headers.get("x-portal-actor") == a.id, "Обновите страницу", 409)
+        if action == "start":
+            # Only the first dashboard visit claims the offer. QR and app sign-ins can bypass it.
+            session_id = identity.credential_digest("session", request.cookies["portal_session"])
+            s.run("""INSERT INTO onboarding(account,first_session) VALUES(?,?)
+                     ON CONFLICT(account) DO NOTHING""", (a.id, session_id))
+        else:
+            s.run("""INSERT INTO onboarding(account) VALUES(?)
+                     ON CONFLICT(account) DO UPDATE SET first_session=NULL""", (a.id,))
+        return onboarding_state(s, a, request)
+
+
 @app.get("/api/v1/me",tags=["Вход"])
 def me(request:Request):
     with transaction() as s:
@@ -247,9 +290,12 @@ def me(request:Request):
         return {**workspace.options(s, a), "id":a.id,"name":a.name,"iam_admin":iam.is_admin(a),"groups":sorted(g for g in a.groups if not g.startswith(permissions.LIMIT)),"directions":sorted(a.directions()),"permissions":sorted(a.operations()),
             "actions":sorted(a.actions()),
             "iam_access":iam.is_admin(a) or bool(iam.delegation(a)),
+            "onboarding": onboarding_state(s, a, request),
             "wiki":wiki.spaces(a), "agent":agent.profile(a), "agent_context":assistant.local_context(),
             "resources":sorted(k for k in permissions.RESOURCE_KINDS if a.allows_kind(k)),
-            "registries":{"warehouse":a.stock,"finance":a.finance,"integrations":a.integrations,"team":a.team},
+            "registries":{"warehouse":a.stock,"finance":a.finance,"integrations":a.integrations,"team":a.team,
+                          "room_keys":room_keys.available(a),"key_manager":a.key_manager,
+                          "bio":form_docs.personal_session(a),"team_bios":form_docs.personal_session(a) and a.chief},
             "decisions":{op.split(".")[1]:sorted(a.directions("decisions", op)) for op in permissions.DECISIONS} if a.trusted else {},
             "access_help": access_help.personal(a, titles, applications),
             "portal_roles": [title for key, title in titles.items() if key in a.groups] if iam.managed() or demo() else None,
@@ -310,10 +356,50 @@ def iam_directory(request: Request):
         directory = iam.view(s, actor)
         if iam.is_admin(actor):
             directory["services"] = machines.directory(s)
+            directory["removals"] = {row["person"]: row for row in s.rows(
+                "SELECT person,phase,error FROM iam_removals")}
         return directory
 
 
-@app.post("/api/v1/iam/commands", tags=["Центр доступа"], status_code=202)
+class RemovalRequest(BaseModel):
+    id: str
+
+
+class RemovalConfirmation(RemovalRequest):
+    plan: str
+    email: str
+
+
+@app.post("/api/v1/iam/removals/preview", include_in_schema=False)
+def removal_preview(request: Request, body: RemovalRequest):
+    with transaction() as s:
+        actor = identity.actor(s, request, True)
+        return account_removal.preview(s, actor, body.id, identity.issuer())[0]
+
+
+@app.post("/api/v1/iam/removals/confirm", status_code=202, include_in_schema=False)
+def removal_confirm(request: Request, body: RemovalConfirmation):
+    with transaction() as s:
+        actor = identity.actor(s, request, True)
+        result = account_removal.confirm(s, actor, body.id, identity.issuer(), body.plan, body.email)
+    user = result.pop("local", None)
+    if user:
+        dialog_memory.forget_user(user)
+        personal_apps.forget_user(user)
+    return result
+
+
+@app.post("/api/v1/iam/effective", tags=["Центр доступа"], openapi_extra={"x-agent-read": True})
+def iam_effective(request: Request, selection: access_preview.Selection):
+    """Рассчитать вклад ролей одной группы в права участника до сохранения."""
+    with transaction() as s:
+        return access_preview.evaluate(s, identity.actor(s, request), selection)
+
+
+@app.post("/api/v1/iam/commands", tags=["Центр доступа"], status_code=202,
+          openapi_extra={"x-agent-actions": {
+              **{action:sorted(fields) for action,fields in iam.COMMAND_FIELDS.items()},
+              "groups.create":["entries"],"service.save":["id","version","name","groups","enabled"]}})
 def iam_command(request: Request, body: IAMCommand):
     with transaction() as s:
         actor = identity.actor(s, request, True)
