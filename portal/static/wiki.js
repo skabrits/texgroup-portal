@@ -8,7 +8,7 @@ export const topics = {
     bookings: "reserve", movements: "inventory", requests: "request", calendar: "organizing",
     messages: "discuss", events: "organizing", series: "rehearsal", archive: "rehearsal",
     documents: "finance", purchases: "finance", compensations: "finance", profile: "telegram",
-    iam: "access", guide: "editing"
+    iam: "access", guide: "editing", roster: "team-profiles"
 };
 
 export function helpLink(page) {

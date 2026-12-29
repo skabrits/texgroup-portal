@@ -1,6 +1,6 @@
 import {appDialog, appRow, rolePicker} from "./iam-apps.js";
 import {directionManager} from "./task-access.js";
-import { h, api, act, actions, asyncButton, explainPermission, labels, directions, modal, field, formDialog, grid, sectionHead, icon, empty, refresh, when, url, notice } from "./ui.js";
+import { h, api, act, actions, session, asyncButton, explainPermission, labels, directions, modal, field, formDialog, grid, sectionHead, icon, empty, refresh, when, url, notice } from "./ui.js";
 
 const endpoint = "/api/v1/iam";
 const sorted = (obj, title) => Object.entries(obj).sort((a, b) => title(a).localeCompare(title(b), "ru"));
@@ -684,5 +684,7 @@ export async function iamPage(tab) {
             h("div", {class:"iam-app-toolbar"}, search,
                 h("a", {href:url("guide","access-apps")}, icon("help"), "Как настроить доступ")), list)
             : h("section", {class: "panel iam-panel"},
-                h("div", {class: "panel-head"}, h("h2", {}, name), search), hint && muted(hint), list)];
+                h("div", {class: "panel-head"}, h("h2", {}, name),
+                    tab === "people" && session.me.registries?.roster &&
+                        h("a", {href:url("roster"), class:"btn small"}, "Состав"), search), hint && muted(hint), list)];
 }

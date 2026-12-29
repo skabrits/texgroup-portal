@@ -61,8 +61,10 @@ def allowed(actor, method, path):
         return iam.is_admin(actor) or bool(iam.delegation(actor))
     if path == "/task-directions" or (path == "/forms/fields" and method != "GET"):
         return iam.is_admin(actor)
+    if path == "/forms/roster":
+        return method == "GET" and actor.roster_reader
     if path.startswith("/forms/bio/team"):
-        return actor.chief and actor.channel == "web"
+        return actor.chief and form_docs.personal_session(actor)
     if path.startswith("/forms") or path.startswith("/onboarding/"):
         if not form_docs.personal_session(actor):
             return False

@@ -13,7 +13,7 @@ services:
   web: *access
   worker: *access
   telegram:
-    image: ${PORTAL_IMAGE:-skabrits/texgroup-portal:1.33.0}
+    image: ${PORTAL_IMAGE:-skabrits/texgroup-portal:1.37.0}
     init: true
     read_only: true
     restart: unless-stopped

@@ -26,12 +26,14 @@ STATE_FILE = "portal-mapping.json"
 def account(ak, mid, users, vw):
     member = vw[mid]
     user = users[ak] if ak else {}
+    direct = member.get("collections") or []
+    collection_ids = {m.ident(item["id"] if isinstance(item, dict) else item) for item in direct}
     return {"uuid": ak, "mid": mid, "pk": user.get("pk"), "active": user.get("is_active", False),
             "name": user.get("name") or user.get("username", ""), "status": member["status"],
             "joined": user.get("date_joined") or "",
             "protected": bool(user.get("is_superuser") or user.get("roles")),
             "vw_groups": m.member_groups(member),
-            "direct": len(member.get("collections") or []), "role": member.get("type"),
+            "direct": len(direct), "direct_collections": sorted(collection_ids), "role": member.get("type"),
             "all": member.get("accessAll") is True}
 
 

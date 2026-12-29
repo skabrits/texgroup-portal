@@ -183,6 +183,64 @@ def change(request: Request, data: dict):
         return {"id": key}
 
 
+def store_attachment(request, user, title, raw):
+    """Create a private Drive file once. Never append to a shared tree or replace an earlier upload."""
+    from . import agent_tools
+    title = clean_name(title)
+    require(0 < len(raw) <= upload_limit(), "Проверьте размер файла для Диска", 413)
+    root = data_dir() / "drive"
+    path = None
+    try:
+        with transaction() as s:
+            actor = agent_tools.principal(s, request, "attach", force=True)
+            require(actor.id == user and "drive.write" in workspace.drive_permissions(actor),
+                    "Нет доступа к записи на Диск", 403)
+            items = entries(s, actor)
+            roots = {r["name"].casefold(): r for r in items.values() if not r["parent"] and not r["removed"]}
+            parent = "Файлы помощника"
+            index = 1
+            while (folder_row := roots.get(parent.casefold())):
+                if (folder_row["kind"] == "folder" and folder_row["owner"] == user and
+                        not folder_row["shared"] and folder_row["write"]):
+                    break
+                index += 1
+                parent = f"Файлы помощника ({index})"
+            if not folder_row:
+                key = create(s, actor, items, "folder", "", parent)
+                items = entries(s, actor)
+            else:
+                key = folder_row["id"]
+            children = {r["name"].casefold(): r for r in items.values() if r["parent"] == key and not r["removed"]}
+            candidate = title
+            index = 1
+            while (entry := children.get(candidate.casefold())):
+                if entry["kind"] == "file" and entry["owner"] == user and entry["bytes"] == len(raw):
+                    original = root / version_row(s, entry, entry["revision"])["blob"]
+                    if (original.parent == root and not original.is_symlink() and original.is_file()
+                            and original.read_bytes() == raw):
+                        return {k:entry[k] for k in ("id","name","version","revision")}
+                index += 1
+                ext = Path(title).suffix
+                tail = f" ({index})" + ext
+                candidate = Path(title).stem[:230-len(tail)] + tail
+            root.mkdir(exist_ok=True, parents=True)
+            with NamedTemporaryFile(dir=root, prefix="file-", delete=False) as target:
+                path = Path(target.name)
+                target.write(raw)
+                target.flush()
+                os.fsync(target.fileno())
+            entry_id = create(s, actor, items, "file", key, candidate)
+            append_version(s, actor, entry_id, 1, path.name, len(raw))
+            result = s.one("SELECT id,name,version,revision FROM drive_entries WHERE id=?", (entry_id,))
+        path = None
+        return result
+    except OSError as exc:
+        raise Problem(507, "Не удалось записать вложение на Диск") from exc
+    finally:
+        if path:
+            path.unlink(missing_ok=True)
+
+
 def upload_target(request, parent, title, key, version, stored=None):
     with transaction() as s:
         actor = actor_for(s, request, "write")

@@ -53,12 +53,15 @@ def inspect_data(s, target):
     blocked = []
     report = dict(files=0, folders=0, versions=0, bytes=0, bio=False, signature=False, tokens=0)
     if target["uuid"]:
-        ref = "iam-" + digest(pack([target["issuer"], target["installation"], target["key"],
-                                    target["uuid"], str(target["pk"])]))
+        ref = iam.member_ref(target["issuer"], target["installation"], target["key"], target["uuid"], target["pk"])
         related(blocked, "Ключи помещений", s.rows("SELECT id AS ref FROM room_key_grants WHERE iam_ref=?", (ref,)))
     local = local_account(s, target)
     require((local and local["id"]) == target["local"], "Изменилась привязка профиля.", 409)
     if not local:
+        if target.get("bio_ref"):
+            bio = s.one("SELECT revision FROM pending_bios WHERE account=?", (target["bio_ref"],))
+            report["bio"] = bool(bio)
+            return blocked, report, digest(pack(bio)), []
         return blocked, report, "", []
     user = local["id"]
     references = [
@@ -131,6 +134,8 @@ def preview(s, actor, key, issuer):
     target = dict(installation=state["installation"], key=key, uuid=ak, pk=account["pk"], mid=account["mid"],
                   issuer=issuer, joined=stamp, person={**person, "enabled": False})
     target["local"] = (local_account(s, target) or {}).get("id")
+    if ak and not target["local"]:
+        target["bio_ref"] = iam.member_ref(issuer, state["installation"], key, ak, account["pk"])
     blocked, counts, mark, _ = inspect_data(s, target)
     if not stamp:
         blocked.append("Отсутствует подтверждённая дата создания.")
@@ -193,8 +198,11 @@ def verify(s, state, target):
 
 def finish(s, state, target, blobs, job):
     key, user = target["key"], target["local"]
+    if target.get("bio_ref"):
+        s.run("DELETE FROM pending_bios WHERE account=?", (target["bio_ref"],))
     if user:
         clear_sessions(s, user)
+        s.run("DELETE FROM agent_dialogs WHERE owner=?", (user,))
         s.run("DELETE FROM drive_versions WHERE entry IN (SELECT id FROM drive_entries WHERE owner=?)", (user,))
         s.run("DELETE FROM drive_entries WHERE owner=?", (user,))
         for table in ("personal_bios", "personal_vaults", "onboarding"):

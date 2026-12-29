@@ -15,7 +15,7 @@
       "security_opt": [
         "no-new-privileges:true"
       ],
-      "image": "skabrits/texgroup-agent:1.13.0",
+      "image": "skabrits/texgroup-agent:1.15.0",
       "init": true,
       "networks": [
         "help_private"

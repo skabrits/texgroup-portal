@@ -5,7 +5,8 @@ import time
 from . import agent_tables as tables, planning
 from .db import Problem, require
 
-ROLES = {"api":"Подбор операции OpenAPI", "reader":"Читатель страницы", "research": "Поиск по порталу", "analyst": "Аналитик таблиц", "review": "Рецензент", "mapping": "Проверка столбцов", "bindings":"Сопоставление столбцов с OpenAPI"}
+ROLES = {"clarifier":"Разбор ответа на уточнение", "api":"Подбор операции OpenAPI", "reader":"Читатель страницы", "research": "Поиск по порталу", "analyst": "Аналитик таблиц", "review": "Рецензент", "mapping": "Проверка столбцов", "bindings":"Сопоставление столбцов с OpenAPI",
+         "programmer": "Программист Python"}
 # Shared by the whole tree, including retries and API discovery. One inference slot.
 MAX_JOBS = 12
 MAX_CALLS = 32
@@ -28,7 +29,9 @@ FORMAT_ERRORS = {
 
 def roles(material):
     allowed = {"research": "сверить правила в вики и доступные записи"}
-    if "вложение" in material:
+    if "python" in material["API"]:
+        allowed["programmer"] = "написать и выполнить Python для точного расчёта или преобразования данных"
+    if "вложение" in material or "рабочий CSV" in material:
         allowed["analyst"] = "формулы по столбцам, сверка данных по всем строкам"
     evidence = ("текущий черновик", "результат поиска", "рабочий CSV", "итоги специалистов", "вложение")
     if any(name in material for name in evidence):
@@ -43,7 +46,7 @@ def delegation_api(material):
     return ("Поручить часть задачи. Укажи role и task (точный вопрос). Для нескольких поручений "
             "можно передать пары role.1, task.1, role.2, task.2 и далее. "
             "Варианты role: " + ", ".join(k + " — " + v for k, v in options.items()) +
-            ". Специалисты выполняют только чтение.")
+            ". Специалисты могут читать данные, считать и готовить CSV. Изменения в портале оформляй сам.")
 
 
 def assignments(args):
@@ -154,6 +157,8 @@ async def map_rows(material, goals, contracts, registries, progress, generate):
     data = subset(material, ("вложение", "уточнение", "проверка", "предыдущее сопоставление",
                              "сохранённые таблицы", "правки пользователя", "рабочий CSV"))
     data["история"] = []
+    if material.get("принятые уточнения"):
+        data["принятые уточнения"] = material["принятые уточнения"]
     data["цели"] = goals
     if "вложение" in data:
         data["вложение"] = {k:v for k,v in data["вложение"].items() if k != "проверка со второй строки"}
@@ -176,16 +181,17 @@ def requested_assignment(text, material):
     """Honour an explicit addressee before giving the coordinator a choice of tools."""
     match = re.match(r"^(?:пожалуйста[, ]+)?(?:поручи|делегируй|передай)\s+"
                      r"(?:(?:отдельному|другому|независимому|субагенту|агенту)[\s-]+)*"
-                     r"(аналитику|рецензенту|исследователю)\b", text.strip(), re.I)
+                     r"(аналитику|рецензенту|исследователю|программисту)\b", text.strip(), re.I)
     if match:
-        role = {"аналитику":"analyst", "рецензенту":"review", "исследователю":"research"}[match[1].casefold()]
+        role = {"аналитику":"analyst", "рецензенту":"review", "исследователю":"research",
+                "программисту":"programmer"}[match[1].casefold()]
         task = text.strip()[match.end():].lstrip(" ,:—-")
         if task and role in roles(material):
             return role, task
 
 
 async def run(role, task, material, work, sheets, progress, generate, lookup, guide, allowance, *,
-              materials=None, child=None, depth=1, parent=None):
+              materials=None, child=None, python=None, depth=1, parent=None):
     """Use a fresh context. Lookup numbers and tool outputs live only inside this assignment."""
     require(role in roles(material) and 0 < len(task) <= 600, "Укажите доступную роль и конкретную подзадачу.")
     require(allowance > 0, "Лимит шагов исчерпан.")
@@ -204,7 +210,10 @@ async def run(role, task, material, work, sheets, progress, generate, lookup, gu
         if "lookup" in material["API"]:
             api["lookup"] = material["API"]["lookup"]
     else:
-        if sheets:
+        if python and "python" in material["API"] and depth < MAX_DEPTH:
+            api["python"] = material["API"]["python"]
+            data["программист"] = True
+        if sheets or work.artifact:
             api.update(table=tables.SELECT, profile=PROFILE,
                        calculate="Добавить столбец. expression — формула по строкам, например B*C или (D-E)/D*100. "
                                  "Только + - * / и скобки. digits=0..8, обычно 2. sheet и source как в table, "
@@ -232,6 +241,11 @@ async def run(role, task, material, work, sheets, progress, generate, lookup, gu
             options = ", ".join(roles(material))
             data["API"]["delegate"] = ("Если нужна отдельная проверка, передай role и task. "
                                        "Выбери одну роль из " + options + ".")
+        if "python" in data["API"] and (remaining < 3 or len(progress["team"]) >= MAX_JOBS
+                or "python" not in material["API"]):
+            data["API"].pop("python")
+        if not data["API"]:
+            break
         item["calls"] += 1
         choice = await generate(role, data, "select")
         if not isinstance(choice, planning.Choice):
@@ -260,6 +274,21 @@ async def run(role, task, material, work, sheets, progress, generate, lookup, gu
                 result = {k:v for k,v in report.items() if k != "факты"}
                 findings["факты"].append({"проверка":result})
                 detail = "Получен ответ специалиста"
+            elif op == "python":
+                result = await python(task, args, parent=number, depth=depth+1, publish=role != "review")
+                detail = "Выполнен расчёт Python"
+                findings["факты"].append({"операция":op,"результат":result})
+                if result.get("таблица"):
+                    tables.include_outputs(data, work)
+                if args.get("next") == "finish":
+                    findings["расчёт"] = result
+                    findings["вывод"] = result["текст"][:600] or "Таблица " + result["таблица"]
+                    end(item, start, "Готово", findings["вывод"])
+                    return findings
+                # A new CSV can feed the next table operation. For a scalar the
+                # worker's next step is interpretation, not recomputing the same input.
+                if args.get("next") == "explain" or not result.get("таблица"):
+                    api = {"report": REPORT}
             elif op in ("table", "profile", "calculate"):
                 finish_table = op == "table" and args.pop("next", "") == "finish"
                 base = tables.choose_source(sheets, work, args)

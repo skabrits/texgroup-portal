@@ -1,7 +1,7 @@
 import json
 from dataclasses import dataclass
 from .permissions import (ACTION_KIND, ENDPOINT, READ, RESOURCE_KINDS, DECISIONS, FINANCE, INTEGRATE, LIFECYCLE, LIMIT, ORGANIZE,
-                          KEY_MANAGER, PERSONAL, SELF_SERVICE, STOCK, WORK)
+                          KEY_MANAGER, PERSONAL, ROSTER_READER, SELF_SERVICE, STOCK, WORK)
 from .config import cfg, source_limits, source_operations
 from .db import require
 from . import workspace
@@ -42,6 +42,11 @@ class Actor:
     @property
     def stock(self):
         return self.chief or cfg().auth.stock_group in self.groups
+
+    @property
+    def roster_reader(self):
+        return (self.human and self.channel == "web" and self.scope is None
+                and (self.chief or ROSTER_READER in self.groups))
 
     @property
     def key_manager(self):

@@ -71,6 +71,9 @@ class RoomKeys(PortalFixture):
         self.post("grant",dict(extra,ends=self.day),422)
         later = self.post("grant",extra).json()["created"]
         self.assertEqual(self.get("sound","room-keys")["grants"][0]["status"],"upcoming")
+        roster = {row["email"]: row["rooms"] for row in self.get("chief", "forms/roster")["people"]}
+        self.assertCountEqual(roster["rookie@example.org"], [self.get("chief","rooms/"+k)["title"] for k in ("hall","store")])
+        self.assertEqual(roster["sound@example.org"], [])
         body = {"grants":ids, "day":self.day, "recipient":"Вахта"}
         self.post("preview",dict(body,grants=ids+later),409)
         self.post("preview",dict(body,day=self.tomorrow),409)
@@ -92,6 +95,8 @@ class RoomKeys(PortalFixture):
         self.post("revoke",version,409)
         self.post("document",confirmed,409)
         self.post("revoke",dict(version,revision=2))
+        rookie, = [row for row in self.get("chief", "forms/roster")["people"] if row["email"] == "rookie@example.org"]
+        self.assertEqual(len(rookie["rooms"]), 1)
         self.post("preview",body,409)
         self.assertEqual(len(self.get("rookie","room-keys")["grants"]),1)
         with transaction() as s:

@@ -33,3 +33,100 @@
   .wf-sheet table.wf-headed:has(tr:nth-child(2)) td{border:0;border-bottom:1px solid var(--line);padding:.5rem .2rem}
   .wf-sheet table.wf-headed:has(tr:nth-child(2)) td::before{display:block;content:attr(data-column);font-size:.83rem;color:var(--muted);font-weight:600}
 }
+
+.roster-tools {
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:.65rem;
+  max-width:100%;
+}
+.roster-tools input {width:min(18rem,100%);flex:1 1 15rem}
+.roster-tools select {width:auto;min-width:0;max-width:13rem;flex:1 1 9rem;text-overflow:ellipsis}
+.roster-list {
+  overflow:auto;
+  max-width:100%;
+  max-height:max(18rem,calc(100dvh - 15rem));
+  background:var(--white);
+  border:1px solid var(--line);
+  border-radius:var(--r);
+  box-shadow:var(--shadow);
+}
+.roster-list table {
+  width:100%;
+  min-width:62rem;
+  table-layout:fixed;
+  border-spacing:0;
+  text-align:left;
+  font-size:.86rem;
+  line-height:1.45;
+}
+.roster-list :is(th,td) {
+  padding:.72rem .58rem;
+  vertical-align:top;
+  overflow-wrap:anywhere;
+  border-bottom:1px solid var(--line);
+}
+.roster-list tbody tr:last-child > * {border-bottom:0}
+.roster-list th {position:sticky;background:var(--white);z-index:1}
+.roster-list thead th {
+  top:0;
+  z-index:2;
+  background:var(--paper);
+  font-size:.8rem;
+  white-space:normal;
+}
+.roster-list th:first-child {left:0;width:13%;border-right:1px solid var(--line)}
+.roster-list thead th:first-child {z-index:3}
+.roster-list th:nth-child(2) {width:16%}
+.roster-list th:nth-child(3) {width:10.5%}
+.roster-list th:nth-child(4) {width:12%}
+.roster-list th:nth-child(5) {width:12%}
+.roster-list th:nth-child(6) {width:14%}
+.roster-list th:nth-child(7) {width:11.5%}
+.roster-list tbody tr:is(:hover,:focus-within) > * {background:var(--paper)}
+.roster-list a {color:var(--teal);text-decoration:none}
+.roster-list a:hover {text-decoration:underline}
+.roster-list a[href^="tel:"] {font-variant-numeric:tabular-nums}
+.roster-name {display:flex;align-items:flex-start;flex-direction:column;gap:.25rem}
+.btn.roster-edit {
+  gap:.22rem;
+  padding-inline:0;
+  max-width:100%;
+  font-size:.78rem;
+  border:0;
+  white-space:nowrap
+}
+.roster-edit .ico {width:14px;height:14px}
+.dialog:has(.bio-actions) .modal-head h2 {overflow-wrap:anywhere;max-height:3.8em;overflow:auto}
+.modal-body:has(.bio-actions) {scroll-padding-bottom:5rem}
+.modal-body:has(.bio-actions) :is(.wf-field,.wf-hint) {overflow-wrap:anywhere}
+.bio-actions {
+  position:sticky;
+  bottom:-1.15rem;
+  padding:.8rem 0 .4rem;
+  background:var(--paper);
+  border-top:1px solid var(--line)
+}
+.bio-actions [role=status] {flex:1 1 12rem;color:var(--ink)}
+.bio-actions [role=status]:empty {display:none}
+.roster-blank {color:var(--muted)}
+.roster-keys,.roster-keys dd {margin:0;line-height:1.35}
+.roster-keys dt {font-size:.73rem;font-weight:600;color:var(--muted)}
+.roster-keys dd + dt {margin-top:.26rem}
+@media (max-width:760px) {
+  .roster-tools :is(input,select) {font-size:1rem;max-width:100%}
+  .roster-tools input {flex-basis:100%}
+  .roster-list {max-height:none;overflow:visible}
+  .roster-list table {min-width:0}
+  .roster-list thead {position:absolute;clip-path:inset(50%);height:1px;width:1px;overflow:hidden}
+  .roster-list :is(table,tbody,tr) {display:block}
+  .roster-list tbody tr {padding:.25rem .85rem .7rem}
+  .roster-list tbody tr + tr {border-top:1px solid var(--line)}
+  .roster-list tbody th:first-child {display:block;position:static;width:auto;font-size:1rem;padding:.6rem 0;border:0}
+  .roster-name {flex-direction:row;align-items:center;justify-content:space-between;gap:.6rem}
+  .btn.roster-edit {flex-shrink:0;min-height:38px;font-size:.86rem}
+  .bio-actions {bottom:-.8rem;padding-bottom:.8rem}
+  .roster-list tbody td {display:grid;grid-template-columns:35% 1fr;gap:.6rem;padding:.23rem 0;border:0}
+  .roster-list tbody td::before {content:attr(data-label);color:var(--muted)}
+}

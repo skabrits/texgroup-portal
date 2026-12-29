@@ -67,7 +67,10 @@ function decision(card, plan, hide, auto, permit, edit, verify, refine) {
     async function submit(decision, automatic = false) {
         const start = auto.version();
         const body = {token:plan.token, decision};
-        if (auto.thread?.()) body.dialog = auto.thread();
+        if (auto.thread?.()) {
+            body.dialog = auto.thread();
+            body.dialog_revision = auto.revision?.();
+        }
         if (automatic) body.permit = permit;
         else if (decision === "approve") {
             try { body.allow = choice.read(); }
@@ -78,6 +81,7 @@ function decision(card, plan, hide, auto, permit, edit, verify, refine) {
         error.replaceChildren();
         try {
             const result = await api(root + "decision", {method:"POST", body});
+            if (body.dialog === auto.thread?.() && result.dialog_revision) auto.record?.(result.dialog_revision);
             auto.accepted(result, body.permit, start);
             card.replaceChildren(resultCard(result, hide));
             if (result.next_step) card.append(hint(result.next_step),

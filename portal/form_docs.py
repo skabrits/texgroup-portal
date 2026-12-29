@@ -16,6 +16,8 @@ from .db import Problem, digest, now, pack, require, transaction, uid
 
 router = APIRouter(prefix="/api/v1/forms", tags=["Документы и подписи"])
 KEY_LIST = "roomkeyslistv1"
+MAX_FIELDS = 97
+WORKPLACE = "Место работы"
 DEFAULT = {"fio": "ФИО", "role": "Должность", "course": "Курс", "direction": "Направление",
            "phone": "Мобильный телефон", "workphone": "Служебный телефон", "note": "Примечание"}
 Label = Annotated[str, Field(min_length=1, max_length=160, pattern=r"^[^\x00-\x1f\u202a-\u202e]+$")]
@@ -52,10 +54,13 @@ class Vault(Strict):
     data: str = Field(max_length=365000)
 
 
-class Bio(Strict):
-    migrated_vault: Vault | None = None
+class BioFields(Strict):
     revision: int = Field(ge=0)
-    values: dict[Key, BioValue] = Field(max_length=96)
+    values: dict[Key, BioValue] = Field(max_length=MAX_FIELDS)
+
+
+class Bio(BioFields):
+    migrated_vault: Vault | None = None
 
 
 class Document(Strict):
@@ -100,8 +105,23 @@ def visitor(s, request, write=False, *, admin=False):
     return a
 
 
+def workplace_code(labels):
+    # Older installations could already have this field under a custom code.
+    for code, label in labels.items():
+        if " ".join(label.casefold().split()) == WORKPLACE.casefold():
+            return code
+    code = "workplace"
+    suffix = 2
+    while code in labels:
+        code = f"workplace_{suffix}"
+        suffix += 1
+    return code
+
+
 def categories(s):
-    return {**DEFAULT, **{v["code"]: v["label"] for v in s.rows("SELECT code,label FROM personal_fields ORDER BY label")}}
+    labels = {**DEFAULT, **{v["code"]: v["label"] for v in s.rows("SELECT code,label FROM personal_fields ORDER BY label")}}
+    labels.setdefault(workplace_code(labels), WORKPLACE)
+    return labels
 
 
 def personal_session(a):
@@ -117,10 +137,26 @@ def bio_visitor(s, request, *, team=False, write=False):
 
 
 def bio_for(s, account):
-    row = s.one("SELECT revision,fields_json FROM personal_bios WHERE account=?", (account,))
+    row = s.one("SELECT revision,fields_json FROM participant_bios WHERE account=?", (account,))
     if not row:
         return {"revision": 0, "values": {}}
     return {"revision": row["revision"], "values": json.loads(row["fields_json"])}
+
+
+def store_bio(s, actor, account, body, *, team=False):
+    require(set(body.values) <= categories(s).keys() and "signature" not in body.values,
+            "Проверьте список полей анкеты")
+    current = bio_for(s, account)
+    require(current["revision"] == body.revision, "Анкета изменилась. Откройте её заново", 409)
+    fields = current["values"] | body.values if team else body.values
+    values = {k: v for k, v in fields.items() if v}
+    revision = body.revision + 1
+    table = "pending_bios" if account.startswith("iam-") else "personal_bios"
+    s.run(f"""INSERT INTO {table}(account,revision,fields_json) VALUES(?,?,?)
+              ON CONFLICT(account) DO UPDATE SET revision=excluded.revision,fields_json=excluded.fields_json""",
+          (account, revision, pack(values)))
+    s.audit(actor.id, "forms.bio.team" if team else "forms.bio", account, {"revision": revision})
+    return {"revision": revision, "values": values}
 
 
 @router.get("/bio")
@@ -137,21 +173,12 @@ def my_bio(request: Request):
 def save_bio(request: Request, body: Bio):
     with transaction() as s:
         a = bio_visitor(s, request, write=True)
-        require(set(body.values) <= categories(s).keys() and "signature" not in body.values,
-                "Проверьте список полей анкеты")
-        current = bio_for(s, a.id)
-        require(current["revision"] == body.revision, "Анкета изменилась. Откройте её заново", 409)
+        result = store_bio(s, a, a.id, body)
         if body.migrated_vault is not None:
             require(member(a) and body.migrated_vault.layout == 2 and body.migrated_vault.revision > 0,
                     "Перенос доступен владельцу прежнего профиля с доступом к документам", 403)
             store_vault(s, a.id, body.migrated_vault)
-        values = {k: v for k, v in body.values.items() if v}
-        revision = body.revision + 1
-        s.run("""INSERT INTO personal_bios(account,revision,fields_json) VALUES(?,?,?)
-                 ON CONFLICT(account) DO UPDATE SET revision=excluded.revision,fields_json=excluded.fields_json""",
-              (a.id, revision, pack(values)))
-        s.audit(a.id, "forms.bio", a.id, {"revision": revision})
-        return {"revision": revision, "values": values}
+        return result
 
 
 @router.get("/bio/team")
@@ -159,21 +186,38 @@ def team_bios(request: Request):
     with transaction() as s:
         bio_visitor(s, request, team=True)
         people = participants.directory(s)
-        filled = {row["account"] for row in s.rows("SELECT account FROM personal_bios WHERE fields_json<>'{}'")}
+        filled = {row["account"] for row in s.rows("SELECT account FROM participant_bios WHERE fields_json<>'{}'")}
         return {"labels": categories(s), "people": [
             {"id": ident, "name": name, "filled": ident in filled}
             for ident, name in participants.labels(people).items()]}
 
 
-@router.get("/bio/team/{ident}")
+def bio_target(s, ident):
+    people = participants.directory(s)
+    person = people.get(ident)
+    if not person and ident.startswith("iam-"):
+        # The participant may have logged in since the editor was opened.
+        person = next((p for p in people.values() if p.iam_ref == ident), None)
+    require(person, "Анкета недоступна", 404)
+    return person.id
+
+
+@router.get("/bio/team/{ident}", summary="Анкета Bio участника и её ревизия")
 def participant_bio(request: Request, ident: str):
     with transaction() as s:
         a = bio_visitor(s, request, team=True)
-        person = participants.directory(s).get(ident)
-        require(person and person.account, "Анкета недоступна", 404)
-        info = bio_for(s, person.account)
-        s.audit(a.id, "forms.bio.read", person.account, {"revision": info["revision"]})
+        target = bio_target(s, ident)
+        info = bio_for(s, target)
+        s.audit(a.id, "forms.bio.read", target, {"revision": info["revision"]})
         return info
+
+
+@router.post("/bio/team/{ident}", summary="Заполнить или исправить поля Bio участника от имени главы техгруппы")
+def save_participant_bio(request: Request, ident: str, body: BioFields):
+    """Передайте текущую revision и изменённые поля values. Пустая строка очищает поле."""
+    with transaction() as s:
+        a = bio_visitor(s, request, team=True, write=True)
+        return store_bio(s, a, bio_target(s, ident), body, team=True)
 
 
 def templates(s):
@@ -202,7 +246,7 @@ def add_field(request: Request, field: Category):
         require(field.code not in {*labels, "signature", "constructor", "prototype", "then"} and
                 field.label.casefold() not in {v.casefold() for v in [*labels.values(), "Подпись"]},
                 "Имя или код заняты", 409)
-        require(len(labels) < 96, "Доступно до 96 категорий")
+        require(len(labels) < MAX_FIELDS, f"Доступно до {MAX_FIELDS} категорий")
         s.run("INSERT INTO personal_fields VALUES (?,?)", (field.code, field.label))
         s.audit(a.id, "forms.category", field.code)
         return categories(s)

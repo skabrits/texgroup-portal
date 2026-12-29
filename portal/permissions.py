@@ -85,6 +85,7 @@ GUIDE_EDITOR = "portal:guide-editor"
 DEV_READER = "portal:dev-reader"
 DEV_EDITOR = "portal:dev-editor"
 KEY_MANAGER = "portal:room-keys"
+ROSTER_READER = "portal:roster-reader"
 KEY_OPERATIONS = {"room.keys": "Вести допуски к ключам и готовить списки для вахты"}
 WIKI_OPERATIONS = {
     "wiki.guide.create": "Создавать инструкции для пользователей",

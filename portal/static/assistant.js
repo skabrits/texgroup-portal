@@ -1,13 +1,15 @@
 import {connections, links as appLinks, cancellation} from "./assistant-apps.js";
 import {dialogApproval} from "./assistant-approval.js";
-import {session, h, api, act, nav, icon, labels, modal, notice} from "./ui.js";
+import {session, h, api, act, nav, icon, labels, modal, notice, asyncButton} from "./ui.js";
+import {drivePicker} from "./drive.js";
+import {showDialogs, pastTurn, questionBubble, quoteSelection, choicesFor} from "./assistant-history.js";
 import {topics} from "./wiki.js";
 import {passiveText} from "./markdown.js";
 import {openSuggestion} from "./forms.js";
 import {inviteCard, taskDraft, inventoryDraft, results, recordLink, proposal, outline} from "./assistant-actions.js";
 
 const titles = {...labels.kinds, drive:"Диск", support:"Техподдержка", board:"Канбан", calendar:"Календарь", timeline:"Таймлайн",
-    desk:"Рабочий стол", guide:"Инструкции", profile:"Профиль", iam:"Центр доступа"};
+    desk:"Рабочий стол", guide:"Инструкции", profile:"Профиль", iam:"Центр доступа", roster:"Состав"};
 const iamTabs = {pending:"Приглашения", people:"Участники", groups:"Группы", applications:"Приложения"};
 const messages = {
     connection:"Подключение приложения", external_review:"Нужно подтверждение", web_pause:"Пауза между запросами",
@@ -145,6 +147,10 @@ function panel(allowed) {
     const caps = session.me.agent;
     const agent = !!caps?.sections;
     const longContext = agent && session.me.agent_context;
+    const canSave = longContext && caps.attach && session.me.drive?.includes("drive.write");
+    const savedKey = "agent.dialog." + session.me.id;
+    let revision, draftFile, storedFile, quoted, choices, resuming = false;
+    let restoring = false;
     const questionLimit = longContext ? 8192 : 1600;
     const canUseTools = caps?.propose && caps?.lookup;
     const modes = caps?.modes || {};
@@ -163,6 +169,15 @@ function panel(allowed) {
     const attach = act("Файл", () => file.click(), "small subtle", "file");
     attach.title = "Документ, таблица или изображение до 8 МиБ";
     const chip = h("div", {class:"agent-attachment"});
+    const quoteChip = h("div", {class:"agent-attachment agent-quote-chip"});
+    const picker = longContext && caps.attach && drivePicker((_, row) => {
+        if (active || restoring) return;
+        file.value = "";
+        draftFile = row;
+        cancelEdit();
+        showFile();
+        input.focus();
+    }, true);
     const editingChip = h("div", {class:"agent-attachment"});
     function explain() {
         modal("Возможности и права", h("div", {class:"agent-manual"},
@@ -171,13 +186,18 @@ function panel(allowed) {
             h("h3", {}, "От имени · ", session.me.name),
             caps.policy.map(text => h("p", {}, text))));
     }
-    const form = h("form", {class:"agent-compose"}, chip, editingChip, input,
-        h("div", {class:"agent-tools"}, caps?.attach && attach, file, stop, send));
-    const title = h("div", {class:"agent-title"}, icon("chat"), h("strong", {}, "Помощник"),
+    const form = h("form", {class:"agent-compose"}, chip, editingChip, quoteChip, input,
+        h("div", {class:"agent-tools"}, caps?.attach && attach, picker, file, stop, send));
+    const archive = longContext && asyncButton("История", async () => {
+        if (!active && !restoring) await showDialogs(thread, reopen, clear);
+    }, "small subtle");
+    const title = h("div", {class:"agent-title"}, icon("chat"), h("strong", {}, "Помощник"), archive,
         act("Новый диалог", clear, "small subtle"), act("", hide, "icon", "x"));
     title.lastChild.setAttribute("aria-label", "Закрыть помощника");
     const auto = dialogApproval();
     auto.thread = () => thread;
+    auto.revision = () => revision;
+    auto.record = next => { revision = next; };
     window.addEventListener("pagehide", auto.clear);
     drawer.append(title, auto.bar);
     if (agent) drawer.append(h("div", {class:"agent-row agent-guide"},
@@ -186,6 +206,17 @@ function panel(allowed) {
         act("Мои права", explain, "small subtle", "help")));
     drawer.append(history, form);
     document.body.append(drawer);
+    const removeSelection = longContext && quoteSelection(history, setQuote);
+    function setQuote(target) {
+        if (target && (active || restoring)) return;
+        quoted = target;
+        quoteChip.replaceChildren();
+        if (!target) return;
+        const close = act("", () => setQuote(null), "icon", "x");
+        close.setAttribute("aria-label","Убрать цитату");
+        quoteChip.append(h("blockquote", {}, target.фрагмент),close);
+        input.focus();
+    }
     function bottom() { history.scrollTop = history.scrollHeight; }
     function hide() {
         drawer.hidden = true;
@@ -197,25 +228,39 @@ function panel(allowed) {
         opener = button;
         drawer.hidden = false;
         document.body.classList.add("with-assistant");
-        if (!history.childElementCount) start();
+        if (!history.childElementCount && !restoring) {
+            let id;
+            try { if (longContext) id = sessionStorage.getItem(savedKey); } catch {}
+            if (id) reopen(id).catch(error => {
+                if (!drawer.isConnected) return;
+                start();
+                notice(error.message);
+            });
+            else start();
+        }
         input.focus();
         bottom();
     }
     function showFile() {
-        const name = file.files[0]?.name || currentFile;
+        const name = file.files[0]?.name || draftFile?.name || currentFile;
+        const saved = !file.files[0] && (draftFile || storedFile);
         chip.replaceChildren();
         if (!name) return;
-        chip.append(icon("file"), h("span", {title:name}, name),
-            act("Убрать", () => {
-                if (active) return;
-                if (file.files[0]) file.value = "";
-                else {
-                    currentFile = "";
-                    removed = true;
-                }
-                cancelEdit();
-                showFile();
-            }, "small subtle"));
+        const label = saved ? h("a", {href:"#/drive/" + saved.id, title:"Открыть на Диске"}, name) : name;
+        chip.append(icon("file"), h("span", {title:name}, label));
+        if (saved) chip.append(h("small", {}, "На Диске"));
+        chip.append(act("Убрать", () => {
+            if (active) return;
+            if (file.files[0]) file.value = "";
+            else if (draftFile) draftFile = null;
+            else {
+                storedFile = null;
+                currentFile = "";
+                removed = true;
+            }
+            cancelEdit();
+            showFile();
+        }, "small subtle"));
     }
     function cancelEdit() {
         currentDraft = null;
@@ -227,23 +272,107 @@ function panel(allowed) {
         editingChip.replaceChildren(h("span", {}, "Правки к предложению"), act("Отменить", cancelEdit, "small"));
         input.focus();
     }
-    function forget() {
-        if (thread) api("/api/v1/agent/forget", {method:"POST",body:{dialog:thread}}).catch(() => {});
-        thread = "";
-        currentFile = file.value = "";
-        lastProposal = null;
+    function remember(data) {
+        thread = data.dialog;
+        revision = data.dialog_revision;
+        currentFile = data.file_name || "";
+        storedFile = data.drive_file;
+        draftFile = null;
+        file.value = "";
         removed = false;
+        try { sessionStorage.setItem(savedKey, thread); } catch {}
         showFile();
         cancelEdit();
     }
-    function clear() {
+    function resetView() {
         active?.abort();
-        forget();
         auto.clear();
-        input.value = "";
+        thread = currentFile = file.value = input.value = "";
+        lastProposal = draftFile = storedFile = choices = revision = null;
+        resuming = removed = false;
+        setQuote(null);
+        showFile();
+        cancelEdit();
         history.replaceChildren();
+        if (picker) picker.lastElementChild.hidden = true;
+        try { sessionStorage.removeItem(savedKey); } catch {}
+    }
+    function clear() {
+        if (restoring) return;
+        resetView();
         start();
         input.focus();
+    }
+    function latest(data, cards) {
+        choices?.box.remove();
+        choices = null;
+        history.querySelector(".agent-paused")?.remove();
+        if (data.resolved?.length) cards.prepend(h("div", {class:"agent-note"}, data.resolved.join(" · ")));
+        if (data.pending || data.state === "clarify") {
+            choices = choicesFor(data.unresolved, data.options, option => {
+                if (active || restoring) return;
+                if (!input.value.trim()) {
+                    input.value = option;
+                    sendTurn();
+                } else {
+                    input.setRangeText(option, input.selectionStart, input.selectionEnd, "end");
+                    input.focus();
+                }
+            });
+            cards.append(choices.box);
+        }
+        if (data.paused) {
+            const resume = act("Продолжить поручение", () => {
+                if (active || restoring) return;
+                resuming = true;
+                const question = h("div", {class:"agent-paused"}, h("strong", {}, "Ваш ответ на уточнение"),
+                    h("p", {}, data.paused.question));
+                latest({...data.paused, state:"clarify"}, question);
+                cards.append(question);
+                bottom();
+                input.focus();
+            }, "small");
+            cards.append(h("div", {class:"agent-paused"}, h("p", {}, data.paused.question), resume));
+        }
+    }
+    async function reopen(id) {
+        if (active || restoring) return;
+        restoring = true;
+        send.disabled = true;
+        try {
+            const data = await api("/api/v1/agent/dialogs/" + encodeURIComponent(id));
+            if (!drawer.isConnected) return;
+            resetView();
+            remember(data);
+            history.append(...data.messages.flatMap(pastTurn));
+            const cards = h("div", {class:"agent-cards"});
+            for (const draft of data.reviews) {
+                if (draft.spec.tool === "inventory" && canImport) {
+                    const verify = draft.audit_ref ? () => sendTurn(draft.audit_ref) : null;
+                    cards.append(inventoryDraft(draft,hide,auto,canUseTools ? refine : null,verify));
+                } else if (draft.spec.tool === "blueprint") {
+                    cards.append(outline(draft.spec,hide,refine));
+                } else {
+                    cards.append(proposal(draft,hide,auto,refine));
+                }
+                lastProposal = cards;
+            }
+            if (data.invitation?.state === "invite") {
+                cards.append(await inviteCard(data.invitation,hide,auto));
+            } else if (data.invitation) {
+                cards.append(h("p", {}, data.invitation.answer));
+            }
+            for (const item of data.artifacts) {
+                cards.append(act("Скачать " + item.name, () => downloadTable(item), "small subtle", "file"));
+            }
+            if (data.detail) cards.append(h("p", {class:"agent-note"}, data.detail));
+            latest(data,cards);
+            history.append(cards);
+            bottom();
+        } finally {
+            restoring = false;
+            send.disabled = false;
+        }
     }
     function start() {
         const choices = h("div", {class:"agent-choices"});
@@ -281,6 +410,7 @@ function panel(allowed) {
             chip.append(h("span", {role:"alert"}, "Выберите непустой файл до 8 МиБ."));
             return;
         }
+        draftFile = null;
         cancelEdit();
         showFile();
         input.focus();
@@ -319,19 +449,20 @@ function panel(allowed) {
         return panel;
     }
     async function sendTurn(audit = "", search = null) {
-        if (active) return;
+        if (active || restoring) return;
         const {page, id} = origin();
-        if (search && (file.files[0] || currentDraft || removed || !thread)) {
+        if (search && (file.files[0] || draftFile || currentDraft || removed || !thread)) {
             notice("Сначала завершите правки или уберите новое вложение.", "search");
             return;
         }
-        if (audit && (file.files[0] || currentDraft || removed || !thread)) {
+        if (audit && (file.files[0] || draftFile || currentDraft || removed || !thread)) {
             notice(!thread || removed ? "Для проверки нужна исходная таблица в этом диалоге." :
                 "Сначала завершите правки или уберите новый файл.", "audit");
             input.focus();
             return;
         }
-        const chosen = file.files[0];
+        const chosen = file.files[0] || draftFile;
+        const selection = !search && !audit ? quoted : null;
         const question = search ? search.query : audit ? "Перепроверь предложенную партию по исходной таблице." : input.value.trim() || (chosen ? "Кратко опиши файл" : "");
         if (!question) { input.focus(); return; }
         const controller = new AbortController();
@@ -342,7 +473,20 @@ function panel(allowed) {
         if (agent) {
             if (longContext) {
                 query.mode = "chat";
-                if (thread) query.dialog = thread;
+                if (thread) {
+                    query.dialog = thread;
+                    query.dialog_revision = revision;
+                }
+                if (selection) {
+                    query.reply_to = selection.сообщение;
+                    query.quote = selection.фрагмент;
+                    query.quote_occurrence = selection.вхождение;
+                }
+                if (!chosen && !removed && !audit && !search && !editing) {
+                    if (resuming) query.resume = true;
+                    const indices = choices?.selected();
+                    if (indices?.length) query.apply_to = [0, ...indices];
+                }
                 if (removed) query.detach = true;
                 if (editing?.spec.tool === "inventory") query.revision = editing.spec;
                 else if (editing) query.prior = JSON.stringify(editing.spec).slice(0,12000);
@@ -363,7 +507,7 @@ function panel(allowed) {
             }
             body = new FormData();
             body.append("query", JSON.stringify(query));
-            if (chosen) body.append("file", chosen);
+            if (chosen && !draftFile && !canSave) body.append("file", chosen);
         }
         history.querySelector(".agent-intro")?.remove();
         const status = h("strong", {role:"status"}, "Ищу ответ…");
@@ -377,7 +521,11 @@ function panel(allowed) {
             note, team, answer, cards, citations);
         const pendingSearch = history.querySelector(".agent-web-review");
         if (pendingSearch) closeSearchProposal(pendingSearch, search ? "Запрос подтверждён" : "Предложение закрыто");
-        history.append(h("div", {class:"agent-question"}, search?.page ? "Страница [" + search.page + "] · " + question : search ? "Искать · " + question : question, chosen && h("small", {}, chosen.name)), turn);
+        history.append(questionBubble(search?.page ? "Страница [" + search.page + "] · " + question :
+            search ? "Искать · " + question : question, chosen?.name, selection), turn);
+        if (selection) setQuote(null);
+        if (picker) picker.lastElementChild.hidden = true;
+        if (archive) archive.disabled = true;
         send.hidden = true;
         stop.hidden = false;
         if (!audit && !search) input.value = "";
@@ -419,24 +567,45 @@ function panel(allowed) {
             }
         }
         try {
+            if (chosen && (draftFile || canSave)) {
+                if (!draftFile) {
+                    status.textContent = "Сохраняю на Диске…";
+                    const upload = new FormData();
+                    upload.append("file",chosen);
+                    const saved = await api("/api/v1/agent/attachments", {
+                        method:"POST", signal:controller.signal, body:upload
+                    });
+                    if (controller.signal.aborted) return;
+                    draftFile = saved;
+                    file.value = "";
+                    showFile();
+                    last = Date.now();
+                }
+                query.attachment = {id:draftFile.id, version:draftFile.version};
+                body.set("query",JSON.stringify(query));
+                status.textContent = "Ищу ответ…";
+            }
             const result = await api(agent ? "/api/v1/agent/ask" : "/api/v1/help/ask",
                 {method:"POST", signal:controller.signal, onUpdate:update, body});
             if (result) update(result);
             if (!final || controller.signal.aborted) throw Error();
             status.textContent = final.detail || messages[final.state] || "Ответ получен";
             if (final.dialog) {
-                thread = final.dialog;
-                if (chosen) currentFile = chosen.name;
-                if (final.opened_file) currentFile = final.opened_file;
-                if (!final.has_file) currentFile = "";
-                file.value = "";
-                removed = false;
-                cancelEdit();
-                showFile();
+                remember(final);
+                resuming = false;
+                if (final.message_id && final.answer && !final.application_result) {
+                    answer.dataset.message = final.message_id;
+                    answer.tabIndex = -1;
+                }
+                latest(final,cards);
             } else if (!longContext) file.value = "";
             if (final.state === "changed") {
                 auto.clear();
-                if (final.access_changed) forget();
+                if (final.access_changed) {
+                    clear();
+                    notice(final.detail);
+                }
+                if (turn.isConnected && !input.value && !audit && !search) input.value = question;
                 team.replaceChildren();
                 citations.replaceChildren();
                 answer.replaceChildren();
@@ -504,12 +673,7 @@ function panel(allowed) {
             }
             if (final.state==="clarify") {
                 status.textContent="Нужно уточнение";
-                for (const option of final.options || []) {
-                    cards.append(act(option, () => {
-                        input.value = option;
-                        input.focus();
-                    }, "small"));
-                }
+                if (!final.dialog) latest(final,cards);
                 input.focus();
             }
             if (final.state === "inventory" && canImport) {
@@ -564,8 +728,17 @@ function panel(allowed) {
                 team.replaceChildren();
                 citations.replaceChildren();
                 cards.replaceChildren();
-                forget();
+                auto.clear();
+                if (error.status === 409 && thread) {
+                    cards.append(asyncButton("Обновить диалог", async () => {
+                        const text = input.value;
+                        await reopen(thread);
+                        input.value = text;
+                        input.focus();
+                    }, "small"));
+                }
             }
+            if (turn.isConnected && !input.value && !audit && !search) input.value = question;
             if (timedOut) status.textContent = "Истекло время ожидания. Попробуйте ещё раз.";
             else if (controller.signal.aborted) status.textContent = "Запрос остановлен";
             else status.textContent = error.status ? error.message : "Связь прервалась. Повторите запрос.";
@@ -573,6 +746,8 @@ function panel(allowed) {
             clearInterval(timer);
             elapsed.remove();
             active = null;
+            if (!final?.dialog && !final?.access_changed && turn.isConnected && selection) setQuote(selection);
+            if (archive) archive.disabled = false;
             attach.disabled = false;
             if (chip.lastElementChild) chip.lastElementChild.disabled = false;
             stop.hidden = true;
@@ -584,7 +759,7 @@ function panel(allowed) {
         window.removeEventListener("pagehide", auto.clear);
         active?.abort();
         document.removeEventListener("keydown", keydown);
-        forget();
+        if (removeSelection) removeSelection();
         document.body.classList.remove("with-assistant");
         drawer.remove();
     }};

@@ -16,9 +16,9 @@ from starlette.concurrency import run_in_threadpool
 from . import agent_tools as tools, assistant, dialog_memory, iam, inventory_csv, wiki, workspace, planning, web_search
 from .access import present, readable
 from .agent_tools import capabilities
-from . import personal_apps
+from . import personal_apps, drive
 from .config import enabled
-from .db import Problem, pack, require, transaction
+from .db import Problem, join_request, pack, require, transaction
 
 router = APIRouter()
 router.include_router(tools.router)
@@ -39,11 +39,17 @@ PAGES = {
     "equipment": r"оборуд|склад|инвентар", "bookings": r"выдач|брон", "rooms": r"помещен|зал",
     "requests": r"заяв", "documents": r"документ", "profile": r"профил", "guide": r"инструкц|справ",
     "messages": r"переписк", "iam": r"центр\w* доступа|iam|приглашен", "purchases": r"закуп",
-    "compensations": r"компенсац",
+    "compensations": r"компенсац", "roster": r"\bсостав(?:а|е|у)?\b",
 }
 FILE_TYPES = {".txt", ".md", ".csv", ".docx", ".pdf", ".jpg", ".jpeg", ".png", ".webp"}
 MAX_BYTES = 8 * 1024**2
 ERRORS = (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError, TimeoutError)
+
+
+class Attachment(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: str = Field(pattern=r"^[a-z0-9]{20}$")
+    version: int = Field(ge=1)
 
 
 class Query(BaseModel):
@@ -53,6 +59,13 @@ class Query(BaseModel):
     topic: str = Field(default="", pattern=r"^[a-z0-9-]{0,80}$")
     dialog: str = Field(default="", pattern=r"^[A-Za-z0-9_-]{32}$")
     detach: bool = False
+    attachment: Attachment | None = None
+    dialog_revision: int | None = Field(default=None, ge=1)
+    reply_to: int = Field(default=0, ge=0)
+    apply_to: list[int] = Field(default_factory=list, max_length=100)
+    resume: bool = False
+    quote: str = Field(default="", max_length=3000)
+    quote_occurrence: int = Field(default=0, ge=0)
     audit: str = Field(default="", pattern=r"^t[0-9]{1,12}$")
     web_page: int = Field(default=0, ge=0, le=5)
     web_part: int = Field(default=0, ge=0, le=64)
@@ -65,6 +78,138 @@ class Query(BaseModel):
     section: str = Field(default="", pattern=r"^[a-z]{0,20}$")
     record: str = Field(default="", max_length=80)
     mine: bool = False
+
+
+def quote_for(work, query, *, with_context=False):
+    require(0 < query.reply_to <= len(work.turns), "Сообщение недоступно в этом диалоге.", 409)
+    turn = work.turns[query.reply_to-1]
+    text = turn.get("ответ") or turn.get("сводка из интернета", "")
+    # A selection in the browser contains rendered text, with Markdown markup removed.
+    def visible(value):
+        return re.sub(r"[\s*_\x60#|~>\\\[\]–—-]", "", value)
+    fragment = visible(query.quote)
+    matches = list(re.finditer(re.escape(fragment), visible(text))) if fragment else []
+    require(query.quote_occurrence < len(matches), "Выберите текст внутри одного ответа помощника.", 422)
+    quote = {"сообщение":query.reply_to, "вопрос":turn.get("пользователь","")[:1000],
+             "фрагмент":query.quote, "вхождение":query.quote_occurrence,
+             "из интернета":bool(turn.get("сводка из интернета"))}
+    if with_context:
+        # Resolve repeated labels against their own line, even across Markdown spans.
+        match = matches[query.quote_occurrence]
+        positions = [i for i,ch in enumerate(text) if visible(ch)]
+        position = positions[match.start()]
+        end = positions[match.end()-1]+1
+        left = text.rfind("\n", 0, position) + 1
+        right = text.find("\n", end)
+        quote["строка ответа"] = text[max(left, position-400):min(right if right >= 0 else len(text), end+400)]
+        quote["контекст"] = text[max(0,position-650):end+650]
+    return quote
+
+
+def attach_drive(s, actor, work, attachment):
+    from . import knowledge
+    ref = {"kind":"drive", **attachment.model_dump()}
+    row = knowledge.verify_drive(s, actor, drive.entries(s,actor), ref)
+    require(row["kind"] == "file" and Path(row["name"]).suffix.lower() in FILE_TYPES | {".xlsx",".tsv"},
+            "Выберите документ, изображение или таблицу.")
+    require(0 < (row["bytes"] or 0) <= MAX_BYTES, "Выберите непустой файл до 8 МиБ", 413)
+    ref.update(title=row["name"], revision=row["revision"])
+    if work.origin != ref:
+        work.replace_file(row["name"], origin=ref)
+    if ref not in work.references:
+        work.references = [item for item in work.references if not (
+            item["kind"] == "drive" and item["id"] == ref["id"] and item["version"] == ref["version"])]
+        work.references.append(ref)
+
+
+def attach_upload(request, user, caps, selected, title, raw):
+    """Legacy multipart clients and users with attachment rights only."""
+    work = selected["work"]
+    if selected["can_store"]:
+        saved = drive.store_attachment(request, user, title, raw)
+        with transaction() as s:
+            actor = tools.principal(s,request,"attach",force=True)
+            require(user == actor.id and tools.turn_grants(actor) == caps, "Изменились права.", 409)
+            attach_drive(s, actor, work, Attachment(id=saved["id"],version=saved["version"]))
+    else:
+        work.replace_file(title, uploaded=True)
+    selected["raw"] = raw
+
+
+def dialog_info(work):
+    info = {"has_file":bool(work.file), "file_name":work.file, "dialog_revision":work.revision,
+            "message_id":len(work.turns)}
+    if work.pending:
+        info["unresolved"] = [raw[:120] for _,raw in work.pending.get("unresolved", [])]
+    if work.paused:
+        info["paused"] = {"question":work.paused.get("question") or work.paused["goal"],
+                          "options":work.paused.get("options", []),
+                          "unresolved":[raw[:120] for _,raw in work.paused.get("unresolved", [])]}
+    if work.origin and work.origin["kind"] == "drive":
+        info["drive_file"] = {k:work.origin[k] for k in ("id","version","revision")}
+    return info
+
+
+@router.post("/api/v1/agent/attachments", include_in_schema=False)
+async def upload_attachment(request: Request):
+    user = await run_in_threadpool(authenticated, request)
+    async with request.form(max_files=1, max_fields=0) as form:
+        file = form.get("file")
+        title = drive.clean_name(getattr(file,"filename","") or "")
+        require(Path(title).suffix.lower() in FILE_TYPES | {".xlsx",".tsv"},
+                "Выберите документ, изображение или таблицу.")
+        raw = await file.read(MAX_BYTES+1)
+        require(0 < len(raw) <= MAX_BYTES, "Выберите непустой файл до 8 МиБ", 413)
+    return await run_in_threadpool(drive.store_attachment, request, user, title, raw)
+
+
+@router.get("/api/v1/agent/dialogs", include_in_schema=False)
+def dialogs(request: Request):
+    with transaction() as s:
+        actor = tools.principal(s, request, force=True)
+        owner = tools.dialog_owner(request, actor.id, tools.turn_grants(actor))
+        return {"dialogs":dialog_memory.listing(s, owner)}
+
+
+@router.get("/api/v1/agent/dialogs/{handle}", include_in_schema=False)
+def reopen(request: Request, handle: str):
+    with transaction(threaded=True) as s, join_request(s):
+        actor = tools.principal(s, request, force=True)
+        caps = tools.turn_grants(actor)
+        work = dialog_memory.read(handle, tools.dialog_owner(request, actor.id, caps))
+        detail = ""
+        try:
+            check(request, actor.id, caps, work.pages, work.references, force=True)
+        except Problem as exc:
+            if exc.status not in (403,404,409) or not (work.pages or work.references):
+                raise
+            work = refresh_sources(request, actor.id, caps, handle, work)
+            detail = "Доступ или версия источника изменились. Сохранены ваши сообщения и квитанции."
+        messages = []
+        for n, turn in enumerate(work.turns, 1):
+            messages.append({"id":n, "question":turn.get("пользователь"), "quote":turn.get("цитата"),
+                "answer":turn.get("ответ") or turn.get("сводка из интернета",""),
+                "state":turn.get("состояние","model"), "receipt":turn.get("портал"),
+                "resolved":turn.get("принятые уточнения", []),
+                "file":turn.get("вложение"), "titles":turn.get("предложены задачи")})
+        pending = work.pending or {}
+        invitation = None
+        if pending.get("tool") == "invite" and pending.get("field") == "group" and caps["invite"]:
+            from . import agent_invites
+            # Rebuild recipients under today's IAM, without persisting preview tickets.
+            invitation = agent_invites.prepare(request, actor.id, caps, work.content.get("sheets", []),
+                                               work, pending["goal"], pending["args"])
+            if invitation.get("revision") == pending["revision"]:
+                invitation["groups"] = pending.get("picked", [])
+            elif invitation["state"] == "invite":
+                detail = "Состав IAM изменился. Проверьте получателей и выберите группы заново."
+        for review in work.reviews:
+            if review["spec"]["tool"] == "inventory":
+                inventory_csv.access(actor, caps)
+                review.update(inventory_csv.room_options(s, actor, inventory_csv.local_rooms(s, actor)))
+        return {"dialog":handle, **dialog_info(work), "messages":messages, "detail":detail,
+                "options":pending.get("options",[]), "pending":pending.get("question",""),
+                "reviews":work.reviews, "artifacts":list(work.tables.values()), "invitation":invitation}
 
 
 def wiki_sources(s, actor, query, *, focused=False):
@@ -86,8 +231,10 @@ def navigation(actor, page, *, direct=False):
         return {}
     if page == "drive" and not workspace.drive_permissions(actor):
         return {}
+    if page == "roster" and not actor.roster_reader:
+        return {}
     kind = {"support": "tasks", "board": "tasks", "timeline": "tasks", "calendar": "events"}.get(page, page)
-    if kind not in ("desk", "iam", "guide", "profile") and not actor.allows_kind(kind):
+    if kind not in ("desk", "iam", "guide", "profile", "roster") and not actor.allows_kind(kind):
         return {}
     if kind == "tasks" and not actor.team:
         return {}
@@ -115,7 +262,7 @@ def profile(actor):
     if caps.get("apps") and assistant.local_context():
         add("apps","Приложения","проверяет доступ через IAM. Для очереди и библиотеки Bambuddy нужен личный ключ. В Vaultwarden можно выбрать поля одной записи в браузере.")
     if caps.get("code") and assistant.local_context():
-        add("python","Вычисления","запускает Python в одноразовом контейнере без сети. Можно обработать таблицу и скачать результат CSV.")
+        add("python","Вычисления","программист запускает Python в одноразовом контейнере без сети. Можно обработать таблицу, текст или предыдущий CSV, проверить расчёт и скачать результат.")
     if caps["lookup"] and assistant.local_context():
         add("materials","Материалы","Поиск по содержимому доступных записей" +
             (", документов, вложений и Диска." if caps["attach"] else " и документов."))
@@ -281,7 +428,26 @@ def prepare(request, query, attached):
         if query.mode == "chat":
             require(assistant.local_context(), "Для диалога нужен локальный профиль Qwen.")
             owner = tools.dialog_owner(request, actor.id, caps)
-            work = dialog_memory.read(query.dialog,owner)
+            with join_request(s):
+                work = dialog_memory.read(query.dialog,owner)
+            require(query.dialog_revision is None or query.dialog_revision == work.revision,
+                    "В диалоге есть новые сообщения. Откройте его из истории.", 409)
+            require(bool(query.reply_to) == bool(query.quote), "Выберите фрагмент ответа.")
+            if query.reply_to:
+                quote_for(work, query)
+            if query.resume:
+                require(work.paused and not attached and not query.detach, "Нет приостановленного уточнения.",409)
+                work.pending, work.paused = work.paused, None
+            elif (work.paused and not work.pending and not attached and not query.detach and not query.reply_to
+                  and query.question in work.paused.get("options", [])):
+                work.pending, work.paused = work.paused, None
+            if query.apply_to:
+                choices = (work.pending or {}).get("unresolved", [])
+                require(query.dialog_revision and not attached and not query.detach and 0 in query.apply_to and
+                        all(0 <= n < len(choices) for n in query.apply_to), "Обновите уточнение.",409)
+                work.pending["apply_to"] = [choices[n][0] for n in query.apply_to]
+            if query.attachment:
+                attach_drive(s, actor, work, query.attachment)
             if query.web_confirm:
                 require(work.pending_web and work.pending_web["id"] == query.web_confirm,
                         "У этого запроса уже нет активного подтверждения.", 409)
@@ -291,7 +457,7 @@ def prepare(request, query, attached):
                 require(work.spec and work.spec.get("tool") == "inventory" and query.audit == work.draft_ref
                         and query.audit in work.tables and work.file,
                         "Предложение уже изменилось. Проверьте актуальный черновик.")
-            if query.detach:
+            if query.detach and not attached:
                 work.replace_file(None)
             if work.file:
                 require(caps["attach"], "Доступ к вложениям изменился",403)
@@ -303,7 +469,7 @@ def prepare(request, query, attached):
                 require(work.spec and work.spec.get("tool")=="inventory" and not attached, "Нет партии для правки")
                 work.spec = query.revision.model_dump()
                 work.draft_ref = ""
-            return actor.id, caps, {"tool":"chat","work":work}, []
+            return actor.id, caps, {"tool":"chat", "work":work, "can_store":"drive.write" in workspace.drive_permissions(actor)}, []
         selected = route(query, actor, attached)
         if selected["tool"] == "capabilities":
             selected["answer"] = describe(profile(actor), rights_first=selected["rights_first"])
@@ -372,6 +538,21 @@ def check(request, user, caps, sources, records=None, *, force=False):
         return actor
 
 
+def refresh_sources(request, user, caps, handle, work):
+    """Preserve a valid attachment when another record goes stale."""
+    check(request, user, caps, [], force=True)
+    keep = False
+    if work.origin:
+        try:
+            check(request, user, caps, [], [work.origin], force=True)
+            keep = True
+        except Problem as exc:
+            if exc.status not in (403,404,409):
+                raise
+    dialog_memory.refresh(handle, work.owner, work.revision, keep_origin=keep)
+    return dialog_memory.read(handle, work.owner)
+
+
 def rows_for(request, user, caps, selected):
     with transaction() as s:
         actor = tools.principal(s, request, "lookup", force=True)
@@ -395,6 +576,9 @@ def rows_for(request, user, caps, selected):
 async def call_service(job, attachment, progress, legacy_tokens=None):
     """Only the fixed private endpoint receives the scoped material. No headers are forwarded."""
     max_chars = assistant.answer_chars()
+    if isinstance(attachment, dict):
+        job = {**job, "document":attachment.get("text", ""), "picture":attachment.get("image", "")}
+        attachment = None
     files = {"file": attachment} if attachment else None
     async with httpx.AsyncClient(timeout=httpx.Timeout(None, connect=4, write=15), trust_env=False) as client:
         async with client.stream("POST", "http://agent:8010/generate", data={"payload_json": pack(job)},
@@ -557,18 +741,19 @@ async def stream(request, query, attachment, user, caps, selected, sources):
                 await run_in_threadpool(check, request, user, caps, checked,
                                         history.copy(), force=done or first_text)
                 if done and selected.get("remember"):
-                    result["dialog"] = dialog_memory.save(query.dialog,work)
-                    result["has_file"] = bool(work.file)
+                    if work.turns and (query.attachment or selected.get("raw") or progress.get("opened_file")):
+                        work.turns[-1]["вложение"] = work.file
+                    result["dialog"] = await run_in_threadpool(dialog_memory.save, query.dialog, work)
+                    result.update(dialog_info(work))
                 sent_text = sent_text or first_text
                 yield pack({**snapshot, **result}) + "\n"
                 if done:
                     return
     except Problem as exc:
-        if work and query.dialog and exc.status == 409 and (work.references or work.pages):
+        if work and query.dialog and exc.status in (403,404,409) and (work.references or work.pages):
             with suppress(Problem):
-                await run_in_threadpool(check, request, user, caps, [], force=True)
-                handle = dialog_memory.refresh(query.dialog, work.owner, work.revision)
-                yield pack({"state":"changed", "dialog":handle, "has_file":work.uploaded,
+                fresh = await run_in_threadpool(refresh_sources, request, user, caps, query.dialog, work)
+                yield pack({"state":"changed", "dialog":query.dialog, **dialog_info(fresh),
                             "detail":exc.message + " Ваши сообщения сохранены. Повторите запрос."}) + "\n"
                 return
         yield pack({"state": "changed", "detail": exc.message, "access_changed":exc.status in (401,403,404,409)}) + "\n"
@@ -593,7 +778,8 @@ class Forget(BaseModel):
 def forget(request: Request, body: Forget):
     with transaction() as s:
         actor = tools.principal(s, request)
-        dialog_memory.forget(body.dialog,tools.dialog_owner(request, actor.id, tools.turn_grants(actor)))
+        with join_request(s):
+            dialog_memory.forget(body.dialog,tools.dialog_owner(request, actor.id, tools.turn_grants(actor)))
     return {"state":"cleared"}
 
 
@@ -610,7 +796,11 @@ async def ask(request: Request):
         if query.mode == "auto" and query.with_tools and assistant.local_context():
             query.mode = "chat"
         file = form.get("file")
-        user, caps, selected, sources = await run_in_threadpool(prepare, request, query, file is not None)
+        require(not (file and query.attachment), "Выберите одно вложение.")
+        require(query.mode == "chat" or not (query.attachment or query.quote or query.reply_to),
+                "Откройте диалог.")
+        attached = file is not None or query.attachment is not None
+        user, caps, selected, sources = await run_in_threadpool(prepare, request, query, attached)
         require(user == with_session, "Аккаунт сменился", 409)
         attachment = None
         if file is not None:
@@ -622,7 +812,8 @@ async def ask(request: Request):
             attachment = ("upload" + ext, data, "application/octet-stream")
     tool = selected["tool"]
     if tool == "chat" and attachment:
-        selected["work"].replace_file(attachment, uploaded=True)
+        title = drive.clean_name(file.filename)
+        await run_in_threadpool(attach_upload, request, user, caps, selected, title, attachment[1])
     if tool == "actions":
         if query.revision:
             spec = query.revision

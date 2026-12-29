@@ -48,10 +48,7 @@ def vault(s,actor):
     labels=set()
     if state:
         for group in workspace.member_ids(s,actor):
-            def grants(kind):
-                data=state[kind]["groups"].get(group,{})
-                return {c["id"] for c in data.get("collections",[])}
-            for key in grants("desired") & grants("published"):
+            for key in iam.group_collections(state, group):
                 name=state["desired"]["collections"].get(key)
                 if name and name==state["published"]["collections"].get(key):
                     labels.add(name)

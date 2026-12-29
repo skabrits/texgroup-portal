@@ -1,11 +1,12 @@
 """Resolve IAM identities separately from their portal roles."""
 from collections import Counter
 from dataclasses import dataclass
+import json
 
 from . import iam, identity
 from .access import Actor, from_row
 from .config import demo
-from .db import digest, pack
+from .db import pack
 
 
 @dataclass(frozen=True)
@@ -24,7 +25,7 @@ class Participant:
         return self.account or self.iam_ref
 
 
-def directory(s):
+def directory(s, *, state=None):
     """Active people for administrative pickers, including those without a portal login."""
     if not iam.managed():
         people = {}
@@ -35,7 +36,8 @@ def directory(s):
                 people[person.id] = Participant(person.name, person)
         return people
 
-    state = iam.load(s)
+    if state is None:
+        state = iam.load(s)
     if not state:
         return {}
     issuer = identity.issuer()
@@ -56,7 +58,7 @@ def directory(s):
         row = by_uuid.get(uuid)
         if (row and row["auth_pk"] != str(pk)) or (not row and str(pk) in by_pk):
             continue
-        ref = "iam-" + digest(pack([issuer, state["installation"], key, uuid, str(pk)]))
+        ref = iam.member_ref(issuer, state["installation"], key, uuid, pk)
         name = (account.get("name") or "").strip()
         if row is None:
             people[ref] = Participant(name or "Участник IAM · " + ref[-6:], None, ref, key)
@@ -69,6 +71,28 @@ def directory(s):
         person.groups = iam.human_grants(state, memberships)
         people[person.id] = Participant(name or person.name, person, ref, key)
     return people
+
+
+def claim_bio(s, account):
+    """Move a prefilled Bio only after checking the new portal binding against IAM."""
+    if not s.one("SELECT 1 FROM pending_bios LIMIT 1"):
+        return
+    person = directory(s).get(account)
+    if not person or not person.iam_ref:
+        return
+    pending = s.one("SELECT revision,fields_json FROM pending_bios WHERE account=?", (person.iam_ref,))
+    if not pending:
+        return
+    # A local profile predating IAM can already have values. Preserve the owner's entries.
+    local = s.one("SELECT revision,fields_json FROM personal_bios WHERE account=?", (account,))
+    if local:
+        values = json.loads(pending["fields_json"]) | json.loads(local["fields_json"])
+        revision = max(local["revision"], pending["revision"]) + 1
+        s.run("UPDATE personal_bios SET revision=?,fields_json=? WHERE account=?", (revision, pack(values), account))
+    else:
+        s.run("INSERT INTO personal_bios(account,revision,fields_json) VALUES(?,?,?)",
+              (account, pending["revision"], pending["fields_json"]))
+    s.run("DELETE FROM pending_bios WHERE account=?", (person.iam_ref,))
 
 
 def labels(people):

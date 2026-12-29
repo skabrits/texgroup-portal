@@ -41,6 +41,7 @@ def roles(applications=None):
         auth.trusted_group: "Доверенный участник",
         auth.stock_group: "Склад",
         permissions.KEY_MANAGER: "Ключи помещений",
+        permissions.ROSTER_READER: "Просмотр состава",
         auth.finance_group: "Закупки",
         auth.integrations_group: "Интеграции",
         auth.chief_group: "Глава техгруппы",
@@ -70,6 +71,11 @@ def managed():
     return not demo() and enabled("PORTAL_IAM")
 
 
+def member_ref(issuer, installation, key, uuid, pk):
+    """Stable across the first login, distinct for a newly registered identity."""
+    return "iam-" + digest(pack([issuer, installation, key, uuid, str(pk)]))
+
+
 def bootstrap():
     return os.getenv("IAM_ADMIN_UUID", "").strip().lower()
 
@@ -82,6 +88,13 @@ def is_admin(actor):
 def assignable(groups):
     return {key for key, group in groups.items()
             if not group.get("delegation") and not {ADMIN, cfg().auth.chief_group}.intersection(group["roles"])}
+
+
+def group_collections(state, group):
+    def grants(kind):
+        data = state[kind]["groups"].get(group, {})
+        return {c["id"] for c in data.get("collections", [])}
+    return grants("desired") & grants("published")
 
 
 def human_grants(state, ids):

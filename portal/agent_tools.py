@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from . import agent_api, agent_batch, agent_commands, agent_links, approval, commands, dialog_memory, iam, identity, inventory_csv, permissions, registry, stock, wiki
 from .access import can_read, present, readable
 from .config import base_url, cfg, demo, enabled
-from .db import digest, epoch, pack, require, transaction, uid
+from .db import digest, epoch, join_request, pack, require, transaction, uid
 from .fields import display, expect, number
 
 router = APIRouter(prefix="/api/v1/agent", tags=["Помощник"])
@@ -167,6 +167,7 @@ class AutoToken(Strict):
 
 
 class Decision(Strict):
+    dialog_revision: int | None = Field(default=None, ge=1)
     dialog: str = Field(default="", pattern=r"^[A-Za-z0-9_-]{32}$")
     token: str = Field(pattern=r"^[A-Za-z0-9_-]{40}$")
     decision: Literal["approve", "reject"]
@@ -449,10 +450,13 @@ def stop(request: Request, body: AutoToken):
 
 @router.post("/decision")
 def decide(request: Request, body: Decision):
-    owner, tool, outcome, spec = decide_and_commit(request, body)
-    if body.dialog:
-        dialog_memory.receipt(body.dialog, owner, tool, outcome, spec)
-    return outcome
+    with transaction(threaded=True) as s, join_request(s):
+        owner, tool, outcome, spec = decide_and_commit(request, body)
+        if body.dialog:
+            dialog_memory.receipt(body.dialog, owner, tool, outcome, spec)
+            if body.dialog_revision is None:
+                outcome.pop("dialog_revision",None)
+        return outcome
 
 
 def decide_and_commit(request, body):
@@ -463,6 +467,9 @@ def decide_and_commit(request, body):
                 "Откройте предварительный просмотр в текущей сессии", 403)
         key = ticket["key"]
         owner = dialog_owner(request, actor.id, turn_grants(actor))
+        if body.dialog and body.dialog_revision is not None:
+            work = dialog_memory.read(body.dialog, owner)
+            require(work.revision == body.dialog_revision, "Диалог изменился. Сверьте предложение заново.", 409)
         tool = ticket["spec"]["tool"]
         require(not (body.allow and body.permit), "Для нового разрешения подтвердите операцию вручную")
         if body.decision == "reject":

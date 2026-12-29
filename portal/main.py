@@ -14,12 +14,12 @@ from fastapi.responses import JSONResponse, Response, RedirectResponse, FileResp
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from . import account_removal, dialog_memory, personal_apps, machines, permissions, commands, events, files, iam, identity, sources, stock, telegram, wiki
-from . import apps, assistant, agent, registry, access_help, access_preview, workspace, drive, transfers, form_docs, qr_print, room_keys
+from . import apps, assistant, agent, registry, access_help, access_preview, workspace, drive, transfers, form_docs, qr_print, room_keys, roster
 from .access import can_read, readable, present, from_row
 from .config import SOURCE_OPERATIONS, source_limits, cfg, demo, data_dir, enabled, secret, base_url, check_runtime
 from .db import transaction, Problem, require, digest, uid, now, pack, epoch
 
-app=FastAPI(title="Техгруппа физфака",version="1.33.0",docs_url=None,redoc_url=None,openapi_url="/api/v1/openapi.json",
+app=FastAPI(title="Техгруппа физфака",version="1.37.0",docs_url=None,redoc_url=None,openapi_url="/api/v1/openapi.json",
     description="Права владельца и области программного ключа проверяются для каждой команды. Все интервалы — ISO 8601 с часовым поясом.")
 STATIC=Path(__file__).with_name("static")
 app.mount("/static",StaticFiles(directory=STATIC),name="static")
@@ -47,7 +47,7 @@ async def guard(request,call_next):
         maximum=(cfg().max_upload_mb+1)*1024**2 if request.url.path=="/api/v1/files" else 2*1024**2
         if request.url.path == "/api/v1/drive/upload":
             maximum = drive.upload_limit()
-        if request.url.path == "/api/v1/agent/ask":
+        if request.url.path in ("/api/v1/agent/ask", "/api/v1/agent/attachments"):
             maximum = 9 * 1024**2
         size=request.headers.get("content-length","")
         if size and (not size.isdigit() or int(size)>maximum):
@@ -278,6 +278,20 @@ def onboarding(request: Request, action: Literal["start", "dismiss"]):
         return onboarding_state(s, a, request)
 
 
+@app.get("/api/v1/forms/roster", tags=["Команда"], summary="Состав команды, контакты, группы и действующие доступы")
+def team_roster(request: Request, edit: bool = False):
+    with transaction() as s:
+        actor = identity.actor(s, request, force=True)
+        require(actor.roster_reader, "Нужно право «Просмотр состава»", 403)
+        require(not edit or actor.chief, "Редактировать анкеты может глава техгруппы", 403)
+        people = roster.listing(s, edit=edit)
+        s.audit(actor.id, "roster.read", "team", {"count": len(people)})
+        result = {"people": people}
+        if edit:
+            result["labels"] = form_docs.categories(s)
+        return result
+
+
 @app.get("/api/v1/me",tags=["Вход"])
 def me(request:Request):
     with transaction() as s:
@@ -295,6 +309,7 @@ def me(request:Request):
             "resources":sorted(k for k in permissions.RESOURCE_KINDS if a.allows_kind(k)),
             "registries":{"warehouse":a.stock,"finance":a.finance,"integrations":a.integrations,"team":a.team,
                           "room_keys":room_keys.available(a),"key_manager":a.key_manager,
+                          "roster":a.roster_reader,
                           "bio":form_docs.personal_session(a),"team_bios":form_docs.personal_session(a) and a.chief},
             "decisions":{op.split(".")[1]:sorted(a.directions("decisions", op)) for op in permissions.DECISIONS} if a.trusted else {},
             "access_help": access_help.personal(a, titles, applications),

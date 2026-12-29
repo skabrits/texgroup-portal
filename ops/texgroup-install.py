@@ -26,7 +26,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import UUID
 
-VERSION = "1.33.0"
+VERSION = "1.37.0"
 BASE = Path("/home/texgroup")
 ROOT = BASE / "texgroup-portal"
 VAULT = BASE / "vault"
@@ -46,7 +46,7 @@ OLD = "vault-vw-iam-autosync"
 PORTAL = "skabrits/texgroup-portal:" + VERSION
 IMAGES = {
     "PORTAL_IMAGE": PORTAL,
-    "IAM_IMAGE": "skabrits/texgroup-iam:1.8.3",
+    "IAM_IMAGE": "skabrits/texgroup-iam:1.8.5",
     "POSTGRES_IMAGE": "skabrits/texgroup-postgres:16-1.2.0",
     "RUNNER_IMAGE": "skabrits/texgroup-runner:1.9.1",
     "ADAPTER_IMAGE": "skabrits/texgroup-adapter:1.2.0",
@@ -189,6 +189,28 @@ PRIOR_126 = {
     "compose.yaml": "e8b56748c4ec847429737bb7e622ca7b3ebe22384ebe264c5dc3255fc7772bf6",
     "compose.telegram.yaml": "7d0bf2eb806313689f5ee07b238a98d3364cb3c9702aa91ded1efb24b8412141",
     ".env.example": "d46ebf0d1f10dadee639dbd1f1a6062777d0feba0fbb8b5ccc80fffd2aef1a58"
+}
+PRIOR_136 = {
+    ".env.example": "254cc20e844c50eed76fc38abc03c889d7d5fd18232cfd0d1064070f9610031a",
+    "compose.yaml": "a5d6d3c6d065445575e47530a4ccdb59c4ed926f7237dda5da07e0e8c04a2a48",
+    "compose.telegram.yaml": "3ef50c35892347d3df636ecbd7147c217de608b596793b0b48928835057264b7",
+    "compose.iam.yaml": "d1caf57768fc68937855d154ccf487d20250266fdf676727fc197d467983ab90",
+}
+PRIOR_135 = {
+    ".env.example": "44900190cc610a07dbcf7282b8ff7ab06b262acc5f6e451d242b8a31bad928f9",
+    "compose.yaml": "96b376aa3f95a51bc39bf90fa38031df0018195a31bb7d71dd547ba16139c497",
+    "compose.telegram.yaml": "57bd66a712cd5383f28480f45063a4b019d82a1b6c170aaec32b026e74ad7c16",
+}
+PRIOR_134 = {
+    ".env.example": "77b69f61c226c9e01d6a12a822ed5e08fc9307d1e025bb0b358d50f9d43732a5",
+    "compose.yaml": "b17e923793345aeba710a0f132df69ad26d24df930a8ddbbe09b47d8b624fe2d",
+    "compose.telegram.yaml": "90583610419aeaac2f036a1052c886b80cf1e8623fb8ce33cc419c319fd72d1a",
+}
+PRIOR_133 = {
+    ".env.example": "da6df8b23daa61a967aec9e4fba55f37d6615975ece7f4f0935ecf5cdb8b201e",
+    "compose.yaml": "ded6060e0e2d088f98424f1e599af0e7f6ee72fb92b0b55b427a5d7cb444820e",
+    "compose.telegram.yaml": "55d28be6071d124d3016f74af9ae41d2a2b176d292186e7b06330290c48edf39",
+    "compose.iam.yaml": "b88f66d7a8553d0bfa25bcdc6c2d79cb30ddb98af497adeb3c37b3d767c375da",
 }
 PRIOR_131 = {
     ".env.example": "c28d19f7f5b7c1e2c3a626181d30c33447c83e97f07d0777f69ba60278ba6baa",
@@ -1212,7 +1234,9 @@ print(json.dumps(data))
         regular(path)
         if path.exists() and path.read_text() != pack[name]:
             previous = hashlib.sha256(path.read_text().encode()).hexdigest()
-            if previous in (IAM_181_TEMPLATES.get(name), PRIOR_129.get(name), PRIOR_130.get(name), PRIOR_131.get(name)):
+            if previous in (IAM_181_TEMPLATES.get(name), PRIOR_129.get(name), PRIOR_130.get(name),
+                            PRIOR_131.get(name), PRIOR_133.get(name), PRIOR_134.get(name), PRIOR_135.get(name),
+                            PRIOR_136.get(name)):
                 continue
             need(
                 previous in (PREVIOUS.get(name), PRIOR_171.get(name), PRIOR_172.get(name), PRIOR_180.get(name), PRIOR_110.get(name), PRIOR_111.get(name), PRIOR_112.get(name), PRIOR_113.get(name), PRIOR_114.get(name), PRIOR_115.get(name), PRIOR_116.get(name), PRIOR_117.get(name), PRIOR_118.get(name), PRIOR_1181.get(name), PRIOR_119.get(name), PRIOR_120.get(name), PRIOR_1201.get(name), PRIOR_121.get(name), PRIOR_122.get(name), PRIOR_124.get(name), PRIOR_1241.get(name), PRIOR_1242.get(name), PRIOR_1243.get(name), PRIOR_1244.get(name), PRIOR_125.get(name), PRIOR_126.get(name)),
@@ -1306,12 +1330,19 @@ def config_for(pack, network, runner):
                     default.replace(VERSION, "1.30.0"),
                     default.replace(VERSION, "1.31.0"),
                     default.replace(VERSION, "1.32.0"),
-                    default.replace("texgroup-iam:1.8.3", "texgroup-iam:1.8.2"),
-                    default.replace("texgroup-iam:1.8.3", "texgroup-iam:1.8.1"),
-                    default.replace("texgroup-iam:1.8.3", "texgroup-iam:1.8.0"),
-                    default.replace("texgroup-iam:1.8.3", "texgroup-iam:1.7.2"),
-                    default.replace("texgroup-iam:1.8.3", "texgroup-iam:1.7.1"),
-                    default.replace("texgroup-iam:1.8.3", "texgroup-iam:1.7.0"),
+                    default.replace(VERSION, "1.32.1"),
+                    default.replace(VERSION, "1.33.0"),
+                    default.replace(VERSION, "1.34.0"),
+                    default.replace(VERSION, "1.35.0"),
+                    default.replace(VERSION, "1.36.0"),
+                    default.replace("texgroup-iam:1.8.5", "texgroup-iam:1.8.4"),
+                    default.replace("texgroup-iam:1.8.5", "texgroup-iam:1.8.3"),
+                    default.replace("texgroup-iam:1.8.5", "texgroup-iam:1.8.2"),
+                    default.replace("texgroup-iam:1.8.5", "texgroup-iam:1.8.1"),
+                    default.replace("texgroup-iam:1.8.5", "texgroup-iam:1.8.0"),
+                    default.replace("texgroup-iam:1.8.5", "texgroup-iam:1.7.2"),
+                    default.replace("texgroup-iam:1.8.5", "texgroup-iam:1.7.1"),
+                    default.replace("texgroup-iam:1.8.5", "texgroup-iam:1.7.0"),
                     default.replace(VERSION, "1.24.3"),
                     default.replace("runner:1.9.1", "runner:1.9.0"),
                     default.replace("runner:1.9.1", "runner:1.8.0"),

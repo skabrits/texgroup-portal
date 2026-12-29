@@ -105,6 +105,8 @@ async def prepare(client, job, spec, attachment, context):
             thinking = min(thinking, 768)
     elif effort == "repair" and context == 32768:
         thinking = min(3072, thinking + thinking // 2)
+    if job.role == "clarifier":
+        thinking = min(thinking, 512)
     answer = answer_budget(context)
     if job.mode=="answer" and isinstance(material,dict) and "чтение страницы" in material:
         answer = min(answer,512)

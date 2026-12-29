@@ -167,15 +167,15 @@ export async function drivePage(id) {
 }
 
 // Inline picker keeps the parent editor and its unsaved text mounted.
-export function drivePicker(onPick) {
+export function drivePicker(onPick, filesOnly = false) {
     if (!session.me.drive?.includes("drive.read")) return null;
     const box = h("div", {class:"drive-picker", hidden:true});
     const open = asyncButton("С Диска", async () => {
         if (!box.hidden) { box.hidden = true; return; }
         const {items} = await api(endpoint);
         const directory = tree(items);
-        const choices = items.filter(row => !row.removed).sort(order);
-        const search = h("input", {type:"search", placeholder:"Найти файл или папку", oninput:draw});
+        const choices = items.filter(row => !row.removed && (!filesOnly || row.kind === "file")).sort(order);
+        const search = h("input", {type:"search", placeholder:filesOnly ? "Найти файл" : "Найти файл или папку", oninput:draw});
         const results = h("div", {class:"drive-results"});
         function draw() {
             const query = search.value.toLowerCase().trim();
@@ -183,14 +183,14 @@ export function drivePicker(onPick) {
             for (const row of choices) {
                 const text = directory.label(row);
                 if (text.toLowerCase().includes(query)) results.append(act(text, () => {
-                    onPick(url("drive", row.id));
+                    onPick(url("drive", row.id), row);
                     box.hidden = true;
                 }, "small", row.kind));
             }
             if (!results.childElementCount) results.append(h("small", {}, "Нет доступных материалов"));
         }
         draw();
-        box.replaceChildren(search, results, h("small", {}, "Ссылка сохраняет ограничения Диска."));
+        box.replaceChildren(search, results, !filesOnly && h("small", {}, "Ссылка сохраняет ограничения Диска."));
         box.hidden = false;
         search.focus();
     }, "small", "folder");

@@ -4,6 +4,7 @@ import copy
 import io
 import os
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 import uuid
@@ -12,7 +13,10 @@ from unittest.mock import patch
 import httpx
 from fastapi.testclient import TestClient
 
-from iam import agent, mail_repair
+# The IAM executable prepends its own directory. Isolate that change so
+# importing this fixture first cannot shadow the Qwen agent package.
+with patch.object(sys, "path", sys.path.copy()):
+    from iam import agent, mail_repair
 from portal import account_removal, cli, db, delivery, iam, identity
 from portal.access import Actor
 from portal.config import Service, cfg
@@ -376,12 +380,22 @@ class PortalIAM(unittest.TestCase):
         self.aid = self.auth.register(self.address, "Mail.ru")
         self.auth.users[self.aid]["date_joined"] = db.now()
         self.sync()
+        with patch.object(iam, "managed", return_value=True):
+            rows = self.client.get("/api/v1/forms/roster?edit=true").json()["people"]
+            person = next(r for r in rows if r["email"] == self.address)
+            response = self.client.post("/api/v1/forms/bio/team/"+person["id"],
+                                        headers={"X-Portal-Actor": self.admin.id},
+                                        json={"revision":0, "values":{"course":"2"}})
+            self.assertEqual(response.status_code, 200, response.text)
         self.edit("access", id=self.key, enabled=False)
         self.sync()
         preview = self.preview_removal()
         self.assertEqual(preview["blockers"], [])
+        self.assertTrue(preview["counts"]["bio"])
         self.confirm_removal(preview)
         self.sync()
+        with db.transaction() as s:
+            self.assertIsNone(s.one("SELECT 1 FROM pending_bios"))
         self.assertNotIn(self.aid, self.auth.users)
         self.assertNotIn(self.member, self.vw.users)
         account_removal.purge_files()
@@ -693,11 +707,31 @@ class PortalIAM(unittest.TestCase):
         self.assertFalse(data["people"][pending_login]["signer"])
         body = dict(rooms=["hall"], people=[pending_login], starts=data["today"])
         ids = chief.post(path+"/grant",json=body).json()["created"]
+        def roster():
+            return {row["email"]:row for row in chief.get("/api/v1/forms/roster").json()["people"]}
+        before_login = roster()
+        self.assertEqual(len(before_login), 6)
+        self.assertEqual(before_login[emails[-1]]["fio"], users[-1]["name"])
+        self.assertEqual(before_login[emails[-1]]["rooms"], [chief.get("/api/v1/rooms/hall").json()["title"]])
         sheet = dict(grants=ids,day=data["today"],recipient="Вахта")
         before = chief.post(path+"/preview",json=sheet).json()
         self.assertIn(users[-1]["name"], str(before))
         self.assertEqual(chief.post(path+"/preview",json=dict(sheet,signer=pending_login)).status_code,409)
+        bio_path = "/api/v1/forms/bio/team/" + pending_login
+        filled = {"revision":0, "values":{"course":"2", "phone":"123"}}
+        self.assertEqual(chief.post(bio_path, json=filled).status_code, 200)
+        self.assertEqual(roster()[emails[-1]]["course"], "2")
+        self.assertTrue(any(r["id"] == pending_login and r["filled"]
+                            for r in chief.get("/api/v1/forms/bio/team").json()["people"]))
+        with db.transaction() as s:
+            self.assertEqual(len(s.rows("SELECT id FROM principals")), 3)
         owner, key = login(users[-1])
+        self.assertEqual(owner.get("/api/v1/forms/bio").json()["values"], filled["values"])
+        self.assertTrue(owner.get("/api/v1/me").json()["onboarding"]["bio"])
+        self.assertEqual(chief.post(bio_path, json=filled).status_code, 409)
+        self.assertEqual(chief.post(bio_path, json={"revision":1,"values":{"phone":""}}).status_code, 200)
+        with db.transaction() as s:
+            self.assertIsNone(s.one("SELECT 1 FROM pending_bios"))
         listing = chief.get(path).json()
         self.assertEqual(len(listing["people"]),6)
         self.assertEqual(listing["grants"][0]["person"],key)
@@ -705,12 +739,15 @@ class PortalIAM(unittest.TestCase):
         self.assertEqual(chief.post(path+"/grant",json=body).json()["created"],[])
         self.assertEqual(chief.post(path+"/preview",json=sheet).json(),before)
         self.assertEqual(owner.post(path+"/grant",json=body).status_code,403)
-        self.assertEqual(owner.post("/api/v1/forms/bio",json={"revision":0,"values":{"course":"3"}}).status_code,200)
+        self.assertEqual(owner.post("/api/v1/forms/bio",json={"revision":2,"values":{"course":"3"}}).status_code,200)
         self.assertEqual(chief.get("/api/v1/forms/bio/team/"+key).json()["values"],{"course":"3"})
+        self.assertEqual(roster()[emails[-1]], dict(before_login[emails[-1]], course="3"))
         with db.transaction() as s:
             identity_key = p.lookup(iam.load(s)["desired"]["people"], emails[-1])
         self.edit("access",id=identity_key,enabled=False)
+        self.assertNotIn(emails[-1], roster())
         self.assertEqual(chief.get("/api/v1/forms/bio/team/"+key).status_code,404)
+        self.assertEqual(chief.post(bio_path, json=filled).status_code, 404)
         self.assertNotIn(key, chief.get(path).json()["people"])
         self.assertEqual(chief.get(path).json()["grants"][0]["status"],"disabled")
         self.assertEqual(chief.post(path+"/preview",json=sheet).status_code,409)
@@ -869,6 +906,7 @@ class PortalIAM(unittest.TestCase):
         self.assertEqual(sum(mapping["groups"][second] in v["groups"] for v in pending), 3)
         self.assertNotIn("ciphertext", str(view))
         self.assertEqual(view["observed"]["people"][self.mid]["direct"], 1)
+        self.assertEqual(view["observed"]["people"][self.mid]["direct_collections"], [self.vw.collection])
         self.assertFalse(self.vw.writes or self.auth.writes)
 
     def test_existing_oauth_invitation_then_removal(self):

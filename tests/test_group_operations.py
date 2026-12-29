@@ -44,6 +44,23 @@ class GroupOperations(PortalFixture):
         self.cmd("store", "stock.issue", {}, 403)
         self.cmd("store", "room.save", {"title":"Новая комната"}, 403)
 
+    def test_read_only_roster_role_grant_and_revoke(self):
+        path = "/api/v1/forms/roster"
+        self.grants("sound", {"roles":[iam.ADMIN, permissions.KEY_MANAGER]})
+        for role in ("store", "sound", "rookie", "service"):
+            self.assertFalse(self.get(role, "me")["registries"]["roster"])
+            self.assertEqual(self.browsers[role].get(path).status_code, 403)
+        preview = self.browsers["chief"].post("/api/v1/iam/effective", json={"roles":["tg-chief"]}).json()
+        self.assertEqual(preview["inherited"][permissions.ROSTER_READER], ["tg-chief"])
+        group = dict(id="store", name="Сотрудники склада", collections=[], resources=[], operations=[])
+        self.admin("group", **group, roles=[permissions.ROSTER_READER])
+        self.assertTrue(self.get("store", "me")["registries"]["roster"])
+        self.assertEqual(self.get("store", "forms/roster"), self.get("chief", "forms/roster"))
+        for other in ("forms/bio/team", "forms/bio/team/"+self.people["sound"], "room-keys", "iam"):
+            self.assertEqual(self.browsers["store"].get("/api/v1/"+other).status_code, 403)
+        self.admin("group", **group, roles=["tg-stock"])
+        self.assertEqual(self.browsers["store"].get(path).status_code, 403)
+
     def test_demo_group_edit_immediately_limits_logged_in_operator(self):
         self.admin("group", id="store", name="Сотрудники склада", roles=["tg-stock"], collections=[],
                    operations=["stock.return"], resources=["bookings","equipment"])

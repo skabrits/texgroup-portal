@@ -48,7 +48,7 @@ def evaluate(s, actor, selection):
                 if source != target and target in titles:
                     inherited.setdefault(target,[]).append(source)
 
-    covers(chief, auth.team_group, auth.stock_group, auth.finance_group, p.KEY_MANAGER,
+    covers(chief, auth.team_group, auth.stock_group, auth.finance_group, p.KEY_MANAGER, p.ROSTER_READER,
            auth.organiser_group, p.GUIDE_EDITOR, p.DEV_EDITOR, p.DEV_READER)
     covers(auth.integrations_group, p.DEV_READER)
     covers(p.DEV_EDITOR, p.DEV_READER)

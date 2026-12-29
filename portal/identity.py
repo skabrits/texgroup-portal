@@ -68,7 +68,7 @@ def equipment_route(equipment, room=""):
 def login_destination(equipment="", room="", page=""):
     if not page:
         return equipment_route(equipment, room)
-    require(not equipment and not room and re.fullmatch(r"(?:board|timeline|profile/start|(?:guide|dev|tour|tasks|drive|support|room-keys)(?:/[a-z0-9-]{1,80})?)", page),
+    require(not equipment and not room and re.fullmatch(r"(?:board|timeline|roster|profile/start|(?:guide|dev|tour|tasks|drive|support|room-keys)(?:/[a-z0-9-]{1,80})?)", page),
             "Некорректный адрес страницы")
     return "/#/" + page
 
@@ -201,8 +201,12 @@ def fresh_person(s,person,force=False,*,allow_pending=False,service=False):
                 require(not row["iam_uuid"] or row["iam_uuid"] == user["uuid"], "Сменилась учётная запись", 403)
         except (httpx.HTTPError,KeyError,ValueError,TypeError):
             raise Problem(503,"Не удалось подтвердить актуальные права") from None
+        first_binding = managed and not row["iam_uuid"] and iam.MEMBER in groups and user["is_active"]
         s.run("UPDATE principals SET groups_json=?,active=?,checked=?,account_type=?,iam_uuid=? WHERE id=?",
               (pack(groups),int(user["is_active"]),epoch(),current_type,user.get("uuid",""),person))
+        if first_binding:
+            from .participants import claim_bio
+            claim_bio(s, person)
         row=s.one("SELECT * FROM principals WHERE id=?",(person,))
     require(row["active"],"Доступ отозван",403)
     if managed:
@@ -261,7 +265,7 @@ def actor(s,request,force=False):
 
 
 def require_access(a):
-    require(a.organizer or a.stock or a.key_manager or a.finance or a.integrations or iam.is_admin(a)
+    require(a.organizer or a.stock or a.key_manager or a.roster_reader or a.finance or a.integrations or iam.is_admin(a)
             or ((iam.managed() or demo()) and iam.MEMBER in a.groups), "Нет доступа к порталу",403)
 
 

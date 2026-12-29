@@ -115,13 +115,42 @@ class Boundaries(unittest.IsolatedAsyncioTestCase):
         for option in ("--network=none","--read-only","--cap-drop=ALL","--security-opt=no-new-privileges",
                        "--memory=1024m","--memory-swap=1024m","--user=65532:65532","--cpus=1"):
             self.assertIn(option,cmd)
-        # Only a fixed test calculation is run through the image entry point.
-        data={"code":"result=[[v.upper() for v in r] for r in rows]","rows":[["a"],["b"]]}
-        packet=protocol.make_payload("agentlab",lab.PROGRAM,data,None)
-        run=subprocess.run([sys.executable,"-IB","runner/entry.py"],input=protocol.json_bytes(packet),
-                           capture_output=True,timeout=5,check=True)
-        with patch.object(lab.client,"run",return_value=protocol.validate_batch(json.loads(run.stdout))):
-            self.assertEqual(lab.execute(data),("",[["A"],["B"]]))
+        # Only fixed test calculations are run through the image entry point.
+        sheet=lab.prepare({"code":"result=[[header[0].upper()]] + [[v.upper() for v in r] for r in data]"},
+                          [{"rows":[["a"],["b"]]}],None)
+        text=lab.prepare({"code":"result = len(text.split()) / 3\nprint(round(result, 2))", "source":"text"},
+                         [],None,"два слова")
+        printed=lab.prepare({"code":"print([['a', 'b'], ['x', 9]])"},[],None)
+        grouped=lab.prepare({"columns":pack(["Зал","Размах"]),"code":"result=[['A', 10], ['Б', 26]]"},[],None)
+        scalar=lab.prepare({"columns":pack(["Время, с","Название"]),
+                            "source":"file:1","code":"import statistics\nresult=statistics.median(float(r[0]) for r in data)"},
+                           [{"rows":[["Время, с","Название"],["229","A"],["145","B"],["244","C"]]}],None)
+
+        def run_payload(config):
+            packet=protocol.make_payload("agentlab",lab.PROGRAM,config,None)
+            run=subprocess.run([sys.executable,"-IB","runner/entry.py"],input=protocol.json_bytes(packet),
+                               capture_output=True,timeout=5,check=True)
+            return protocol.validate_batch(json.loads(run.stdout))
+
+        for config, expected in [(sheet,("",[["A"],["B"]])), (text,("0.67",None)),
+                                 (scalar,("229.0",None)),
+                                 (grouped,("",[["Зал","Размах"],["A","10"],["Б","26"]])),
+                                 (printed,("",[["a","b"],["x","9"]]))]:
+            with self.subTest(config=config):
+                with patch.object(lab.client,"run",return_value=run_payload(config)):
+                    self.assertEqual(lab.execute(config),expected)
+
+        # A sort that included the header must not silently turn a data row into column names.
+        misplaced={"text":"", "rows":[["A",10.0],["Зал","Размах"]]}
+        with patch.object(lab.client,"run",return_value={"records":[{"data":misplaced}]}):
+            with self.assertRaisesRegex(lab.Problem,"Первая строка CSV"):
+                lab.execute(printed)
+
+        fake=dict(sheet,code="data = [['example']]\nresult = len(data)")
+        batch=run_payload(fake)
+        self.assertIn("не прочитала источник",batch["records"][0]["data"]["error"])
+        mixed=dict(grouped,code="result=['Зал', 'Размах', ['A', 10]]")
+        self.assertIn("смешаны",run_payload(mixed)["records"][0]["data"]["error"])
 
 
 class Dialog(unittest.TestCase):
@@ -178,12 +207,97 @@ class Dialog(unittest.TestCase):
         self.assertEqual(len(self.case.outgoing),3)
 
     def test_python_then_downloadable_csv(self):
-        self.case.chat_steps(("python",{"code":"result=rows","source":"file"}),("answer",{}),"Готово")
-        with patch.object(lab,"execute",return_value=("Найдено",[["Название"],["Свет"]])) as run:
+        self.case.chat_steps(pack({"tool":"python","task":"Подготовь таблицу","next":"explain"}),
+                             pack({"source":"file:1","columns":["Название"],"code":"result=[[r[0]] for r in data]"}),"Готово")
+        batch={"records":[{"data":{"text":"Найдено","rows":[["Свет"]]}}]}
+        with patch.object(lab.client,"run",return_value=batch) as run:
             result=self.ask("Составь таблицу",file=("t.csv",b"title,qty\nfixture,3\n"))
-            self.assertEqual(run.call_args.args[0]["rows"][1],["fixture","3"])
-            self.assertEqual(result["artifact"]["rows"][1],["Свет"])
+            self.assertEqual(run.call_args.args[2]["rows"][1],["fixture","3"])
+            self.assertEqual(result["artifact"]["rows"],[["Название"],["Свет"]])
             self.assertIn("Найдено",str(self.case.outgoing[-1]))
+            self.assertEqual(result["team"][0]["title"], "Программист Python")
+            self.assertNotIn("inventory",str(self.case.outgoing[1]["response_format"]))
+            self.assertNotIn("fixture",pack(self.case.outgoing[1]["messages"]))
+
+    def test_python_worker_repair_and_reuse(self):
+        self.case.chat_steps(
+            pack({"tool":"python","task":"Найди максимум","next":"continue"}),
+            pack({"source":"file:1","code":"result = max(float(row[1]) for row in rows)"}),
+            pack({"source":"file:1","code":"result = [header, max(data, key=lambda r:float(r[1]))]"}),
+            pack({"tool":"python","task":"Удвой число из t1","next":"finish"}),
+            pack({"source":"t1","code":"result = 2*int(data[0][1])"}))
+        with patch.object(lab,"execute",side_effect=[lab.Problem(422,"ValueError: qty"),
+                          ("",[["name","qty"],["A","7"]]), ("14",None)]) as run:
+            reply=self.ask("Найди максимум и удвой его",file=("a.csv",b"name,qty\nA,7\nB,3"))
+        self.assertEqual(reply["answer"],"14")
+        self.assertEqual(len(self.case.outgoing),5)
+        self.assertEqual(run.call_count,3)
+        self.assertEqual(run.call_args.args[0]["rows"], [["name","qty"],["A","7"]])
+        self.assertIn("ValueError: qty",pack(self.case.outgoing[2]))
+        self.assertIn("max(float",pack(self.case.outgoing[2]))
+        self.assertEqual([c["status"] for c in reply["calculations"]], ["Прервано","Готово","Готово"])
+
+    def test_failed_program_does_not_become_a_completed_step(self):
+        self.case.chat_steps(pack({"tool":"python","task":"Сверь строки","next":"finish"}),
+                             *(pack({"source":"file:1","code":f"result = data[{i}]"}) for i in (5,6,7)))
+        with patch.object(lab,"execute",side_effect=lab.Problem(422,"Ошибка Python · IndexError")) as run:
+            reply=self.ask("Сверь строки",file=("input.csv",b"name,qty\nA,7\nB,3"))
+        self.assertEqual(run.call_count,lab.MAX_ATTEMPTS)
+        self.assertEqual(reply["state"],"partial")
+        self.assertIn("IndexError",reply["answer"])
+        self.assertTrue(reply["dialog"])
+        self.assertNotIn("artifact",reply)
+
+    def test_repeated_calculation_returns_verified_number(self):
+        request=pack({"tool":"python","task":"Сколько строк","next":"continue"})
+        self.case.chat_steps(request,pack({"source":"file:1","code":"result=len(data)"}),request)
+        with patch.object(lab,"execute",return_value=("2",None)) as run:
+            reply=self.ask("Сколько строк?",file=("input.csv",b"name,qty\nA,7\nB,3"))
+        self.assertEqual(run.call_count,1)
+        self.assertEqual(reply["answer"],"2")
+
+    def test_analyst_passes_calculation_to_programmer(self):
+        self.case.chat_steps(pack({"tool":"python","task":"Посчитай разброс","next":"finish"}),
+                             pack({"source":"file:1","columns":[],"code":"result=5"}))
+        with patch.object(lab,"execute",return_value=("5",None)) as run:
+            reply=self.ask("Поручи аналитику посчитать разброс", file=("a.csv",b"name,qty\nA,7\nB,2"))
+        self.assertEqual(run.call_count,1)
+        self.assertEqual(len(self.case.outgoing),2)
+        self.assertEqual(reply["team"][1]["parent"],1)
+        self.assertEqual(reply["team"][0]["title"],"Аналитик таблиц")
+        self.assertEqual(reply["answer"],"5")
+
+    def test_programmer_uses_saved_table_in_next_message(self):
+        self.case.chat_steps(pack({"source":"text","code":"result=[['Слов'],[len(text.split())]]"}),
+                             pack({"source":"t1","code":"result=int(data[0][0])*3"}))
+        rows=[["Слов"],["2"]]
+        with patch.object(lab,"execute",side_effect=[("",rows),("6",None)]) as run:
+            first=self.ask("Поручи программисту вернуть число слов в CSV",file=("d.txt","два слова".encode()))
+            again=self.ask("Поручи программисту утроить число из t1",dialog=first["dialog"])
+        self.assertEqual(first["artifact"]["rows"],rows)
+        self.assertEqual(run.call_args_list[0].args[0]["text"],"два слова")
+        self.assertEqual(run.call_args_list[1].args[0]["rows"],rows)
+        self.assertNotIn("text",run.call_args_list[1].args[0])
+        self.assertEqual(again["answer"],"6")
+
+    def test_analyst_without_lab(self):
+        self.case.chat_steps(("table",{"sum":"B","next":"finish"}),("report",{},"9"),("answer",{}),"9")
+        with patch.dict(os.environ, PORTAL_AGENT_LAB="0"),patch.object(lab,"execute") as run:
+            self.ask("Поручи аналитику посчитать сумму",file=("a.csv",b"name,qty\nA,7\nB,2"))
+        run.assert_not_called()
+        for request in self.case.outgoing:
+            self.assertNotIn('"python"',pack(request.get("response_format",{})))
+
+    def test_analyst_interprets_number_without_repeating_calculation(self):
+        self.case.chat_steps(pack({"tool":"python","task":"Посчитай разброс","next":"continue"}),
+                             pack({"source":"file:1","code":"result=5"}),
+                             ("report",{},"Разница составляет 5."))
+        with patch.object(lab,"execute",return_value=("5",None)) as run:
+            reply=self.ask("Поручи аналитику посчитать разброс",file=("a.csv",b"name,qty\nA,7\nB,2"))
+        self.assertEqual(run.call_count,1)
+        self.assertEqual(len(self.case.outgoing),3)
+        self.assertEqual(reply["answer"],"Разница составляет 5.")
+        self.assertNotIn('"python"',pack(self.case.outgoing[-1]["response_format"]))
 
     def test_api_delegation_isolated_selection_and_dialog_grant(self):
         self.case.chat_steps(

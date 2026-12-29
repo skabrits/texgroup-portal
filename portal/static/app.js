@@ -53,6 +53,7 @@ const personas = {
 };
 import { seriesPage } from "./annual.js";
 import { iamPage } from "./iam.js";
+import { rosterPage } from "./roster.js";
 import { wikiPage, helpLink } from "./wiki.js";
 import { assistantButton, resetAssistant } from "./assistant.js";
 import { tourPage } from "./tour.js";
@@ -64,6 +65,7 @@ const pages = {
     support: ["Задачи", "board", () => [empty("Нет доступа к техподдержке")]],
     board: ["Задачи", "board", () => tasksPage("", "board")],
     iam: ["Центр доступа", "key", iamPage],
+    roster: ["Состав", "users", rosterPage],
     series: ["Ежегодные мероприятия","calendar",seriesPage],
     desk: [
         "Рабочий стол",
@@ -193,6 +195,7 @@ const navGroups = [
     [
         "Управление",
         [
+            "roster",
             "iam",
             "sources",
             "external",
@@ -203,6 +206,7 @@ const navGroups = [
 ];
 const accessible = page => {
     const resources = session.me.resources;
+    if (page === "roster") return !!session.me.registries?.roster;
     if (page === "drive") return !!session.me.drive?.includes("drive.read");
     if (page === "support") return !!session.me.task_directions?.[SUPPORT];
     if (["tour", "guide", "dev"].includes(page)) return !!session.me.wiki?.[page === "dev" ? "dev" : "guide"];
@@ -247,7 +251,7 @@ function login(error = null) {
     let destination = "";
     if (route) destination = "?equipment=" + [route.item, route.instance].filter(Boolean).join("/");
     else if (room) destination = "?room=" + encodeURIComponent(room);
-    else if (/^(?:board|timeline|profile\/start|(?:guide|dev|tour|tasks|drive|support|room-keys)(?:\/[a-z0-9-]{1,80})?)$/.test(page)) {
+    else if (/^(?:board|timeline|roster|profile\/start|(?:guide|dev|tour|tasks|drive|support|room-keys)(?:\/[a-z0-9-]{1,80})?)$/.test(page)) {
         destination = "?page=" + encodeURIComponent(page);
     }
     document.title = "Вход · Техгруппа";

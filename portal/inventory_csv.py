@@ -245,9 +245,14 @@ def draft(s, actor, parsed, category, *, number_all=False):
         if len(matches) == 1:
             place.room = matches[0]["id"]
             place.building = matches[0].get("building") or place.building
-    manage = "room.save" in actor.actions()
     spec = Import(tool="inventory", places=places, rows=rows, category=category)
-    return {"state":"inventory", "spec":spec.model_dump(), "count":count, "ambiguous":ambiguous, "manage_rooms":manage,
+    return {"state":"inventory", "spec":spec.model_dump(), "count":count, "ambiguous":ambiguous,
+            **room_options(s, actor, rooms)}
+
+
+def room_options(s, actor, rooms):
+    manage = "room.save" in actor.actions()
+    return {"manage_rooms":manage,
             "buildings":transfers.directory(s, actor) if manage else [],
             "rooms":[{"id":r["id"], "title":r["title"], "building":r.get("building","")} for r in rooms.values()]}
 

@@ -113,8 +113,9 @@ def collect(request, user, caps, query, page):
 
 def load(request, user, caps, ref):
     with transaction() as s:
-        actor = verify_actor(s,request,user,caps)
-        require(caps["attach"], "Изменился доступ к вложениям",403)
+        actor = tools.principal(s, request, "attach", force=True)
+        require(actor.id == user and tools.turn_grants(actor) == caps, "Доступ изменился", 409)
+        require(ref["kind"] == "drive" or caps["lookup"], "Изменился доступ к поиску",403)
         if ref["kind"]=="drive":
             row = verify_drive(s,actor,drive.entries(s,actor),ref)
             blob = drive.version_row(s,row,row["revision"])["blob"]

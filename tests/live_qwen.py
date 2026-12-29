@@ -94,6 +94,53 @@ class LiveQwen(PortalFixture):
         self.assertGreater(self.generations, 0)
         self.assertEqual(result["errors"], [])
 
+    def test_quoted_reply(self):
+        initial = self.ask("Запиши две позиции в ответе дословно, каждая на отдельной строке. "
+                           "Зелёная лента КТ-631. Красный шнур НМ-245.")
+        self.assertIn("КТ-631", initial.get("answer",""))
+        mid = self.ask("Для синего кабеля номер ЗВ-502. Напомни только этот номер.", dialog=initial["dialog"])
+        self.assertIn("ЗВ-502", mid.get("answer",""))
+        reply = self.ask("Какого цвета этот предмет? Ответь одним словом.", dialog=initial["dialog"],
+                         dialog_revision=mid["dialog_revision"], reply_to=initial["message_id"], quote="КТ-631")
+        self.assertRegex(reply.get("answer","").lower(), "зел[её]н")
+        self.assertNotRegex(reply["answer"].lower(), "син|красн")
+
+    def test_dialog_choices(self):
+        from portal import iam
+        from portal.db import transaction
+        with transaction() as s:
+            iam.demo_state(s)
+            state = iam.load(s)
+            for side in ("desired", "published"):
+                state[side]["groups"]["group-1"]["name"] = "members"
+            s.run("UPDATE iam_state SET desired=?,published=? WHERE id=1",
+                  (pack(state["desired"]), pack(state["published"])))
+        room = self.cmd("chief","room.save",{"title":"E-102","building":"ФФ"})
+        table = ("Имя;Место работы;Почта;Ключи\n"
+                 "А;Техгруппа;rookie@example.org;E-102\n"
+                 "Б;Радиоклуб;missing1@example.org;E-102\n"
+                 "В;Техгруппа;missing2@example.org;E-102\n"
+                 "Г;Радиоклуб;missing3@example.org;E-102\n"
+                 "Д;Радиоклуб;suond@example.org;E-102")
+        first = self.ask("Добавь людей в группы согласно данным в табличке. Добавь доступы к ключам "
+                         "согласно данным в табличке. Это поручение.", table)
+        self.assertEqual(first["state"], "clarify")
+        self.assertIn("Техгруппа", first["answer"])
+        handle = first["dialog"]
+        step = self.ask("Для техгруппы и радиоклуба группа members", dialog=handle)
+        calls = self.generations
+        for n in range(1, 4):
+            self.assertIn(f"missing{n}@", step["answer"])
+            step = self.ask("Пропустить", dialog=handle)
+        self.assertIn("suond@", step["answer"])
+        step = self.ask("Звук sound@example.org · Mail.ru", dialog=handle)
+        self.assertEqual(self.generations, calls)
+        self.assertEqual(step["state"], "proposal")
+        specs = {part["spec"]["relation"]:part["spec"] for part in [step,*step["additional"]]}
+        for kind, target in [("groups","group-1"), ("rooms",room["id"])]:
+            self.assertEqual({(x["person"],x["target"]) for x in specs[kind]["entries"]},
+                             {(self.people[k],target) for k in ("rookie","sound")})
+
     def test_access(self):
         self.sheet_case("access")
 

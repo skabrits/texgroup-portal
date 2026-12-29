@@ -117,7 +117,7 @@ def prepare(request, user, caps, sheets, work, goal, args, group=""):
             summary += " Среди доступных групп нет такого точного названия."
         summary += " Отметьте группы ниже или напишите точное название одной группы."
     work.pending = {"tool": "invite", "field": "group", "args": args, "goal": goal,
-                    "choices": choices, "revision": state["revision"]}
+                    "choices": choices, "revision": state["revision"], "picked":picked}
     return {"state": "invite", "emails": emails, "counts": counts, "groups": picked,
             "revision": state["revision"], "column": args["column.email"], "answer": summary}
 

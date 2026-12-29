@@ -1,5 +1,6 @@
 """One conversation with a bounded model/tool loop. All writes use the portal's existing review API."""
 import asyncio
+import time
 import re
 import secrets
 import httpx
@@ -69,6 +70,8 @@ def catalog(request, user, caps, work, sheets, question=""):
         if "iam" in pages:
             api["navigate"] += ". Для iam поле tab=pending" + ("|people|groups|applications" if iam.is_admin(actor) else "")
         material = {"API":api, "история":work.turns, "возможности и согласование":profile["policy"]}
+        if "python" in api:
+            material["программист"] = True
         if caps["lookup"] and enabled("PORTAL_AGENT_COMMANDS") and actor.human and actor.scope is None:
             api["schema"] = ("Для операций портала вне обычных инструментов поручи специалисту подбор OpenAPI. "
                              "В query кратко опиши цель, сущность и нужные данные без личных сведений. "
@@ -122,7 +125,7 @@ def catalog(request, user, caps, work, sheets, question=""):
                     api["revise"] = REVISE
                     material["справочник"] = [r["title"] for r in list(rooms.values())[:100]]
         elif work.file:
-            material["файл"] = "Прикреплён " + work.file[0] + ", содержимое приложено к запросу."
+            material["файл"] = "Прикреплён " + work.file + ", содержимое приложено к запросу."
         if work.spec:
             material["текущий черновик"] = public_spec(work.spec)
             if work.additional:
@@ -139,7 +142,7 @@ def focused_selection(work, material):
     'inspect' here returns to the full selector, with the attachment, history and API.
     No record access or action is dispatched from this private routing instruction.
     """
-    if not work.turns and work.file and work.file[0].lower().endswith(IMAGE_EXTENSIONS):
+    if not work.turns and work.file and work.file.lower().endswith(IMAGE_EXTENSIONS):
         return {"история":[], "выбор для изображения":True, "API":{
             "answer":"Достаточно прочитать, описать, перевести или разобрать изображение.",
             "inspect":"Нужны действия, данные портала, поиск, расчёт или выбор по содержимому файла."}}
@@ -147,7 +150,7 @@ def focused_selection(work, material):
     tool = draft.get("tool")
     if (work.turns and work.turns[-1].get("состояние") == "proposal" and not work.additional
             and tool in material["API"] and not work.spec.get("id") and not work.file):
-        return {"история":[], "текущий черновик":draft, "правка черновика":True, "API":{
+        return {"история":work.turns, "текущий черновик":draft, "правка черновика":True, "API":{
             tool:material["API"][tool], "inspect":"Другое поручение, вопрос или нужны дополнительные сведения."}}
 
 
@@ -325,13 +328,21 @@ def limit_context(material, question="", *, reading=False):
     turns = material["история"]
     if not reading:
         # A web summary may be quoted by the reader, never passed to a tool selector.
-        turns = [{k:v for k,v in turn.items() if k != "сводка из интернета"} for turn in turns]
+        turns = [{k:v for k,v in turn.items() if k != "сводка из интернета"
+                  and not (k == "цитата" and v.get("из интернета"))} for turn in turns]
+        if data.get("цитата ответа", {}).get("из интернета"):
+            data["цитата ответа"] = {"источник":"Фрагмент веб-сводки доступен при ответе."}
     used = len(pack(data))
     if used > 128000 and "фрагменты" in data:
         data.pop("фрагменты")
         used = len(pack(data))
     if turns:
         order = memory_order(turns, question)
+        # A comment on an old answer takes priority over mere lexical similarity.
+        target = data.get("цитата ответа", {}).get("сообщение", 0) - 1
+        if 0 <= target < len(turns):
+            order.remove(target)
+            order.insert(0, target)
         remaining = 139800 - used
         chosen = []
         for i in order:
@@ -387,15 +398,31 @@ def record_result(work, query, progress, result, notes, goal=""):
     text = result.get("answer") or progress.get("answer")
     if text and not result.get("application_result"):
         turn["ответ"] = text
-    if result["state"] == "clarify" and text and not work.pending:
+    if query.reply_to:
+        turn["цитата"] = agent.quote_for(work, query)
+    if result["state"] == "clarify" and text:
         options = result.get("options", [])
-        work.pending = {"goal": goal or query.question, "question": text, "options": options}
+        if not work.pending:
+            work.pending = {"goal": goal or query.question, "question": text, "options": options}
         if options:
             turn["варианты"] = options
+    if result.get("resolved"):
+        turn["принятые уточнения"] = result["resolved"]
+    if progress.get("rows") and result["state"] == "records":
+        titles = [r["title"] for r in progress["rows"] if r.get("title")][:20]
+        if not text and titles:
+            turn["ответ"] = "\n".join("- " + title for title in titles)
     if notes:
         turn["шаги"] = notes
     if result.get("spec"):
         work.spec = result["spec"]
+        work.reviews = [{k:card[k] for k in ("title","spec","controls") if k in card}
+                        for card in [result,*result.get("additional",[])] if result["state"] == "proposal"]
+        if result["state"] == "inventory":
+            work.reviews = [{k:result[k] for k in ("spec","count","ambiguous","audit_ref","mapping","ready")
+                             if k in result}]
+        if result["state"] == "blueprint":
+            work.reviews = [{"spec":work.spec}]
         work.additional = [card["spec"] for card in result.get("additional", [])]
         turn["предложено"] = public_spec(work.spec)
         if work.additional:
@@ -481,16 +508,84 @@ async def search_turn(request, query, user, caps, selected, progress, history, d
     return result
 
 
+async def answer_binding(request, user, caps, work, sheets, pending, query, progress, deadline, history):
+    """Resolve the reply in the open binding. Only a request to edit columns needs the mapper."""
+    answer = query.question.strip()
+    options = pending["options"]
+    if answer.isdecimal() and len(answer) <= 2 and 0 < int(answer) <= len(options):
+        answer = options[int(answer)-1]
+
+    async def bind(reply):
+        return await run_in_threadpool(apply_rows, request, user, caps, sheets, work, pending["goal"],
+                                       pending["recipes"], pending, reply)
+    try:
+        return await bind(answer)
+    except agent_links.ClarifyValue as issue:
+        # A named column in a correction can go straight to the schema worker.
+        if not issue.choices and re.search(r"(?<!\w)[A-Z]{1,2}(?!\w)", answer):
+            return None
+        item = specialists.begin(progress, "clarifier", "Связать ответ с вопросом о значениях таблицы")
+        start = time.monotonic()
+        progress["generations"] += 1
+        item["calls"] = 1
+        try:
+            async with asyncio.timeout_at(deadline):
+                choice = await agent.call_service({"mode":"action","role":"clarifier","effort":"select",
+                    "question":answer,"context":pack(issue.context(pending))}, None, progress)
+        except (TimeoutError, httpx.HTTPError):
+            choice = None
+        await run_in_threadpool(agent.check, request, user, caps, work.pages, history, force=True)
+        if isinstance(choice, planning.Choice):
+            if choice.tool in {"remap","other"}:
+                specialists.end(item,start,"Готово","Изменение столбцов" if choice.tool == "remap" else "Отдельный вопрос")
+                if choice.tool == "other":
+                    work.paused = pending
+                return None
+            bindings = issue.resolve(choice) if choice.tool == "resolve" else {}
+            if bindings:
+                # Opaque catalog IDs come solely from the current authorized directory.
+                pending["corrections"].update(bindings)
+                pending.pop("apply_to",None)
+                result = await bind("")
+                summary = [raw[:120] + " → " + (issue.labels.get(bindings[key]) or "пропуск")
+                           for key, raw in issue.sources.items() if key in bindings]
+                specialists.end(item,start,"Готово",", ".join(summary))
+                result["resolved"] = summary
+                return result
+        specialists.end(item,start,"Уточнение","Вариант не выбран")
+        pending.pop("apply_to",None)
+        work.pending = pending
+        return {"state":"clarify", "options":options,
+                "answer":"Не удалось однозначно сопоставить ответ. " + pending["question"]}
+
+
+async def prepare_content(work, raw, progress):
+    suffix = Path(work.file).suffix.lower()
+    upload = ("source" + suffix, raw, "application/octet-stream")
+    if suffix in TABLE_EXTENSIONS:
+        progress["stage"] = "Читаю таблицу"
+        work.content = {"sheets":await tables.read(upload)}
+    else:
+        progress["stage"] = "Читаю вложение"
+        async with httpx.AsyncClient(timeout=20, trust_env=False) as client:
+            response = await client.post("http://agent:8010/prepare", files={"file":upload})
+            data = response.raise_for_status().json()
+        require(data.get("text") or data.get("image"), "Не удалось прочитать документ или изображение.")
+        work.content = data
+
+
 async def run(request, query, user, caps, selected, sources, progress, history):
     # Finish permission checks and publish completed files before the outer stream expires.
     deadline = asyncio.get_running_loop().time() + time_limit() - 10
     work = selected["work"]
-    attachment = work.file
+    attachment = None
     await run_in_threadpool(agent.check,request,user,caps,work.pages,history,force=True)
     progress["steps"] = []
     progress["generations"] = 0
     pending = work.pending
     work.pending = None
+    if pending and (query.web_page or query.web_confirm or web_search.explicit(query.question) is not None):
+        work.paused = pending
     if query.web_page:
         require(enabled("PORTAL_WEB_READER") and work.web and query.web_page <= len(work.web["hits"])
                 and work.web["hits"][query.web_page-1]["url"] == query.web_url, "Список источников изменился.",409)
@@ -498,12 +593,16 @@ async def run(request, query, user, caps, selected, sources, progress, history):
     if query.web_confirm or web_search.explicit(query.question) is not None:
         return await search_turn(request, query, user, caps, selected, progress, history, deadline)
     work.pending_web = None
-    sheets = []
-    if attachment and attachment[0].endswith(TABLE_EXTENSIONS):
-        progress["stage"] = "Читаю таблицу"
-        sheets = await tables.read(attachment)
+    if work.file and not work.content:
+        raw = selected.get("raw")
+        if raw is None:
+            raw = await run_in_threadpool(knowledge.load, request, user, caps, work.origin)
+        await prepare_content(work, raw, progress)
+    sheets = work.content.get("sheets", [])
+    if sheets:
         progress["steps"].append("Листов в таблице · " + str(len(sheets)))
-        attachment = None
+    elif work.file:
+        attachment = work.content
     if pending and pending.get("tool") == "invite":
         if sheets and caps["invite"] and not (query.audit or query.prior or query.revision):
             result = await run_in_threadpool(agent_invites.resume, request, user, caps, sheets, work,
@@ -515,27 +614,28 @@ async def run(request, query, user, caps, selected, sources, progress, history):
         if pending["field"] == "group":
             pending = None
     if pending and pending.get("tool") == "batch" and pending.get("issue") and sheets and not (query.prior or query.audit):
-        answer = query.question.strip()
-        options = pending["options"]
-        if answer.isdecimal() and len(answer) <= 2 and 0 < int(answer) <= len(options):
-            answer = options[int(answer)-1]
-        try:
-            result = await run_in_threadpool(apply_rows, request, user, caps, sheets, work, pending["goal"],
-                                             pending["recipes"], pending, answer)
-        except Problem as exc:
-            if exc.status != 422:
-                raise
-            # Mapping errors belong to the turn. Keep the file, resolved choices and original goal.
-            work.pending = {**pending, "question":exc.message, "options":[], "issue":""}
-            result = {"state":"clarify", "answer":exc.message}
-        if result:
-            if work.pending and pending.get("goals"):
-                work.pending["goals"] = pending["goals"]
-            record_result(work, query, progress, result, [], pending["goal"])
-            selected["remember"] = True
-            return result
+        if (query.reply_to and query.reply_to != len(work.turns)) or (not query.apply_to and query.question.endswith("?")):
+            work.paused, pending = pending, None
+        else:
+            try:
+                result = await answer_binding(request, user, caps, work, sheets, pending, query, progress, deadline, history)
+            except Problem as exc:
+                if exc.status != 422:
+                    raise
+                work.pending = {**pending, "question":exc.message, "options":[], "issue":""}
+                result = {"state":"clarify", "answer":exc.message}
+            if result:
+                if work.pending and pending.get("goals"):
+                    work.pending["goals"] = pending["goals"]
+                record_result(work, query, progress, result, [], pending["goal"])
+                selected["remember"] = True
+                return result
+            if work.paused is pending:
+                pending = None
     discovery = "" if (work.file and not sheets) or query.audit or query.prior or query.record else query.question
     material, forms, pages = await run_in_threadpool(catalog,request,user,caps,work,sheets,discovery)
+    if work.paused:
+        material["отложенное уточнение"] = {k:work.paused.get(k, "") for k in ("goal","question")}
     if query.previous and not work.turns:
         material["предыдущие сообщения"] = query.previous
     if query.prior:
@@ -570,6 +670,8 @@ async def run(request, query, user, caps, selected, sources, progress, history):
         material["уточнение"] = clarification
         if pending.get("tool") == "batch" and pending.get("recipes"):
             material["предыдущее сопоставление"] = pending["recipes"]
+            material["принятые уточнения"] = [t["принятые уточнения"] for t in work.turns
+                                                 if t.get("принятые уточнения")][-8:]
         current = (f"Поручение: {subject[:5400]}\nОтвет пользователя на уточнение: {query.question[:1600]}\n"
                    f"Продолжи с учётом ответа. Не задавай тот же вопрос снова.")
     # Limit the model's tool schema for an explicit invitation. Column and subset selection
@@ -615,8 +717,11 @@ async def run(request, query, user, caps, selected, sources, progress, history):
         progress["generations"] += 1
         progress.pop("thinking",None)
         text = question or current
+        inputs = material if context is None else context
+        if query.reply_to and role == "lead":
+            inputs = {**inputs, "цитата ответа":agent.quote_for(work,query,with_context=True)}
         job = {"mode":mode, "question":text,
-               "context":limit_context(material if context is None else context, text, reading=mode=="answer"),
+               "context":limit_context(inputs, text, reading=mode=="answer"),
                "effort":effort}
         if role != "lead":
             job["role"] = role
@@ -679,6 +784,103 @@ async def run(request, query, user, caps, selected, sources, progress, history):
         await verify()
         return data
 
+    executed = set()
+    completed_calculations = {}
+
+    async def calculate(task, args, *, parent=None, depth=1, publish=True):
+        nonlocal deadline
+        require(caps.get("code") and "python" in api, "Вычисления недоступны.", 403)
+        require(depth <= specialists.MAX_DEPTH, "Заверши расчёт по имеющимся данным.")
+        await verify()
+        text = ""
+        if work.file and Path(work.file).suffix.lower() in {".txt", ".md", ".pdf", ".docx"}:
+            text = work.content.get("text", "")
+            require(text, "Не удалось извлечь текст для вычисления.")
+        context = {"история":[], "API":{"python":lab.HELP}, "источники":lab.inputs(sheets, work, text)}
+        # For a complete calculation the original request is authoritative. A
+        # planner's paraphrase may silently introduce extra filters or omit rows.
+        if args.get("task") and args.get("next") != "finish":
+            context["предложение координатора"] = args["task"][:600]
+        if "расчёт" in material:
+            context["предыдущий результат"] = material["расчёт"]
+        if work.turns:
+            context["предыдущий запрос"] = work.turns[-1].get("пользователь","")[:1200]
+        runs = progress.setdefault("calculations", [])
+        item = specialists.begin(progress, "programmer", args.get("task") or task[:600], parent=parent)
+        clock = asyncio.get_running_loop()
+        started = clock.time()
+        error = "Для продолжения нужен ещё один шаг вычислений."
+        # Older agents may have supplied code directly. All corrections use the same isolated worker.
+        direct = {k:v for k,v in args.items() if k != "next"} if "code" in args else None
+        for attempt in range(lab.MAX_ATTEMPTS):
+            if len(runs) >= lab.MAX_RUNS or progress["generations"] + depth + 1 >= specialists.MAX_CALLS:
+                break
+            if direct is not None:
+                fields, direct = direct, None
+            else:
+                item["calls"] += 1
+                progress["stage"] = "Исправляю программу" if attempt else "Пишу программу"
+                choice = await generate("action", "repair" if attempt else "select",
+                                        role="programmer", context=context, question=task)
+                if not isinstance(choice, planning.Choice):
+                    if choice.get("state") == "unavailable":
+                        error = "Модель не вернула программу."
+                        progress["steps"].append("Python · " + error)
+                        continue
+                    if choice.get("state") != "invalid_action":
+                        error = "Не удалось получить программу от модели."
+                        break
+                    truncated = choice.get("reason") == "truncated"
+                    error = "Программа оборвалась при генерации." if truncated else "Не удалось разобрать программу."
+                    context["ошибка"] = (error + " Верни source и короткий законченный code без пояснений. "
+                                         "Обрабатывай строки циклом, не переписывай содержимое таблицы.")
+                    progress["steps"].append("Python · " + error)
+                    continue
+                require(choice.tool == "python", "Программисту доступен только Python.", 403)
+                fields = choice.args()
+            try:
+                config = lab.prepare(fields, sheets, work, text)
+                key = lab.fingerprint(config)
+                require(key not in executed, "Этот код на этих данных уже запускался. Исправь программу.")
+                await verify()
+                executed.add(key)
+                progress["stage"] = "Считаю в отдельном контейнере"
+                calc = {"code":config["code"],"status":"Выполняется","rows":len(config["rows"])}
+                runs.append(calc)
+                start = clock.time()
+                try:
+                    output, rows = await run_in_threadpool(lab.execute, config)
+                except Problem as exc:
+                    calc.update(status="Прервано", text=exc.message)
+                    raise
+                finally:
+                    deadline += min(lab.wait_limit(), clock.time() - start)
+                    if len(runs) >= lab.MAX_RUNS:
+                        api.pop("python", None)
+            except Problem as exc:
+                if exc.status != 422:
+                    raise
+                error = exc.message
+                context["исправление"] = {"программа":fields, "ошибка":error}
+                progress["steps"].append("Python · " + error[:120])
+                continue
+            await verify()
+            calc.update(status="Готово", text=output)
+            if rows and publish:
+                calc["csv"] = work.publish({"name":"calculation.csv","rows":rows})["ref"]
+                tables.include_outputs(material,work)
+            elif rows:
+                output = (output + "\n" + pack(tables.excerpt(rows, 3000))).strip()
+            result = {"текст":output, "таблица":calc.get("csv")}
+            progress["steps"].append("Python · " + (calc.get("csv") or "Готово"))
+            specialists.end(item, started, "Готово", output[:500] or f"Таблица {calc['csv']} · {len(rows)-1} стр.")
+            return result
+        specialists.end(item, started, "Не завершено", error)
+        raise Problem(422, error)
+
+    def calculation_answer(result):
+        return {"state":"model","answer":result["текст"] or "Расчёт готов. Итоги в CSV."}
+
     reports = {}
 
     async def delegate(role, task, *, depth=1, parent=None):
@@ -693,11 +895,20 @@ async def run(request, query, user, caps, selected, sources, progress, history):
         remaining = specialists.MAX_CALLS - progress["generations"] - 2 - (depth - 1)
         require(remaining >= 2, "Заверши по собранным результатам.")
         reports[identity] = None
-        report = await specialists.run(role, task, material, work, sheets, progress, consult,
-                                       read_records, read_guide, remaining, materials=materials,
-                                       child=delegate, depth=depth, parent=parent)
+        if role == "programmer":
+            require(0 < len(task) <= 600, "Нужна конкретная задача программисту.")
+            result = await calculate(task, {}, depth=depth, parent=parent)
+            report = {"роль":role, "задача":task, "расчёт":result,
+                      "вывод":result["текст"][:600] or "Таблица " + result["таблица"]}
+        else:
+            report = await specialists.run(role, task, material, work, sheets, progress, consult,
+                                           read_records, read_guide, remaining, materials=materials,
+                                           child=delegate, python=calculate, depth=depth, parent=parent)
         reports[identity] = report
         if depth == 1:
+            report = report.copy()
+            if report.get("расчёт"):
+                material["расчёт"] = report.pop("расчёт")
             material.setdefault("итоги специалистов", []).append(report)
             # The full evidence stays with each worker. Keep the findings in the lead context.
             for old in material["итоги специалистов"][:-1]:
@@ -781,14 +992,30 @@ async def run(request, query, user, caps, selected, sources, progress, history):
                        "Для каждого укажи цель словами пользователя, до 12 этапов. "
                        "Похожие записи обрабатывай вместе. Выполни первый этап до подтверждения.")
     assignment = specialists.requested_assignment(current, material)
+    assigned_answer = None
     if assignment and not roster and len(assignment[1]) <= 600:
         named_role, task = assignment
-        await delegate(named_role, task)
+        try:
+            report = await delegate(named_role, task)
+        except Problem as exc:
+            if exc.status != 422:
+                raise
+            result = {"state":"partial", "answer":exc.message}
+            record_result(work, query, progress, result, notes, subject)
+            selected["remember"] = True
+            return result
         material["поручение выполнено специалистом"] = named_role
         api["answer"] += " Передай результат специалиста. Созданный CSV прилагается автоматически."
+        # An explicitly addressed worker received the whole request. For model-selected
+        # subgoals the coordinator still decides how to combine the results.
+        if named_role in {"analyst", "programmer"} and not work.plan:
+            if "расчёт" in material:
+                assigned_answer = calculation_answer(material["расчёт"])
+            elif report.get("вывод") and report.get("факты") and report["факты"][-1].get("операция") == "python":
+                assigned_answer = {"state":"model", "answer":report["вывод"]}
     batch_goals = pending.get("goals", []) if followup and pending.get("tool") == "batch" else []
     focus = None
-    if not (work.plan or pending or query.record or query.prior or query.previous or assignment):
+    if not (work.plan or pending or query.record or query.prior or query.previous or query.reply_to or assignment):
         focus = focused_selection(work, material)
 
     # A specialist may have already produced the entire deliverable. Give the coordinator
@@ -811,6 +1038,9 @@ async def run(request, query, user, caps, selected, sources, progress, history):
                 "рабочий CSV":file["totals"]}
 
     for step in range(1, STEPS+1):
+        if assigned_answer:
+            result = assigned_answer
+            break
         if "проверка" not in material and "сверка вопроса" not in material:
             repairs = 0
         progress.update(step=step, stage="Уточняю план" if repairs else "Выбираю действие")
@@ -825,6 +1055,8 @@ async def run(request, query, user, caps, selected, sources, progress, history):
             for key in ("table","lookup","inspect","materials","python","apps","schema","openfile","plan","batch"):
                 api.pop(key,None)
         can_delegate = not roster and len(progress.get("team", [])) < specialists.MAX_JOBS
+        if not can_delegate or remaining < 4:
+            api.pop("python", None)
         if can_delegate and remaining >= 5 and not final_step:
             api["delegate"] = specialists.delegation_api(material)
         else:
@@ -974,7 +1206,7 @@ async def run(request, query, user, caps, selected, sources, progress, history):
                 break
             if op == "webread":
                 return await search_turn(request, query, user, caps, selected, progress, history, deadline, reuse=True)
-            if op in ("lookup","inspect","table","delegate","materials","python","apps","schema"):
+            if op in ("lookup","inspect","table","delegate","materials","apps","schema"):
                 signature = (op,tuple(sorted(args.items())),len(records) if op=="inspect" else 0)
                 require(signature not in seen, "Этот шаг уже выполнен. Используйте его результат.")
                 seen.add(signature)
@@ -987,12 +1219,10 @@ async def run(request, query, user, caps, selected, sources, progress, history):
                 raw = await run_in_threadpool(knowledge.load,request,user,caps,ref)
                 require(0 < len(raw) <= knowledge.SIZE,"Проверьте размер файла.")
                 await verify()
-                upload = ("source" + suffix,raw,"application/octet-stream")
-                if suffix in TABLE_EXTENSIONS:
-                    sheets = await tables.read(upload)
-                else:
-                    attachment = upload
-                work.replace_file(upload)
+                work.replace_file(ref["title"], origin=ref)
+                await prepare_content(work, raw, progress)
+                sheets = work.content.get("sheets", [])
+                attachment = None if sheets else work.content
                 progress["opened_file"] = ref["title"]
                 progress["steps"].append("Открыт файл · " + ref["title"])
                 # Rebuild the same attachment-specific schema as a direct file upload.
@@ -1084,29 +1314,30 @@ async def run(request, query, user, caps, selected, sources, progress, history):
                 result = response
                 break
             if op == "python":
-                runs = progress.setdefault("calculations",[])
-                require(caps["code"] and len(runs) < lab.MAX_RUNS,"Лимит вычислений в этом сообщении исчерпан.")
-                config = lab.prepare(args,sheets,work)
-                progress["stage"] = "Считаю в отдельном контейнере"
-                calc = {"code":config["code"],"status":"Выполняется","rows":len(config["rows"])}
-                runs.append(calc)
-                started = asyncio.get_running_loop().time()
+                signature = (current, tuple(sorted(args.items())), tuple(work.tables))
+                if signature in completed_calculations:
+                    result = calculation_answer(completed_calculations[signature])
+                    break
                 try:
-                    text, rows = await run_in_threadpool(lab.execute,config)
+                    result = await calculate(current, args)
                 except Problem as exc:
-                    calc.update(status="Прервано",text=exc.message)
-                    raise
-                finally:
-                    deadline += min(lab.wait_limit(), asyncio.get_running_loop().time() - started)
-                await verify()
-                calc.update(status="Готово",text=text)
-                if rows:
-                    calc["csv"] = work.publish({"name":"calculation.csv","rows":rows})["ref"]
-                    tables.include_outputs(material,work)
-                material["расчёт"] = {"текст":text,"таблица":calc.get("csv")}
-                notes.append({"расчёт":text[:600],"таблица":calc.get("csv")})
-                progress["steps"].append("Python · " + (calc.get("csv") or "Готово"))
-                continue
+                    if exc.status != 422:
+                        raise
+                    # The programmer already used its repair budget. Preserve the
+                    # original task and data instead of asking the lead to retry it.
+                    result = {"state":"partial","answer":exc.message + " Напишите «Продолжай», чтобы повторить расчёт."}
+                    break
+                completed_calculations[signature] = result
+                material["расчёт"] = result
+                notes.append({"расчёт":result["текст"][:600],"таблица":result["таблица"]})
+                if args.get("next") == "finish":
+                    result = calculation_answer(result)
+                    break
+                if args.get("next") != "explain":
+                    continue
+                op = "answer"
+                material.pop("фрагменты", None)
+                material.pop("вложение", None)
             if op == "materials":
                 result = await materials(args)
                 material.setdefault("найденные материалы",[]).append(result)

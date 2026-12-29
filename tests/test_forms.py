@@ -1,13 +1,15 @@
 import base64
 from io import BytesIO
 import json
+import os
+from unittest.mock import patch
 from zipfile import ZipFile
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from docx import Document
 from portal.db import Problem, pack, transaction
-from portal import word_forms
+from portal import iam, word_forms
 from tests.test_portal import PortalFixture
 
 
@@ -20,6 +22,30 @@ class PrivateDocuments(PortalFixture):
         resp = self.browsers[role].post("/api/v1/forms/"+path,json=data,headers={"X-Portal-Actor":self.people[role]})
         self.assertEqual(resp.status_code,expected,resp.text[:200])
         return resp.json()
+
+    def test_roster_projects_personal_and_published_access_fields(self):
+        self.assertEqual(self.get("rookie", "forms/bio")["labels"]["workplace"], "Место работы")
+        with transaction() as s:
+            s.run("INSERT INTO personal_fields VALUES (?,?)", ("workplace", "Другая категория"))
+            s.run("INSERT INTO personal_fields VALUES (?,?)", ("employer", "Место работы"))
+            iam.demo_state(s)
+            state = iam.load(s)
+            for stage in ("desired", "published"):
+                state[stage]["groups"]["group-0"]["roles"].extend(["portal:app:bambuddy", "portal:app:fusion"])
+            state["desired"]["people"][self.people["rookie"]]["groups"].append("trusted")
+            state["observed"]["people"][self.people["rookie"]]["direct_collections"] = ["demo-1", "demo-3"]
+            s.run("UPDATE iam_state SET desired=?,published=?,observed=? WHERE id=1",
+                  tuple(pack(state[k]) for k in ("desired", "published", "observed")))
+        values = dict(fio="Иван Иванов", workphone="123-45", course="2, магистратура", direction="Физика",
+                      employer="Техгруппа", workplace="Скрыто", note="Личная заметка", role="Должность")
+        self.post("bio", {"values":values, "revision":0}, "rookie")
+        with patch.dict(os.environ, BAMBUDDY_URL="https://bb.example.org", FUSION_URL=""):
+            entries = self.get("chief", "forms/roster")["people"]
+        self.assertNotIn("pending1@example.org", str(entries))
+        entry, = [v for v in entries if v["email"] == "rookie@example.org"]
+        self.assertEqual(entry, dict(fio="Иван Иванов", phone="123-45", course="2, магистратура",
+            direction="Физика", workplace="Техгруппа", groups=["Звуковая группа"], email="rookie@example.org",
+            rooms=[], applications=["Bambuddy"], collections=["Документация", "Сцена"]))
 
     def test_bio_access_and_separation_from_signature(self):
         self.post("fields", {"code":"faculty","label":"Факультет"})
@@ -55,6 +81,65 @@ class PrivateDocuments(PortalFixture):
         self.assertEqual(self.get("chief",path)["values"],{})
         with transaction() as s:
             self.assertNotIn("123-45",str(s.rows("SELECT detail FROM audit WHERE action LIKE ?",("forms.bio%",))))
+
+    def test_chief_can_fill_and_correct_another_bio_with_revision_and_audit(self):
+        account = self.people["rookie"]
+        path = "bio/team/" + account
+        self.post("fields", {"code":"faculty", "label":"Факультет"})
+        with transaction() as s:
+            s.run("INSERT INTO personal_vaults VALUES(?,1,'user-key',?)", (account, pack({"data":"sealed"})))
+        roster = self.get("chief", "forms/roster?edit=true")
+        self.assertEqual(roster["labels"]["faculty"], "Факультет")
+        self.assertFalse(next(r for r in roster["people"] if r["id"] == account)["filled"])
+        before = self.get("chief", "forms/" + path)
+        self.assertEqual(before, {"revision":0, "values":{}})
+        values = {"fio":"Алина Петрова", "course":"3", "faculty":"Физфак", "phone":"123-45"}
+        saved = self.post(path, {"revision":0, "values":values})
+        self.assertEqual(saved, {"revision":1, "values":values})
+        self.assertEqual(self.get("rookie", "forms/bio")["values"], values)
+        self.assertEqual(self.get("chief", "forms/bio")["values"], {})
+        self.post("bio", before, "rookie", 409)
+        self.post("bio", dict(saved, values=dict(values, course="4")), "rookie")
+        self.post(path, saved, expected=409)
+        updated = self.post(path, {"revision":2, "values":{"phone":"", "fio":"  Алина М. Петрова  "}})
+        self.assertEqual(updated, {"revision":3, "values":{"faculty":"Физфак", "course":"4", "fio":"Алина М. Петрова"}})
+        self.assertEqual(self.get("rookie","forms/vault")["data"], "sealed")
+        row = next(r for r in self.get("chief", "forms/roster?edit=true")["people"] if r["id"] == account)
+        self.assertTrue(row["filled"])
+        self.assertEqual((row["fio"], row["phone"], row["course"]), ("Алина М. Петрова", "", "4"))
+        with transaction() as s:
+            audit = s.rows("SELECT actor,target,detail FROM audit WHERE action='forms.bio.team' ORDER BY detail")
+        self.assertEqual(audit, [dict(actor=self.people["chief"], target=account, detail=pack({"revision":n}))
+                                 for n in (1,3)])
+
+    def test_team_bio_requires_current_chief_web_session_and_active_person(self):
+        path = "bio/team/" + self.people["rookie"]
+        body = {"revision":0, "values":{"course":"4"}}
+        chief = self.browsers["chief"]
+        uri = "/api/v1/forms/" + path
+        self.assertEqual(chief.post(uri, json=body).status_code, 409)
+        self.assertEqual(chief.post(uri, json=body, headers={"X-Portal-Actor":self.people["rookie"]}).status_code, 409)
+        token = self.cmd("chief","token.create",{"name":"bio","operations":[],"entities":["documents"]})
+        self.assertEqual(chief.post(uri, json=body, headers={"Authorization":"Bearer "+token["token"],
+                         "X-Portal-Actor":self.people["chief"]}).status_code, 403)
+        with transaction() as s:
+            s.run("UPDATE principals SET groups_json=? WHERE id=?",
+                  (pack(["tg-team","portal:iam-admin","portal:roster-reader"]), self.people["sound"]))
+        self.assertTrue(self.get("sound", "forms/roster")["people"])
+        self.assertEqual(self.browsers["sound"].get("/api/v1/forms/roster?edit=true").status_code, 403)
+        for role in ("sound","store","rookie","service"):
+            self.post(path, body, role, 403)
+        for invalid in (dict(body, migrated_vault=None), dict(body, account=self.people["chief"]),
+                        dict(body, values={"signature":"data"}), dict(body, values={"unknown":"value"})):
+            self.post(path, invalid, expected=422)
+        self.post("bio/team/"+self.people["service"], body, expected=404)
+        self.assertEqual(self.get("chief","forms/"+path)["revision"],0)
+        with transaction() as s:
+            s.run("UPDATE principals SET active=0 WHERE id=?", (self.people["rookie"],))
+        self.post(path, body, expected=404)
+        with transaction() as s:
+            s.run("UPDATE principals SET groups_json=? WHERE id=?", (pack(["tg-team"]), self.people["chief"]))
+        self.post("bio/team/"+self.people["store"], body, expected=403)
 
     def test_unsigned_doc_uses_only_reviewed_bio_fields_at_confirmed_revision(self):
         form = self.post("outline",{"title":"Список","body":"Имя {{ person.fio }}"})

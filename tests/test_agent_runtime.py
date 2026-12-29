@@ -466,6 +466,9 @@ class AgentRuntime(PortalFixture):
         self.assertTrue(chosen["has_file"])
         self.assertEqual(chosen["groups"], ["group-1"])
         self.assertEqual(chosen["emails"], draft["emails"])
+        restored = self.get("chief","agent/dialogs/" + draft["dialog"])["invitation"]
+        self.assertEqual(restored["emails"],draft["emails"])
+        self.assertEqual(restored["groups"],["group-1"])
         self.assertEqual(len(self.outgoing), 1)
         self.assertEqual(self.get("chief", "agent/invitation"), before)
 

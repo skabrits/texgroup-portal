@@ -1,4 +1,4 @@
-import {h, act, api, link, nav, panel, sectionHead, table, actions, session, asyncButton, notice, empty, when, modal, refresh} from "./ui.js";
+import {h, act, api, link, nav, panel, sectionHead, table, actions, session, asyncButton, notice, empty, when, modal, closeDialog, refresh} from "./ui.js";
 import {unlock, saveProfile, prepareMigration, signatureImage, seal, contribution, completedFile} from "./private-doc.js";
 
 let suggestion;
@@ -74,9 +74,9 @@ export async function adminFields() {
     const data=await api(root+"/fields");
     return panel("Личные поля участников",categoryEditor(data.labels));
 }
-function bioEditor(data, onSaved) {
+function bioEditor(data, {participant, onSaved, compact=false}={}) {
     let migratedVault;
-    const fields=Object.fromEntries(Object.keys(data.labels).map(k=>[k,input(data.values[k])]));
+    const fields=Object.fromEntries(Object.keys(data.labels).map(k=>[k,input(data.values[k],{autocomplete:"off"})]));
     const message=h("small",{class:"wf-hint",role:"status"});
     const legacy=h("details",{class:"wf-help"});
     if (data.legacy && data.documents) {
@@ -106,10 +106,20 @@ function bioEditor(data, onSaved) {
     }
     const save=asyncButton("Сохранить анкету",async()=>{
         if (data.account!==session.me?.id) throw Error("Аккаунт изменился.");
-        const values=Object.fromEntries(Object.entries(fields).map(([k,c])=>[k,c.value.trim()]));
+        const values={};
+        for (const [key,control] of Object.entries(fields)) {
+            const value=control.value.trim();
+            if (!participant || value!==(data.values[key]||"")) values[key]=value;
+        }
+        if (participant && !Object.keys(values).length) {
+            message.textContent="Изменений нет";
+            return;
+        }
         let saved;
         try {
-            saved=await post("/bio",{revision:data.revision,values,migrated_vault:migratedVault});
+            const body={revision:data.revision,values};
+            if (participant) saved=await post("/bio/team/"+encodeURIComponent(participant.id),body);
+            else saved=await post("/bio",{...body,migrated_vault:migratedVault});
         } catch (error) {
             message.textContent=error.message;
             return;
@@ -120,15 +130,16 @@ function bioEditor(data, onSaved) {
         }
         data.revision=saved.revision;
         data.values=saved.values;
-        if (session.me?.id===data.account && session.me.onboarding) {
+        const owner=participant?.id || data.account;
+        if (session.me?.id===owner && session.me.onboarding) {
             session.me.onboarding.bio=Object.keys(saved.values).length>0;
         }
         message.textContent="Анкета сохранена";
-        if (save.isConnected) onSaved?.();
+        if (save.isConnected) await onSaved?.(saved);
     },"primary");
     const main=[], more=[];
     for (const [key,control] of Object.entries(fields)) {
-        const extra=onSaved && !["fio","course","direction","phone"].includes(key);
+        const extra=compact && !["fio","course","direction","phone"].includes(key);
         (extra?more:main).push(field(data.labels[key],control));
     }
     const extraFields=more.length>0 && h("details",{class:"wf-help"},
@@ -137,37 +148,61 @@ function bioEditor(data, onSaved) {
     controls.addEventListener("input",()=>{
         if (!migratedVault) message.textContent="";
     });
-    const content=stack(
-        hint("Заполните нужные поля. Их увидите вы и глава техгруппы. Передачу данных автору документа вы подтверждаете отдельно."),
-        data.legacy && data.documents && legacy,controls,actions(save,message));
+    const help=participant ? participant.email && hint(participant.email) :
+        hint("Вы и глава техгруппы можете заполнять и исправлять анкету. В «Составе» участники с правом просмотра видят ФИО, мобильный или служебный телефон, место работы, курс и направление. Передачу данных автору документа вы подтверждаете отдельно.");
+    const buttons=actions(save,participant && act("Отмена",closeDialog),message);
+    if (participant) buttons.classList.add("bio-actions");
+    const content=stack(help,data.legacy && data.documents && legacy,controls,buttons);
     return onSaved ? content : panel("Анкета · Bio",content);
 }
 
 export async function openBioEditor(button) {
     const data=await api(root+"/bio");
     if (!button.isConnected || data.account!==session.me?.id) return;
-    const content=bioEditor(data,()=>{
-        close();
-        notice("Анкета сохранена");
-        refresh();
+    const content=bioEditor(data,{
+        compact:true,
+        onSaved:()=>{
+            close();
+            notice("Анкета сохранена");
+            refresh();
+        }
     });
     const close=modal("Анкета · Bio",content,true);
 }
 
+export function teamBioButton(person, labels, onSaved, {roster=false}={}) {
+    const account=session.me.id;
+    const name=person.name || person.fio;
+    const editLabel=roster ? "Изменить Bio" : "Открыть анкету";
+    const label=person.filled ? editLabel : "Заполнить Bio";
+    const button=asyncButton(label,async()=>{
+        const bio=await api(root+"/bio/team/"+encodeURIComponent(person.id));
+        if (!button.isConnected || account!==session.me?.id) return;
+        document.querySelector('#notices [data-category="team-bio"]')?.remove();
+        const content=bioEditor({...bio,labels,account},{
+            participant:person,
+            onSaved:async saved=>{
+                close();
+                if (account!==session.me?.id) return;
+                notice("Анкета сохранена","team-bio",2500);
+                if (button.isConnected) await onSaved(saved);
+            }
+        });
+        const close=modal("Bio · "+name,content,true);
+    },roster ? "small subtle roster-edit" : "small","edit");
+    button.setAttribute("aria-label",label+" · "+name);
+    return button;
+}
+
 async function teamBios() {
     const {people,labels}=await api(root+"/bio/team");
-    const account=session.me.id;
     const search=input("",{type:"search",placeholder:"Найти участника","aria-label":"Найти участника"});
     const list=h("div");
     function row(person) {
-        const open=asyncButton("Открыть анкету",async()=>{
-            const {values}=await api(root+"/bio/team/"+encodeURIComponent(person.id));
-            if (!list.isConnected || account!==session.me?.id) return;
-            const lines=Object.entries(labels).filter(([key])=>values[key]).map(([key,title])=>
-                h("div",{},hint(title),h("div",{},values[key])));
-            modal(person.name,stack(...(lines.length ? lines : ["Анкета пока пустая."])));
-        },"small");
-        return [person.name,person.filled?open:hint("Не заполнена")];
+        return [person.name,teamBioButton(person,labels,saved=>{
+            person.filled=Object.keys(saved.values).length>0;
+            draw();
+        })];
     }
     function draw() {
         const query=search.value.trim().toLowerCase();
@@ -176,7 +211,7 @@ async function teamBios() {
     }
     search.addEventListener("input",draw);
     draw();
-    return panel("Анкеты команды",list,search);
+    return panel("Анкеты команды",list,actions(link("Состав","roster","","btn"),search));
 }
 
 function signatureEditor(data) {
