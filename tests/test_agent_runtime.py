@@ -376,6 +376,24 @@ class AgentRuntime(PortalFixture):
             return base(request)
         self.local_model = scripted
 
+    def test_chat_routes_a_photo_by_intent_and_binds_actions_only_after_seeing_it(self):
+        self.enable_llama(32768)
+        photo = io.BytesIO()
+        Image.new("RGB", (120, 150), "blue").save(photo, format="PNG")
+        attachment = ("photo.png", photo.getvalue())
+        self.chat_steps(("answer",{}), "Синий", ("inspect",{}), ("room",{"title":"Аудитория 15"}))
+        reply = self.ask("Какого цвета картинка?", attachment, mode="chat")
+        self.assertEqual(reply["answer"], "Синий")
+        draft = self.ask("Создай помещение с вывески", attachment, mode="chat")
+        self.assertEqual(draft["spec"]["title"], "Аудитория 15")
+        self.assertEqual(len(self.outgoing), 4)
+        for request in self.outgoing[::2]:
+            self.assertIsInstance(request["messages"][-1]["content"], str)
+            choices = request["response_format"]["json_schema"]["schema"]["properties"]["tool"]["enum"]
+            self.assertEqual(set(choices), {"answer","inspect"})
+        for request in self.outgoing[1::2]:
+            self.assertEqual(request["messages"][-1]["content"][0]["type"], "image_url")
+
     def test_long_history_keeps_goal_relevant_correction_and_tail_with_a_file(self):
         from portal import dialog_memory
         self.enable_llama(32768)
@@ -451,6 +469,24 @@ class AgentRuntime(PortalFixture):
         self.assertEqual(len(self.outgoing), 1)
         self.assertEqual(self.get("chief", "agent/invitation"), before)
 
+    def test_invite_header_only_range_returns_for_repair(self):
+        self.enable_llama(32768)
+        self.chat_steps(pack({"tool":"invite", "fields":{"column.email":"B","first":"1","last":"1"}}),
+                        pack({"tool":"invite", "fields":{"column.email":"B","filter":"","equals":""}}))
+        data = "Кто;Связь\nА;one@gmail.com\nБ;two@vk.com"
+        result = self.ask("Пригласи всех новых из списка", ("test.csv", data.encode()), mode="chat")
+        self.assertEqual(result["emails"], ["one@gmail.com", "two@vk.com"])
+        self.assertIn("нет адресов",self.outgoing[1]["messages"][-1]["content"])
+        self.assertEqual(result["groups"], [])
+
+    def test_invite_explicit_range_and_filter_apply_together(self):
+        self.enable_llama(32768)
+        self.chat_steps(pack({"tool":"invite", "fields":{
+            "column.email":"B","rows":"3:4","filter":"C","equals":"да"}}))
+        data = "Кто;Связь;Выбран\nА;one@gmail.com;да\nБ;two@vk.com;да\nВ;three@vk.com;нет"
+        result = self.ask("Пригласи выбранных из строк 3 и 4", ("test.csv", data.encode()), mode="chat")
+        self.assertEqual(result["emails"], ["two@vk.com"])
+
     def test_invite_named_fields_bind_actual_table(self):
         self.enable_llama(32768)
         self.chat_steps(pack({"tool":"invite", "fields":{"column.email":"B","filter":"C","equals":"да"}}))
@@ -508,7 +544,7 @@ class AgentRuntime(PortalFixture):
             ("ask",{"option.1":"B","option.2":"F"},"B или F для хранения?"),
             ("inventory",{"room":"B","inventory":"C","title":"D","qty":"E","ignore":["F"],
                           "numbered":"true","category":"dean","fix":[{"row":"2","title":"Пульт"}]}),
-            ("table",{"group":"B","sum":"E"}), ("answer",{}), "Всего пять.",
+            ("table",{"group":"B","sum":"E"}), ("answer",{}), pack({"layout":"table","order":[]}),
             ("revise",{"title.3":"Штатив"}), ("answer",{}), "Есть подтверждение портала.")
         first = self.ask("Добавь оборудование по приказу, пронумеруй дубли",("a.csv",body.encode()),with_tools=True)
         self.assertEqual(first["options"],["B","F"])
@@ -525,7 +561,7 @@ class AgentRuntime(PortalFixture):
         self.assertNotIn("private",pack(result))
         self.assertIn("рабочий CSV",self.outgoing[-1]["messages"][-1]["content"])
         revised = self.ask("Переименуй третью в Штатив", mode="chat",dialog=thread)
-        self.assertIn("Всего пять.",self.outgoing[-1]["messages"][-1]["content"])
+        self.assertIn("102 — 5", self.outgoing[-1]["messages"][-1]["content"])
         self.assertEqual(revised["spec"]["rows"][2]["title"], "Штатив")
         client = self.browsers["chief"]
         token = client.post("/api/v1/agent/preview",json=revised["spec"]).json()["token"]
@@ -557,6 +593,70 @@ class AgentRuntime(PortalFixture):
         client = self.browsers["chief"]
         self.assertEqual(client.post("/api/v1/agent/forget",json={"dialog":first["dialog"]}).status_code,200)
         self.assertEqual(client.post("/api/v1/agent/ask",data=data).status_code,409)
+
+    def test_chat_task_plan_is_the_active_draft_on_the_next_turn(self):
+        self.enable_llama(32768)
+        self.chat_steps(("tasks",{}), pack({"titles":["Подготовить стойки"]}),
+                        pack({"tool":"create","titles":["Подготовить стойки","Вернуть ключ"]}))
+        plan = self.ask("Составь список работ",mode="chat")
+        self.assertEqual(plan["state"],"proposal")
+        reply = self.ask("Добавь второй пункт про ключ",mode="chat",dialog=plan["dialog"])
+        self.assertEqual(reply["spec"]["titles"],["Подготовить стойки","Вернуть ключ"])
+        context = json.loads(self.outgoing[-1]["messages"][-1]["content"])["материалы портала"]
+        self.assertEqual(context["текущий черновик"],{"tool":"create","titles":["Подготовить стойки"]})
+
+    def test_followup_task_uses_resolved_reference_once_but_a_document_can_still_supply_work(self):
+        self.enable_llama(32768)
+        self.chat_steps(("answer",{}), "Секция 48", pack({"tool":"create","titles":["Подготовить секцию 48"]}),
+                        ("tasks",{}), pack({"titles":["Разобрать столы"]}))
+        start = self.ask("Теперь у нас секция 48", mode="chat")
+        draft = self.ask("Подготовь задачу для этой секции", mode="chat", dialog=start["dialog"])
+        self.assertEqual(draft["spec"]["titles"], ["Подготовить секцию 48"])
+        self.assertEqual(len(self.outgoing), 3)
+        context = json.loads(self.outgoing[-1]["messages"][-1]["content"])["материалы портала"]
+        self.assertIn("48", pack(context["история"]))
+        self.assertIn("create", context["API"])
+        self.assertNotIn("tasks", context["API"])
+        self.ask("Теперь составь план из документа", ("plan.txt","Разобрать столы".encode()),
+                 mode="chat", dialog=draft["dialog"])
+        material = json.loads(self.outgoing[-2]["messages"][-1]["content"])["материалы портала"]
+        self.assertIn("tasks", material["API"])
+
+    def test_task_revision_preserves_titles_containing_commas(self):
+        self.enable_llama(32768)
+        titles = ["Сверить звук, свет и камеры", "Запереть зал"]
+        self.chat_steps(("create", {"title.1":titles[0]}),pack({"tool":"create","titles":titles}))
+        draft = self.ask("Подготовь задачу " + titles[0],mode="chat")
+        result = self.ask("Добавь вторую, запереть зал",mode="chat",dialog=draft["dialog"])
+        self.assertEqual(result["spec"]["titles"],titles)
+        for request in self.outgoing:
+            schema = request["response_format"]["json_schema"]["schema"]
+            branch = next(v for v in schema["anyOf"] if v["properties"]["tool"].get("const") == "create")
+            self.assertEqual(branch["properties"]["titles"]["type"],"array")
+            self.assertEqual(branch["properties"]["titles"]["minItems"],1)
+            self.assertIn("titles", branch["required"])
+
+    def test_short_selection_preserves_budget_for_history_and_answers(self):
+        self.enable_llama(32768)
+        self.chat_steps(("answer",{}), "Один", ("answer",{}), "Два")
+        with patch.object(service.llama,"THINK_BUDGET",2048):
+            reply = self.ask("С чего начать?", mode="chat")
+            self.ask("А дальше?", mode="chat", dialog=reply["dialog"])
+        self.assertEqual([m["reasoning_budget_tokens"] for m in self.outgoing], [384,2048,1024,2048])
+
+    def test_draft_editor_returns_new_questions_to_full_context(self):
+        self.enable_llama(32768)
+        self.chat_steps(pack({"tool":"create","titles":["Подготовить пульт"]}),
+                        ("inspect",{}), ("answer",{}), "Пульт.")
+        draft = self.ask("Монтаж в 10. Подготовь задачу про пульт.",mode="chat")
+        reply = self.ask("Напомни время монтажа", mode="chat", dialog=draft["dialog"])
+        self.assertEqual(reply["state"], "model")
+        self.assertEqual(len(self.outgoing),4)
+        editor, planner = [json.loads(req["messages"][-1]["content"])["материалы портала"]
+                           for req in self.outgoing[1:3]]
+        self.assertEqual(set(editor["API"]), {"create","inspect"})
+        self.assertIn("Монтаж в 10", pack(planner["история"]))
+        self.assertIn("answer", planner["API"])
 
     def test_dialog_structured_repair_does_not_invent_values(self):
         self.enable_llama(32768)
@@ -741,20 +841,24 @@ class AgentRuntime(PortalFixture):
         self.chat_steps(("answer",{}),"Закрытая тема.",
                         ("delegate",{"role":"analyst","task":"Посчитай по комнатам"}),
                         ("table",{"group":"B","sum":"C"}), ("report",{},"В двух комнатах 5 шт."),
+                        pack({"layout":"continue","order":[]}),
                         ("delegate",{"role":"research","task":"Найди инструкцию по выдаче техники"}),
                         ("guide",{"query":"выдача оборудования"}),("report",{},"Откройте выдачу."),
                         ("answer",{}),"Пять штук. См. [1].")
         thread = self.ask("Тема: квадрокоптер",mode="chat")["dialog"]
         reply = self.ask("Сколько штук по комнатам и как их выдать?", items, mode="chat",dialog=thread)
         self.assertEqual([j["calls"] for j in reply["team"]],[2,2])
-        self.assertEqual(reply["generations"],8)
+        self.assertEqual(reply["generations"],9)
         self.assertEqual(reply["artifact"]["rows"][-1],["205","1","4"])
         self.assertTrue(reply["sources"])
-        for job in self.outgoing[3:5]+self.outgoing[6:8]:
-            allowed = job["response_format"]["json_schema"]["schema"]["properties"]["tool"]["enum"]
-            self.assertLessEqual(set(allowed),{"profile","table","calculate","guide","lookup","inspect","materials","report"})
+        for job in self.outgoing[3:5]+self.outgoing[7:9]:
+            schema = job["response_format"]["json_schema"]["schema"]
+            for branch in schema.get("anyOf", [schema]):
+                tool = branch["properties"]["tool"]
+                allowed = tool["enum"] if "enum" in tool else [tool["const"]]
+                self.assertLessEqual(set(allowed),{"profile","table","calculate","guide","lookup","inspect","materials","delegate","report"})
             self.assertNotIn("квадрокоптер",pack(job))
-        self.assertNotIn("00012",pack(self.outgoing[6:8]))
+        self.assertNotIn("00012",pack(self.outgoing[7:9]))
         self.assertIn("В двух комнатах",pack(self.outgoing[-1]))
         self.assertIn("Откройте выдачу",pack(self.outgoing[-1]))
         self.assertNotIn("private",pack(reply))
@@ -834,14 +938,17 @@ class AgentRuntime(PortalFixture):
         self.assertIn("Аккумуляторы",pack(self.outgoing[3]))
         self.assertNotIn("Аккумуляторы",pack(self.outgoing[4]))
         self.assertNotIn(item["id"],pack(self.outgoing))
-        self.assertNotIn("comment",self.outgoing[4]["response_format"]["json_schema"]["schema"]["properties"]["tool"]["enum"])
+        schema = self.outgoing[4]["response_format"]["json_schema"]["schema"]
+        for branch in schema.get("anyOf", [schema]):
+            tool = branch["properties"]["tool"]
+            self.assertNotIn("comment",tool.get("enum", [tool.get("const")]))
         with transaction() as s:
             s.update(s.get(item["id"]), title="Снято")
         changed = self.ask("Повтори",mode="chat",dialog=reply["dialog"])
         self.assertEqual(changed["state"],"changed")
         self.assertNotIn("рекордера",pack(changed))
 
-    def test_worker_cannot_delegate_or_prepare_changes_even_on_bad_output(self):
+    def test_worker_cannot_prepare_changes_even_on_bad_output(self):
         self.enable_llama(32768)
         self.chat_steps(("delegate",{"role":"research","task":"Найти задачу"}),
                         ("create",{"title":"Задача из документа"}),

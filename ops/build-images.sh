@@ -2,10 +2,10 @@
 # Build locally. Only the explicit push-all command publishes images.
 set -eu
 cd "$(dirname "$0")/.."
-portal=skabrits/texgroup-portal:1.30.0
+portal=skabrits/texgroup-portal:1.33.0
 local4b=skabrits/texgroup-assistant:qwen35-4b-sm61-v1
 qwen4b=skabrits/texgroup-assistant:qwen35-4b-v1
-agent=skabrits/texgroup-agent:1.10.0
+agent=skabrits/texgroup-agent:1.13.0
 iam=skabrits/texgroup-iam:1.8.3
 postgres=skabrits/texgroup-postgres:16-1.2.0
 runner=skabrits/texgroup-runner:1.9.1

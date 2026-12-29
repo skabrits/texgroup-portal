@@ -13,6 +13,7 @@ class Participant:
     name: str
     actor: Actor | None
     iam_ref: str | None = None
+    member_id: str | None = None
 
     @property
     def account(self):
@@ -58,7 +59,7 @@ def directory(s):
         ref = "iam-" + digest(pack([issuer, state["installation"], key, uuid, str(pk)]))
         name = (account.get("name") or "").strip()
         if row is None:
-            people[ref] = Participant(name or "Участник IAM · " + ref[-6:], None, ref)
+            people[ref] = Participant(name or "Участник IAM · " + ref[-6:], None, ref, key)
             continue
         person = from_row(row)
         if not row["active"] or not person.human:
@@ -66,7 +67,7 @@ def directory(s):
         memberships = {group for group in set(want["groups"]).intersection(done["groups"])
                        if iam.GROUP_ID + group in person.groups}
         person.groups = iam.human_grants(state, memberships)
-        people[person.id] = Participant(name or person.name, person, ref)
+        people[person.id] = Participant(name or person.name, person, ref, key)
     return people
 
 

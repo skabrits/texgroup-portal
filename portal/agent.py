@@ -147,6 +147,8 @@ def profile(actor):
         if caps["propose"]:
             if iam.is_admin(actor):
                 policy.append("Для IAM доступны создание групп, изменение прав, состава и доступа участников.")
+            if caps["attach"] and (actor.key_manager or iam.is_admin(actor)):
+                policy.append("По таблице можно подготовить назначения участникам. Каждую партию подтверждаете лично.")
     if caps["invite"]:
         policy.append("Можно подготовить приглашение в разрешённые вам группы IAM.")
         if caps["attach"] and assistant.local_context():
@@ -528,6 +530,9 @@ async def stream(request, query, attachment, user, caps, selected, sources):
     task = asyncio.create_task(process(request, query, attachment, user, caps, selected, sources, progress, history))
     try:
         limit = assistant.local_deadline() if assistant.local_context() else LIMIT
+        if work:
+            from . import dialog
+            limit = dialog.time_limit()
         if selected["tool"] == "chat" and caps.get("code"):
             from . import lab
             limit += lab.MAX_RUNS * lab.wait_limit()
@@ -563,7 +568,7 @@ async def stream(request, query, attachment, user, caps, selected, sources):
             with suppress(Problem):
                 await run_in_threadpool(check, request, user, caps, [], force=True)
                 handle = dialog_memory.refresh(query.dialog, work.owner, work.revision)
-                yield pack({"state":"changed", "dialog":handle, "has_file":False,
+                yield pack({"state":"changed", "dialog":handle, "has_file":work.uploaded,
                             "detail":exc.message + " Ваши сообщения сохранены. Повторите запрос."}) + "\n"
                 return
         yield pack({"state": "changed", "detail": exc.message, "access_changed":exc.status in (401,403,404,409)}) + "\n"
@@ -617,7 +622,7 @@ async def ask(request: Request):
             attachment = ("upload" + ext, data, "application/octet-stream")
     tool = selected["tool"]
     if tool == "chat" and attachment:
-        selected["work"].replace_file(attachment)
+        selected["work"].replace_file(attachment, uploaded=True)
     if tool == "actions":
         if query.revision:
             spec = query.revision

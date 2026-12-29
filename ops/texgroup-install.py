@@ -26,7 +26,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import UUID
 
-VERSION = "1.30.0"
+VERSION = "1.33.0"
 BASE = Path("/home/texgroup")
 ROOT = BASE / "texgroup-portal"
 VAULT = BASE / "vault"
@@ -189,6 +189,16 @@ PRIOR_126 = {
     "compose.yaml": "e8b56748c4ec847429737bb7e622ca7b3ebe22384ebe264c5dc3255fc7772bf6",
     "compose.telegram.yaml": "7d0bf2eb806313689f5ee07b238a98d3364cb3c9702aa91ded1efb24b8412141",
     ".env.example": "d46ebf0d1f10dadee639dbd1f1a6062777d0feba0fbb8b5ccc80fffd2aef1a58"
+}
+PRIOR_131 = {
+    ".env.example": "c28d19f7f5b7c1e2c3a626181d30c33447c83e97f07d0777f69ba60278ba6baa",
+    "compose.yaml": "43798f0127425576478e67acba39ddda417c64744f10e0fb3bcaaefe260c9efe",
+    "compose.telegram.yaml": "77bff2614068cc8f9dc14563a47b77b27644c394d5a40ca052962c4154d0391f",
+}
+PRIOR_130 = {
+    ".env.example": "4b79c81916a961723073687da7aeac4db1a7b62ebe472fda460efbf0e0ef3761",
+    "compose.yaml": "4126622e09a08d1f952a273b301ffc61187c3f06f4b324d6de3b3f08a74456b4",
+    "compose.telegram.yaml": "2339adb394036cc9c08703406164a941619b673a94ad0aa59e4de03f57a39770",
 }
 PRIOR_129 = {
     ".env.example": "e03aea4b7e138affb73b6f05c3df78558a8d174234d9fbba94139d71cf974dfc",
@@ -1202,7 +1212,7 @@ print(json.dumps(data))
         regular(path)
         if path.exists() and path.read_text() != pack[name]:
             previous = hashlib.sha256(path.read_text().encode()).hexdigest()
-            if previous in (IAM_181_TEMPLATES.get(name), PRIOR_129.get(name)):
+            if previous in (IAM_181_TEMPLATES.get(name), PRIOR_129.get(name), PRIOR_130.get(name), PRIOR_131.get(name)):
                 continue
             need(
                 previous in (PREVIOUS.get(name), PRIOR_171.get(name), PRIOR_172.get(name), PRIOR_180.get(name), PRIOR_110.get(name), PRIOR_111.get(name), PRIOR_112.get(name), PRIOR_113.get(name), PRIOR_114.get(name), PRIOR_115.get(name), PRIOR_116.get(name), PRIOR_117.get(name), PRIOR_118.get(name), PRIOR_1181.get(name), PRIOR_119.get(name), PRIOR_120.get(name), PRIOR_1201.get(name), PRIOR_121.get(name), PRIOR_122.get(name), PRIOR_124.get(name), PRIOR_1241.get(name), PRIOR_1242.get(name), PRIOR_1243.get(name), PRIOR_1244.get(name), PRIOR_125.get(name), PRIOR_126.get(name)),
@@ -1293,6 +1303,9 @@ def config_for(pack, network, runner):
                     default.replace(VERSION, "1.27.0"),
                     default.replace(VERSION, "1.28.0"),
                     default.replace(VERSION, "1.29.0"),
+                    default.replace(VERSION, "1.30.0"),
+                    default.replace(VERSION, "1.31.0"),
+                    default.replace(VERSION, "1.32.0"),
                     default.replace("texgroup-iam:1.8.3", "texgroup-iam:1.8.2"),
                     default.replace("texgroup-iam:1.8.3", "texgroup-iam:1.8.1"),
                     default.replace("texgroup-iam:1.8.3", "texgroup-iam:1.8.0"),

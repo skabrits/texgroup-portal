@@ -126,8 +126,9 @@ function renderTeam(container, items) {
     for (const [i, item] of items.entries()) {
         let detail = container.children[i];
         if (!detail) {
+            const parent = item.parent ? " · от №" + item.parent : "";
             detail = h("details", {class:"agent-job"},
-                h("summary", {}, h("strong", {}, item.title), h("span")),
+                h("summary", {}, h("strong", {}, (i+1) + ". " + item.title + parent), h("span")),
                 h("div", {class:"agent-note"}, item.task), h("div"));
             container.append(detail);
         }
@@ -445,6 +446,14 @@ function panel(allowed) {
             answer.replaceChildren();
             if (final.state === "capabilities") note.textContent = "От имени · " + session.me.name;
             if (final.answer) answer.append(passiveText(final.answer));
+            if (final.plan?.length) cards.append(h("details", {class:"agent-source"},
+                h("summary", {}, "План · " + final.plan.length + " этапов"),
+                h("ol", {}, final.plan.map(goal => h("li", {}, goal)))));
+            if (final.state === "partial" && final.dialog) cards.append(act("Продолжить", () => {
+                if (thread !== final.dialog || active || input.value.trim() || file.files[0]) return;
+                input.value = "Продолжай";
+                sendTurn();
+            }, "small"));
             if (final.app_links) cards.append(appLinks(final.app_links));
             if (final.state === "connection") cards.append(act("Подключить",()=>connections(input),"small"));
             if (final.cancel_job) cards.append(cancellation(final.cancel_job));
@@ -463,9 +472,12 @@ function panel(allowed) {
             }
             if (final.rows && !["draft","proposal","form","blueprint","clarify","invite","recipients"].includes(final.state)) cards.append(results(final, hide, auto, !chosen && final.state === "records" && final.exact));
             const previous = lastProposal || editing?.card;
-            if (previous?.isConnected && ["proposal","inventory","form","draft","blueprint","invite","recipients"].includes(final.state)
-                    && previous.querySelector(".agent-review") && !previous.querySelector(".agent-success")) {
-                previous.replaceChildren(h("small",{class:"agent-note"},"Новое предложение ниже"));
+            if (previous?.isConnected && ["proposal","inventory","form","draft","blueprint","invite","recipients"].includes(final.state)) {
+                for (const review of previous.querySelectorAll(".agent-review")) {
+                    if (!review.querySelector(".agent-success")) {
+                        review.replaceWith(h("small",{class:"agent-note"},"Новое предложение ниже"));
+                    }
+                }
             }
             if (["proposal","inventory","draft","blueprint","invite"].includes(final.state)) lastProposal = cards;
             if (final.proposal_note && final.state!=="clarify") cards.append(h("p",{},final.proposal_note));
@@ -475,7 +487,14 @@ function panel(allowed) {
             }
             if (final.state==="proposal") {
                 status.textContent="Предложение помощника";
-                cards.append(proposal(final,hide,auto,refine));
+                for (const draft of [final, ...(final.additional || [])]) {
+                    cards.append(proposal(draft,hide,auto,refine));
+                }
+                cards.addEventListener("agent-next", () => {
+                    if (thread !== final.dialog || active || input.value.trim() || file.files[0]) return;
+                    input.value = "Продолжай";
+                    sendTurn();
+                });
             }
             if (final.state==="form") {
                 status.textContent=final.title;
@@ -497,11 +516,14 @@ function panel(allowed) {
                 const verify = final.audit_ref && thread ? () => sendTurn(final.audit_ref) : null;
                 cards.append(inventoryDraft(final, hide, auto, canUseTools ? refine : null, verify));
             }
-            if (final.state === "review") {
-                team.replaceChildren();
-                if (final.comparison) cards.append(auditTable(final.comparison));
+            if (final.state === "review" && !final.comparison) {
+                status.textContent = final.artifact ? "Данные по строкам таблицы" : "Результат сверки";
             }
-            if (final.state === "review" && lastProposal?.isConnected) {
+            if (final.state === "review" && final.comparison) {
+                team.replaceChildren();
+                cards.append(auditTable(final.comparison));
+            }
+            if (final.state === "review" && final.comparison && lastProposal?.isConnected) {
                 const target = lastProposal;
                 cards.append(act("К проверяемой партии", () => target.scrollIntoView({block:"center"}), "small subtle"));
             }

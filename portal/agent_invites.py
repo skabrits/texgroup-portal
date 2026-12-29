@@ -7,8 +7,8 @@ from .db import require, transaction
 
 HELP = (
     "Приглашения IAM из таблицы. column.email — буква столбца почты. "
-    "При необходимости укажи sheet, first, last. " + tables.FILTER +
-    "Для всего вложения достаточно одного поля column.email. "
+    "При необходимости укажи sheet. " + tables.FILTER +
+    "Если номера строк не заданы, rows=all. При отсутствии условия filter и equals пустые. "
     "Не переписывай адреса. Портал сам сверит адреса с участниками и приглашениями, покажет реальные "
     "группы и запросит согласие. Не ищи участников в задачах и не запрашивай группу через ask."
 )
@@ -72,9 +72,17 @@ def prepare(request, user, caps, sheets, work, goal, args, group=""):
     if "equals" in args and (address(args["equals"]) or args["equals"] == "[email]"):
         require(args["equals"].casefold() in goal.casefold(), "Какое условие отбора использовать для адресов?")
     header, rows = tables.filtered_area(base, args)
+    if not rows and ("first" in args or "last" in args):
+        require(False, "В указанном диапазоне нет совпадений. Сверьте номера строк с поручением. "
+                "Для отбора по всему листу используйте rows=all.")
     require(rows, "По выбранному условию нет строк. Уточните отбор.")
     candidates = [i for i in range(len(header)) if any(address(row[i]) for _, row in rows)]
     if not candidates:
+        # A predicted range can accidentally contain only the column headings.
+        # Ask the planner to recheck its selection, never widen it silently.
+        if ("first" in args or "last" in args) and any(address(v) for row in sheet["rows"] for v in row):
+            require(False, "В выбранных строках нет адресов, в других строках они есть. "
+                    "Проверьте диапазон. Для всего листа используйте rows=all.")
         return {"state": "recipients", "answer": "В выбранных строках нет целых адресов электронной почты. "
                 "Проверьте лист и формат ячеек."}
     if not args.get("column.email") and len(candidates) > 1:

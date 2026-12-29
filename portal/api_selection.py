@@ -4,7 +4,7 @@ import re
 import time
 from dataclasses import dataclass
 
-from . import agent_api, agent_commands, assistant, iam, planning, specialists
+from . import access_help, agent_api, agent_commands, assistant, iam, planning, specialists
 from .db import require
 
 MAX_CANDIDATES = 8
@@ -47,7 +47,12 @@ class Selection:
     options: list[tuple[str, str]]
 
 
-def shortlist(actor, actions, task):
+def label_for(key, operation):
+    path = key.split(" ", 1)[1]
+    return TITLES.get(key) or agent_commands.LABELS.get(path.removeprefix("/commands/"), operation.get("summary", ""))
+
+
+def shortlist(actor, actions, task, *, for_rows=False):
     task = task.strip()
     require(0 < len(task) <= 600, "Для подбора укажите краткую цель в query.")
     terms = keywords(task) or assistant.terms(task)
@@ -56,7 +61,7 @@ def shortlist(actor, actions, task):
     changing = terms & {"созд", "доба", "заве", "пере", "обно", "изме", "отоз", "выда", "удал"}
 
     def candidates():
-        if actor is not None and "iam.group.create" in agent_commands.available(actor, actions):
+        if not for_rows and actor is not None and "iam.group.create" in agent_commands.available(actor, actions):
             label = agent_commands.LABELS["iam.group.create"]
             hint = "Справочник кодов ролей, прав направлений и приложений уже включён. Одна или несколько новых групп."
             hits = keywords(label) & terms
@@ -69,9 +74,16 @@ def shortlist(actor, actions, task):
             method, path = key.split(" ", 1)
             if len(key) > 180:
                 continue
-            label = TITLES.get(key) or agent_commands.LABELS.get(path.removeprefix("/commands/"), op.get("summary", ""))
-            heading = " ".join([key, label, *op.get("tags", [])])
-            hints = agent_api.HINTS.get(path, "")
+            label = label_for(key, op)
+            if for_rows:
+                if not op.get("requestBody") and not any(p["in"] in {"path","query"} for p in op.get("parameters", [])):
+                    continue
+                label = op.get("x-agent-table", {}).get("summary", label)
+            # Section tags are shared by many routes. Prefer the operation name
+            # and the user-facing description of the corresponding permission.
+            heading = key + " " + label
+            description = access_help.ACTIONS.get(path.removeprefix("/commands/"), "")
+            hints = agent_api.HINTS.get(path, "") or description
             if "x-agent-actions" in op:
                 allowed = op["x-agent-actions"]
                 if not iam.is_admin(actor):
@@ -79,14 +91,24 @@ def shortlist(actor, actions, task):
                 hints = " ".join(allowed) + " " + hints
             detail = " ".join([hints, op.get("operationId", ""), op.get("description", "")[:700]])
             hits = terms & keywords(heading)
-            score = 5 * len(hits) + len(terms & keywords(detail))
+            tags = keywords(" ".join(op.get("tags", [])))
+            described = keywords(description) & terms
+            score = 5 * len(hits) + len(terms & (tags | keywords(detail))) + 2 * len(described)
+            if (changing & {"созд", "доба", "заве", "обно", "изме"}
+                    and (hits | described) - changing and path.endswith((".save", ".create"))):
+                score += 4
+            if for_rows and hits:
+                # A match in the operation itself carries more information than its section tag.
+                score += 4 * len(terms & keywords(label))
+                if changing and agent_api.is_read(method, op):
+                    score -= 3
             if hits and not hits - {"созд", "изме", "доба", "откр", "пока", "найт", "пров", "выда"}:
                 score -= 4
             if phrase in heading.casefold():
                 score += 10
             if score and not changing and agent_api.is_read(method, op):
                 score += 3
-            if score:
+            if score > 0:
                 yield score, key, label, hints, agent_api.is_read(method, op)
 
     top = heapq.nlargest(MAX_CANDIDATES, candidates(), key=lambda row: row[0])
@@ -129,7 +151,7 @@ def suggestions(actor, actions, text):
 
 async def select(selection, progress, generate):
     """The agent's read-only review protocol exposes only report, without command or credentials."""
-    require(len(progress.get("team", [])) < specialists.MAX_JOBS, "Лимит подзадач исчерпан. Укажите точный action.")
+    require(len(progress.get("team", [])) < specialists.MAX_JOBS, "Используй уже собранные результаты.")
     available = specialists.MAX_CALLS - progress["generations"] - 2  # coordinator and answer
     require(available > 0, "Для подбора операции нужен ещё один шаг.")
     require(selection.options, "Подходящих операций нет. Уточните предмет поиска или действие.")

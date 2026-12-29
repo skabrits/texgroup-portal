@@ -14,9 +14,9 @@ NAMES = {"title":"Название", "room":"Помещение", "qty":"Кол�
 RANGE = {"sheet", "first", "last"}
 FILTER = "Для точного отбора filter — буква столбца условия, equals — значение из ячейки. "
 SELECT = (
-    "sheet — номер листа, first и last — первая и последняя строки данных включительно, по умолчанию от 2 до конца. "
+    "sheet — номер листа, rows=all — весь лист с заголовком. Номера строк задавай только по просьбе, например 2:15. "
     "columns — буквы через запятую. " + FILTER +
-    "group — буква для группировки, sum — буква числовой колонки для суммы. Без sum считай строки. "
+    "group — буква для группировки, sum — буква числовой колонки для суммы. С пустым sum считай строки. "
     "Сохраняет выборку как новый CSV. Исходный файл доступен без поля source."
 )
 MAP = (
@@ -122,8 +122,28 @@ def choose_source(sheets, work, args):
 
 
 def summary(file, limit=6000):
-    return {"код": file["ref"], "имя": file["name"], "строк данных": len(file["rows"]) - 1,
-            "данные": excerpt(file["rows"], limit)}
+    return {"код": file["ref"], "имя": file["name"], "строк в результате": len(file["rows"]) - 1,
+            **file.get("totals", {}), "данные": excerpt(file["rows"], limit)}
+
+
+def display_groups(file, choice):
+    """Only the layout and order come from the model. Always read the measured values from the file."""
+    header, *rows = file["rows"]
+    values = {row[0]:row[-1] for row in rows}
+    order = [field.value for field in choice.fields]
+    if not order:
+        order = list(values)
+    if len(order) != len(values) or set(order) != values.keys():
+        # A partial or repeated order must not silently associate a value with the wrong group.
+        order = list(values)
+    elif choice.message == "values":
+        return " ".join(values[key] for key in order)
+    elif choice.message == "total":
+        totals = file["totals"]
+        return str(totals.get("сумма значений", totals["исходных строк после отбора"]))
+    lines = [header[-1]]
+    lines.extend(f"- {key} — {values[key]}" for key in order)
+    return "\n".join(lines)
 
 
 def include_outputs(material, work):
@@ -270,10 +290,23 @@ def filtered_area(sheets, args):
     return header, data
 
 
-def transform(sheets, args):
+def transform(sheets, args, *, rechecked=False):
     require(args.keys() <= RANGE | {"filter","equals","columns","sum","group","source"},
             "Доступны отбор, выбор столбцов, группировка, подсчёт и сумма.")
     header, data = filtered_area(sheets, args)
+    if not rechecked and "group" in args and "filter" in args:
+        group = column(args["group"], header)
+        require(group != column(args["filter"], header),
+                f"Отбор и группировка по «{header[group][:100]}» оставят только одну группу. "
+                "Сверьте столбец условия с запросом. Повторите выбор, если нужна именно эта группа.")
+    totals = {"исходных строк после отбора": len(data)}
+    if "filter" in args:
+        totals["отбор"] = {"столбец":header[column(args["filter"], header)][:100],
+                             "равно":args["equals"][:300]}
+    else:
+        totals["отбор"] = "все строки выбранного диапазона"
+    if "group" in args:
+        totals["группировка"] = header[column(args["group"],header)][:100]
     if "group" in args or "sum" in args:
         group = column(args["group"],header) if "group" in args else None
         total = column(args["sum"],header) if "sum" in args else None
@@ -289,6 +322,8 @@ def transform(sheets, args):
         result = [[header[group] if group is not None else "Итого","Строк"]]
         if total is not None:
             result[0].append("Сумма · " + header[total])
+            totals["столбец суммы"] = header[total][:100]
+            totals["сумма значений"] = str(sum(sums.values()))
         for key, count in counts.items():
             result.append([key, str(count)] + ([str(sums[key])] if total is not None else []))
     else:
@@ -296,7 +331,7 @@ def transform(sheets, args):
         require(len(cols) == len(set(cols)), "Уберите повторы столбцов.")
         result = [[header[c] for c in cols]] + [[row[c] for c in cols] for _,row in data]
     require(len(pack(result)) < 950000, "Сократите диапазон строк результата.")
-    return {"name":"result.csv","rows":result}
+    return {"name":"result.csv","rows":result,"totals":totals}
 
 
 def export_inventory(draft):

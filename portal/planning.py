@@ -70,7 +70,8 @@ def operation_info(s, actor, csv=False):
     if "task.save" in actor_actions:
         api["create"] = "новые задачи. Повтори работы отдельными ключами title.1 ... title.8"
     if "room.save" in actor_actions:
-        api["room"] = "создать помещение: title, building, warehouse=true или false"
+        api["room"] = ("Создать помещение. title — название, building — здание, passage=true для проходного, "
+                       "warehouse=true для склада. У обычного помещения оба флага false.")
     if caps["invite"]:
         api["invite"] = "черновик приглашения, email. Группы выбирает пользователь"
     if forms.member(actor) and actor.channel == "web" and "document.save" in actor_actions:
@@ -146,10 +147,14 @@ def propose_inventory(draft, args):
 
 def prepare_edit(tool, args, records):
     if tool == "room":
-        require(set(args) <= {"title","building","warehouse"}, "Неизвестное поле помещения")
+        require(set(args) <= {"title","building","warehouse","passage"}, "Неизвестное поле помещения")
+        flags = {key:args.get(key, "false").lower() for key in ("warehouse","passage")}
+        require(all(value in ("true", "false") for value in flags.values()), "Укажите true или false для типа помещения.")
+        require(not all(value == "true" for value in flags.values()), "Проходное помещение не может быть складом.")
         body = tools.Room(tool="room", title=args.get("title",""), building=args.get("building",""),
-                          warehouse=args.get("warehouse","false").lower()=="true")
-        fields = [("title","Название","text"),("building","Здание","text"),("warehouse","Это склад","boolean")]
+                          warehouse=flags["warehouse"]=="true", passage=flags["passage"]=="true")
+        fields = [("title","Название","text"),("building","Здание","text"),
+                  ("warehouse","Это склад","boolean"),("passage","Проходное помещение","boolean")]
         heading = "Новое помещение"
     elif tool == "create":
         require(all(re.fullmatch(r"title(?:\.[1-8])?", k) for k in args), "Нужен список названий задач")

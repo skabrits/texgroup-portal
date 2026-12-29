@@ -1,5 +1,81 @@
 # TeXgroup · установка на servachok
 
+## Зашифрованные копии в GitHub
+
+Все операции выполняет `texgroup-connect.py` на servachok. Для подключения достаточно заменить этот файл. Расписание работает через systemd на хосте. Снимки находятся в **Releases** отдельного приватного репозитория. GitHub получает зашифрованные части, метку времени, их количество, размер и SHA-256 архива.
+
+### Первая копия
+
+Потребуются Docker Compose, Python 3.9+, systemd и age. Создайте ключ один раз от имени texgroup. Если ключ уже есть, используйте его.
+
+~~~bash
+sudo apt install age
+age-keygen -o ~/texgroup-recovery.key
+~~~
+
+Сохраните файл `texgroup-recovery.key` отдельно от сервера. Для расшифровки нужен именно секретный ключ. Поместите его вне каталогов данных и конфигурации сервисов. Файл должен быть доступен только владельцу, например с правами 0600.
+
+Вариант с существующим репозиторием. Создайте на GitHub приватный репозиторий с README. Выпустите fine-grained personal access token для одного репозитория с правом **Contents → Read and write**. Подставьте владельца в команду и введите токен в скрытом запросе на сервере.
+
+~~~bash
+sudo python3 -I ~/texgroup-connect.py backup-setup --repo OWNER/texgroup-backups --identity ~/texgroup-recovery.key
+~~~
+
+Вариант с автоматическим созданием личного репозитория `texgroup-backups`. Сначала установщик запросит разовый токен с правом создания репозитория в личном аккаунте. После создания выпустите отдельный токен с правом Contents для нового репозитория и введите его во втором запросе. При повторной настройке воспользуйтесь `--repo`.
+
+~~~bash
+sudo python3 -I ~/texgroup-connect.py backup-setup --create --identity ~/texgroup-recovery.key
+~~~
+
+При `--identity` установщик проверяет первый снимок обратным скачиванием и расшифровкой до включения таймера. Для сервера, на котором должен быть только открытый ключ, вместо `--identity` передайте `--recipient age1…`. В таком режиме сервер проверит хеши зашифрованных частей, а проверку расшифровки запустите отдельно на машине с ключом.
+
+На сервере в `/var/lib/texgroup-connect/github-backup` хранятся копия установщика с владельцем root, открытый ключ, параметры, рабочий токен в `github.json` с режимом 0600 и квитанции. После замены токена, ключа или версии обработчика повторите `backup-setup --repo …` с нужными параметрами. Для копий разных периодов сохраните соответствующие секретные ключи.
+
+### Состав и согласованность
+
+| Путь внутри восстановленной копии | Данные |
+| --- | --- |
+| `portal.dump`, `portal/` | PostgreSQL портала, Диск со всеми локальными версиями, вложения и другие постоянные файлы тома |
+| `iam/` | Журналы IAM, привязки и учётные данные синхронизации |
+| `authentik.dump`, `authentik/` | PostgreSQL Authentik и смонтированные локальные каталоги данных, медиа, шаблонов и сертификатов |
+| `vaultwarden/` | Снимок SQLite, вложения, Sends, конфигурация и ключи Vaultwarden |
+| `config/portal/`, `config/vault/` | Файлы Compose, `.env`, конфигурация, секреты, настройки шлюзов и интеграций |
+| `config/connect/` | Локальные настройки SearXNG, маршрутов, подключения Bambuddy и печати при наличии |
+| `manifest.json` | Имена БД и ролей, версии основных образов, исходные пути и метка снимка |
+
+На время снятия дампов блокируется очередная синхронизация IAM. Портал продолжает работать. Каждая БД имеет свою точку снимка. Копирование использует `pg_dump -Fc`, полное чтение дампов через `pg_restore` и SQLite Online Backup с `quick_check`. Установщик сверяет файлы Диска и вложений с записями БД. При изменении набора или содержимого постоянных файлов во время копирования попытка прерывается. Для подготовки требуется место под временные дампы и зашифрованный архив. При первичной проверке требуется место и под распакованные данные.
+
+Профиль рассчитан на локальные тома servachok. Для WebDAV проверка останавливает запуск. Сами базы Bambuddy, рабочий стол Fusion, образы Docker, веса Qwen, настройки внешнего кластера, временная очередь runner и ключи доступа к бэкапам находятся за пределами этой копии. При восстановлении используйте образы из реестра. Для автономного архива образов портала и PostgreSQL см. [локальное резервирование](docs/deploy.md).
+
+### Расписание и ротация
+
+По умолчанию снимок создаётся ежедневно в 03:30 по Москве с задержкой до двух минут. Пропущенное за время выключения сервера задание запускается после включения. При ошибке служба повторяет попытку через 20 минут, до трёх стартов за шесть часов. Для другого расписания добавьте к `backup-setup`, например, `--at 04:10 --daily 14 --weekly 6`.
+
+Хранятся последние успешные снимки за семь разных дней и по одному из четырёх более ранних недель. Из нескольких запусков за день остаётся самый свежий. Ротация применяется к релизам с совпадающими квитанциями текущего сервера после проверки новой копии. Обычные релизы проекта и копии с другого сервера имеют собственную историю. Установщик сверяет приватность и числовой ID репозитория перед отправкой. Части до 256 МиБ сначала записываются в черновик релиза. После проверки всех частей релиз появляется с меткой `tg-backup-…`.
+
+~~~bash
+sudo python3 -I ~/texgroup-connect.py backup-status
+sudo python3 -I ~/texgroup-connect.py backup-list
+sudo python3 -I ~/texgroup-connect.py backup
+sudo journalctl -u texgroup-backup.service -n 40 --no-pager
+~~~
+
+Команда `backup` выполняет внеочередной запуск. `backup-off` отключает таймер. `backup-status` читает локальную квитанцию, а `backup-list` запрашивает GitHub.
+
+### Проверка и восстановление
+
+На любой машине с Linux, Python, age и копией установщика можно скачать снимок. На новом сервере передайте `--repo OWNER/texgroup-backups` и введите токен чтения Contents. На настроенном сервере можно опустить `--repo`. Для конкретного снимка добавьте `--tag` со значением из `backup-list`. По умолчанию берётся последняя опубликованная копия.
+
+~~~bash
+sudo python3 -I ~/texgroup-connect.py backup-list --repo OWNER/texgroup-backups
+sudo python3 -I ~/texgroup-connect.py backup-check --repo OWNER/texgroup-backups --identity ~/texgroup-recovery.key
+sudo python3 -I ~/texgroup-connect.py backup-restore --repo OWNER/texgroup-backups --identity ~/texgroup-recovery.key --output /var/tmp/texgroup-recovered
+~~~
+
+`backup-check` скачивает и расшифровывает архив во временной папке, сверяет хеши частей, хеш архива и доступную локальную квитанцию, метку, структуру, заголовки дампов и SQLite. `backup-restore` после тех же проверок выдаёт данные в новом каталоге с доступом для root. Путь назначения должен отсутствовать. Команды работают и при потере исходных контейнеров.
+
+Для возвращения в эксплуатацию разверните отдельные чистые тома на изолированном хосте. Перенесите конфигурацию из `config/` и файлы по карте `paths` в `manifest.json` с сохранением числовых владельцев. В новых PostgreSQL создайте роли и пустые базы по конфигурации. Для пробного восстановления используйте `pg_restore --exit-on-error --single-transaction --no-owner --no-acl` с `--role` соответствующего владельца и `--dbname` новой базы. Проверьте `schema_migrations`, состояние IAM, вход и открытие файлов на тестовом стенде. Сначала запустите базы, Authentik, Vaultwarden и web. Синхронизацию IAM, Telegram, очереди и печать подключайте после сверки версий и ожидающих операций.
+
 ## Автоматическое восстановление Mail.ru
 
 Для полного обновления выполните команды следующего раздела. Если нужен только ремонт входа на портале 1.29.0 с IAM 1.8.1 или 1.8.2, соберите и опубликуйте образ IAM 1.8.3. Перенесите обновлённый `texgroup-connect.py` на servachok и выполните
@@ -16,7 +92,7 @@ IAM при каждой сверке отмечает действующие у�
 
 В выводе `mail-check` проверьте «Автовосстановление Mail.ru · включено». «Ожидают входа» показывает число кандидатов по последней политике. После входа и очередной сверки IAM записывает событие `mail-repair`, сохраняет отпечаток привязки и убирает участника из очереди. Общее количество повреждённых связей может быть больше числа кандидатов.
 
-## Обновление с 1.24.x–1.29.0 до 1.30.0
+## Обновление с 1.24.x–1.29.0 до 1.33.0
 
 В каталоге texgroup-portal на сборочной машине выполните
 
@@ -25,9 +101,9 @@ export DOCKER_DEFAULT_PLATFORM=linux/amd64
 sh ops/build-images.sh portal
 sh ops/build-images.sh iam
 sh ops/build-images.sh agent
-docker push skabrits/texgroup-portal:1.30.0
+docker push skabrits/texgroup-portal:1.33.0
 docker push skabrits/texgroup-iam:1.8.3
-docker push skabrits/texgroup-agent:1.10.0
+docker push skabrits/texgroup-agent:1.13.0
 ~~~
 
 Перенесите обновлённый texgroup-connect.py в домашний каталог на servachok. При запуске portal введите START. Установщик создаёт резервную копию PostgreSQL, применяет миграции до 020 и обновляет сервис IAM вместе с порталом. Для установленной локальной Qwen команда qwen-local сохраняет выбранные 32K и бюджет размышлений.
@@ -64,6 +140,44 @@ sudo python3 -I ~/texgroup-connect.py mail-check
 python3 -B -m tests.live_qwen
 ~~~
 
+Для сравнения расчётов напрямую в llama.cpp и в портале используйте один и тот же набор строк. В прямом прогоне зафиксированы температура 0 и seed 91. В сквозном тесте действуют настройки рабочего агента, а ответ и строки CSV проверяются независимо. Прямые прогоны выводят `exact` для каждого опыта и возвращают ненулевой код, если хотя бы один ответ расходится с эталоном.
+
+~~~bash
+python3 -B -m tests.context_qwen --baseline math
+python3 -B -m tests.live_qwen LiveQwen.test_filtered_sum LiveQwen.test_large_filtered_sum LiveQwen.test_deadline
+python3 -B -m tests.context_qwen --baseline history
+~~~
+
+При сравнении истории фиксируются четыре числа, одно устаревшее значение и бюджет 768 токенов. Тест меняет объём отвлекающего текста. Для 242 реплик отдельно проверяется выборка из 12 реплик с приоритетом по релевантности. Сравнивайте фактическую длину входа и точное совпадение всех четырёх чисел в заданном порядке.
+
+### Контрольный прогон 29 декабря 2026
+
+Qwen3.5 4B, llama.cpp, GTX 1050 Ti, одно окно 32 768. В таблицах ниже приведены отдельные замеры прямых запросов с фиксированными данными и включёнными рассуждениями. Время включает клиентские накладные расходы. Эти результаты зависят от формулировки и нагрузки.
+
+| Реплик подано | Вход, токены | Время, с | Верно и в нужном порядке |
+|---|---:|---:|---:|
+| 24 | 1 923 | 46 | 4 из 4 |
+| 150 | 12 811 | 93 | 4 из 4 |
+| 242 | 20 757 | 138 | 4 из 4 |
+| 12 из тех же 242 | 883 | 43 | 4 из 4 |
+| 340 | 29 241 | 194 | 4 из 4 |
+
+Отдельная проверка `LiveQwen.test_dialog_recall` идёт через портал. История содержит 150 пар сообщений. Сначала помощник вспоминает четыре значения с учётом исправления, затем пользователь просит подготовить одну задачу с актуальным номером. В первом прогоне модель нашла номер, но повторное извлечение
+работ из всей истории превратило старые поручения в восемь задач. После объединения двух способов составления черновика ответ использовал все 150 пар, а для продолжения хватило 91 из 151. Получилась одна задача с верным номером. Полный диалог занял 215 секунд вместо 385 в первом прогоне.
+
+| Строк в исходной таблице | Бюджет | Ответ модели | Суммы после отбора |
+|---:|---:|---|---|
+| 8 | 512 | 14 11 28 | 14 11 28 |
+| 24 | 1024 | 14 31 59 | 14 31 75 |
+| 24 | 2048 | 14 31 75 | 14 31 75 |
+| 96 | 2048 | 185 145 155 | 166 87 237 |
+
+В чате модель выбирает столбцы и условие, портал выполняет отбор и арифметику. На тех же 96 строках прямой запрос занял 100 секунд, а через портал два вызова за 102 секунды дали 166, 87 и 237 в CSV и ответе. Прямой тест использует температуру 0 и seed 91, портал — обычную температуру 0,6. Это замеры отдельных запусков. Для оценки стабильности повторите их с разными таблицами.
+
+У аналитика правильные суммы 7 и 3 в CSV сопровождались пересказом 2 и 3. Теперь в краткую сводку значения поступают прямо из таблицы. Тест `LiveQwen.test_team` проверяет оба результата. После исправления координатор поручил расчёт аналитику, тот создал CSV и проверил его, координатор выбрал формат вывода. Три обращения к модели заняли около двух минут.
+
+### Дополнительные проверки диалога
+
 Для проверки внимания модели запустите первый тест. Он помещает четыре номера и исправление одного из них в разные части диалога. Сравните `exact`, `obsolete`, фактическое число входных токенов и время. Для другой выборки добавьте `--seed 173`. Второй тест проверяет путь через портал, включая подготовку задачи и отбор истории при переполнении окна.
 
 ~~~bash
@@ -75,8 +189,11 @@ python3 -B -m tests.live_qwen LiveQwen.test_dialog_recall LiveQwen.test_dialog_o
 
 ~~~bash
 python3 -B -m tests.live_qwen LiveQwen.test_group_batch
+TEXGROUP_COLUMN_SHIFT=1 python3 -B -m tests.live_qwen LiveQwen.test_access LiveQwen.test_rows LiveQwen.test_team
 python3 -B -m tests.live_qwen LiveQwen.test_room_and_inventory LiveQwen.test_table_result
 python3 -B -m tests.live_qwen LiveQwen.test_comment LiveQwen.test_named_record LiveQwen.test_untrusted_data
+python3 -B -m tests.live_qwen LiveQwen.test_revise_tasks LiveQwen.test_text_revision LiveQwen.test_visual_label
+python3 -B -m tests.live_qwen LiveQwen.test_room LiveQwen.test_new_operation
 ~~~
 
 По умолчанию клиент использует https://tt.texgroup.duckdns.org и скрытый ввод ключа. Для автоматических прогонов среда разработки может задать `TEXGROUP_LLAMA_KEY_FILE` как абсолютный путь к секрету с правами 0600. Для другого шлюза укажите его HTTPS origin в `TEXGROUP_LLAMA_URL`. Файлы секретов храните вне каталога проекта и Docker build context.
@@ -98,14 +215,14 @@ sudo systemctl status texgroup-llama.service
 
 После обновления откройте новую вкладку и заново выберите режим подтверждения. На стенде проверьте повтор создания задачи и отдельное согласие на смену состава группы. В редакторе группы выберите «Глава техгруппы» и проверьте серую галочку у «Склад». При снятии роли главы остаются прямые назначения.
 
-В редакторе группы проверьте **Иерархию прав**. В веб-сессии с правами поиска и поручений откройте **Спросить** и попросите показать список зданий или роли групп IAM. В профиле `research` инструмент доступен при `PORTAL_AGENT_COMMANDS=1` и agent 1.10.0. Сверьте предложенные права и имена перед ручным подтверждением. Состояние синхронизации видно в Центре доступа.
+В редакторе группы проверьте **Иерархию прав**. В веб-сессии с правами поиска и поручений откройте **Спросить** и попросите показать список зданий или роли групп IAM. В профиле `research` инструмент доступен при `PORTAL_AGENT_COMMANDS=1` и agent 1.13.0. Сверьте предложенные права и имена перед ручным подтверждением. Состояние синхронизации видно в Центре доступа.
 
 В существующей учётной записи откройте **Профиль → Первые шаги**. У нового пользователя при первом посещении рабочего стола появится блок настройки. Проверьте, что после «Пропустить» он скрыт и при обновлении страницы, а ссылку в профиле можно открыть повторно.
 
 Сверьте **Помещения → Ключи → Выдать допуск** с активными участниками IAM. В **Профиле → Мои данные** можно заполнить анкету или перенести её из старого защищённого профиля. Глава читает сохранённые анкеты в **Профиле → Анкеты команды**. Текстовые поля входят в резервную копию PostgreSQL в открытом виде. Подписи и закрытые ключи зашифрованы.
 
 <a id="routes"></a>
-## Если портал 1.30.0 уже работает
+## Если портал 1.33.0 уже работает
 
 Для обновления вычислений соберите в каталоге texgroup-portal образ runner 1.9.1. Дождитесь окончания активных вычислений.
 
@@ -124,7 +241,7 @@ sudo python3 -I ~/texgroup-connect.py search-check
 sudo python3 -I ~/texgroup-connect.py search-routes
 ~~~
 
-## Обновление с 1.22.0 или 1.23.0 до 1.30.0
+## Обновление с 1.22.0 или 1.23.0 до 1.33.0
 
 Для уже подключённых Qwen, поиска и research соберите два образа в каталоге texgroup-portal на сборочной машине.
 
@@ -132,7 +249,7 @@ sudo python3 -I ~/texgroup-connect.py search-routes
 export DOCKER_DEFAULT_PLATFORM=linux/amd64
 sh ops/build-images.sh portal
 sh ops/build-images.sh runner
-docker push skabrits/texgroup-portal:1.30.0
+docker push skabrits/texgroup-portal:1.33.0
 docker push skabrits/texgroup-runner:1.9.1
 ~~~
 
@@ -170,7 +287,7 @@ sudo python3 -I ~/texgroup-connect.py research --lab-cpus 1.5 --lab-memory 2g --
 Войдите под главой техгруппы, проверьте **Помещения → Ключи**. При необходимости назначьте роль **Ключи помещений** в Центре доступа. В режиме выбора отдельных действий проверьте `room.keys` и чтение помещений. Создайте пустой коридор и выберите его в поле **Вход через** у склада. Проверьте допуски на обе двери и предпросмотр списка для вахты.
 
 <a id="qr-a1"></a>
-## Обновление с версий 1.17.x–1.21.0 до 1.30.0
+## Обновление с версий 1.17.x–1.21.0 до 1.33.0
 
 Для установленной Qwen 4B с llama.cpp на сборочной машине из каталога texgroup-portal выполните
 
@@ -180,8 +297,8 @@ sh ops/build-images.sh portal
 sh ops/build-images.sh agent
 sh ops/build-images.sh runner
 docker push skabrits/texgroup-runner:1.9.1
-docker push skabrits/texgroup-portal:1.30.0
-docker push skabrits/texgroup-agent:1.10.0
+docker push skabrits/texgroup-portal:1.33.0
+docker push skabrits/texgroup-agent:1.13.0
 ~~~
 
 Скопируйте обновлённый texgroup-connect.py в домашний каталог на servachok. Выполните команды по порядку. При обновлении портала подтвердите START.
@@ -312,11 +429,15 @@ sudo python3 -I ~/texgroup-connect.py qwen-dialog --case quick
 | `--case continue` | Импорт после уточнения о колонке с номером, с возможностью исправления |
 | `--case ambiguous` | Уточнение при двух возможных помещениях |
 | `--case describe` | Выбор ответа на просьбу описать файл |
+| `--case rows` | Временный маршрут OpenAPI, проверка сопоставления, значений и предпросмотра в учебной БД |
+| `--case access` | Три сообщения через портал и локальную модель, уточнения о комнатах, два предпросмотра и проверка прав в учебной БД |
 | `--case team` | Делегирование по прямой просьбе, расчёт по комнатам, CSV и отчёт аналитика |
 
 Новый скрипт также поддерживает проверку связок 1.20.0 и 1.6.0, 1.19.0 и 1.5.0. В последней доступны только исходные инструменты. Для сравнения указывайте версию обоих образов и число вызовов в строке проверки.
 
-В рабочем диалоге доступны до двух субагентов и до восьми обращений к сервису генерации на одно сообщение. Координатор выбирает специалистов по запросу. На общей видеокарте они работают по очереди. Проверьте в «Спросить» предложение импорта оборудования и кнопку «Независимая проверка». Сверьте количество, номера и помещения. До подтверждения можно отменить добавление.
+При обновлении с 1.30.0, 1.31.0, 1.32.0 или 1.32.1 соберите и опубликуйте образы portal 1.33.0 и agent 1.13.0. Установите обновлённый texgroup-connect.py и последовательно выполните команды `portal`, `qwen-local` и `qwen-dialog --case rows`. Для проверки назначений выполните `qwen-dialog --case access`. Для теста нужны включённые операции OpenAPI в профиле research. Успешная последовательность — `clarify → clarify → proposal`. Тест выполняет отдельный процесс web с временной SQLite и учебной конфигурацией. Сервис agent и llama.cpp берутся из работающего профиля.
+
+В рабочем диалоге доступны до 12 субагентов, три уровня делегирования, 20 шагов координатора и суммарно до 32 обращений к сервису генерации на одно сообщение. Координатор выбирает специалистов по запросу. На общей видеокарте они работают по очереди. Проверьте в «Спросить» предложение импорта оборудования и кнопку «Независимая проверка». Сверьте количество, номера и помещения. До подтверждения можно отменить добавление.
 
 ### Подключение печати QR-бирок
 
@@ -343,7 +464,7 @@ Bambuddy 1.3.2 возвращает ID файла в поле id, имя в file
 
 Команда `sudo python3 -I ~/texgroup-connect.py rollback` откатывает последнюю операцию установщика в Compose. Профиль, тестовые файлы и заказы в Bambuddy управляются отдельно. При резервном копировании сохраните БД портала вместе с таблицей equipment_qr, она нужна для распознавания уже напечатанных бирок.
 
-## Обновление документов и помощника · портал 1.30.0 и agent 1.10.0
+## Обновление документов и помощника · портал 1.33.0 и agent 1.13.0
 
 Для действующей установки с локальной Qwen3.5 4B на GPU. В каталоге `texgroup-portal` на сборочной машине выполните
 
@@ -351,8 +472,8 @@ Bambuddy 1.3.2 возвращает ID файла в поле id, имя в file
 export DOCKER_DEFAULT_PLATFORM=linux/amd64
 sh ops/build-images.sh portal
 sh ops/build-images.sh agent
-docker push skabrits/texgroup-portal:1.30.0
-docker push skabrits/texgroup-agent:1.10.0
+docker push skabrits/texgroup-portal:1.33.0
+docker push skabrits/texgroup-agent:1.13.0
 ~~~
 
 На servachok положите обновлённый скрипт в домашний каталог. Для первой команды проверьте версию и введите `START`.
@@ -393,25 +514,25 @@ sudo python3 -I ~/texgroup-connect.py status
 
 ```bash
 sh ops/build-images.sh portal
-docker push skabrits/texgroup-portal:1.30.0
+docker push skabrits/texgroup-portal:1.33.0
 ```
 
 Скопируйте новый texgroup-connect.py на сервер и выполните `sudo python3 -I ~/texgroup-connect.py portal`. После проверки версии введите `START`. Скрипт создаёт снимок PostgreSQL и запускает миграции. Миграция 013 добавляет справочник зданий и снимает автоматическое ожидание приказа у активных броней ТГ. Ручные отметки склада сохраняются.
 
 В «Помещениях» задайте здания залов и складов. Для импорта откройте «Спросить», приложите таблицу, попросите внести оборудование и проверьте сопоставление. Инструмент работает в web с действующим агентом. Сборка модели для этого обновления не нужна.
 
-## Локальный помощник на GTX 1050 Ti · 1.30.0
+## Локальный помощник на GTX 1050 Ti · 1.33.0
 
 Для действующей установки с Qwen 3.5 4B в Ollama, `agent` и GPU у `assistant`. На servachok используется тот же Docker runtime. Образ содержит llama.cpp v1.2.0, CUDA 12.8.1 для sm_61, Qwen3.5-4B-Q4_K_M и mmproj-F16. Оба GGUF проверяются по SHA-256 при сборке. Профиль запрашивает все слои генерации на GPU, обрабатывает изображения на CPU и обслуживает один запрос за раз.
 
-### После отката qwen-local на портале 1.30.0
+### После отката qwen-local на портале 1.33.0
 
 Если llama.cpp уже работает с контекстом 16 384 и откат завершён, на сборочной машине из каталога `texgroup-portal` выполните
 
 ~~~bash
 export DOCKER_DEFAULT_PLATFORM=linux/amd64
 sh ops/build-images.sh agent
-docker push skabrits/texgroup-agent:1.10.0
+docker push skabrits/texgroup-agent:1.13.0
 ~~~
 
 Скопируйте обновлённый `texgroup-connect.py` на сервер в домашний каталог. Выполните
@@ -437,8 +558,8 @@ export DOCKER_DEFAULT_PLATFORM=linux/amd64
 sh ops/build-images.sh portal
 sh ops/build-images.sh agent
 sh ops/build-images.sh qwen-local
-docker push skabrits/texgroup-portal:1.30.0
-docker push skabrits/texgroup-agent:1.10.0
+docker push skabrits/texgroup-portal:1.33.0
+docker push skabrits/texgroup-agent:1.13.0
 docker push skabrits/texgroup-assistant:qwen35-4b-sm61-v1
 ~~~
 
@@ -452,7 +573,7 @@ sudo python3 -I ~/texgroup-connect.py qwen-local
 ~~~
 
 1. Команда `agent` обновляет портал с резервной копией БД, миграциями и запуском web, worker и подключённого telegram. Действующий агент 1.0.0 с Ollama может работать до следующего шага.
-2. Команда `qwen-local` выбирает `compose.qwen-local.yaml` в COMPOSE_FILE, подключает agent 1.10.0, при первой установке задаёт контекст 16 384 токена и запускает assistant, agent и web. Настройки GPU берутся из действующего профиля. Внешняя точка входа для запросов к агенту — HTTPS портала. Сервисы agent и assistant доступны в закрытой сети help_private. Модель и визуальный модуль загружаются из образа в режиме offline.
+2. Команда `qwen-local` выбирает `compose.qwen-local.yaml` в COMPOSE_FILE, подключает agent 1.13.0, при первой установке задаёт контекст 16 384 токена и запускает assistant, agent и web. Настройки GPU берутся из действующего профиля. Внешняя точка входа для запросов к агенту — HTTPS портала. Сервисы agent и assistant доступны в закрытой сети help_private. Модель и визуальный модуль загружаются из образа в режиме offline.
 3. Скрипт проверяет фактическое окно модели, создание черновика по двум пунктам, скорость двух коротких генераций, чтение текста длиннее 3072 токенов, распознавание цвета тестовой картинки и память GPU процесса assistant. Контрольные запросы идут из web на локальные сервисы. Пробные задачи существуют только в ответе агента. Первые два замера по 24 токена идут без размышлений для сопоставления со старыми 2 ток/с. Для оценки ожидания пользователя смотрите строки «Текст» и «Изображение». Они показывают сигнал размышлений и время до первого видимого текста при запросе через agent. Отдельно оцените совпадения контрольных слов и число пунктов. Предупреждение о содержании ответа оставляет профиль активным для проверки.
 4. Откройте «Спросить» заново. Для файла с текстом проверьте счётчик, наличие отметки о сокращении и ответ на вопрос по последнему разделу. В окне контекста помещаются инструкции, материалы, вопрос и ответ. Исходный профиль до настройки выделяет до 512 токенов на размышления, при выборе действия до 128. В общий лимит генерации дополнительно заложены 1024 токена на ответ или 640 на план задач. Ещё 1024 резервируются при загрузке картинки. Счётчик показывает входной текст по токенизатору сервера.
 
@@ -481,7 +602,7 @@ sudo python3 -I ~/texgroup-connect.py qwen4b
 ~~~bash
 sh ops/build-images.sh portal
 sh ops/build-images.sh qwen4b
-docker push skabrits/texgroup-portal:1.30.0
+docker push skabrits/texgroup-portal:1.33.0
 docker push skabrits/texgroup-assistant:qwen35-4b-v1
 ~~~
 
@@ -511,7 +632,7 @@ sudo python3 -I ~/texgroup-connect.py qwen2b
 
 По умолчанию лимит одного файла 1024 МиБ. Его меняет переменная DRIVE_MAX_MB контейнера web. Внешний лимит задаётся на Ingress. Все версии и корзина занимают место в томе. Сохраняйте базу данных и том вместе через ops/portalctl.py backup. Снимок базы при обновлении через texgroup-connect.py служит только для миграции схемы.
 
-## Помощник с доступом к порталу · 1.30.0
+## Помощник с доступом к порталу · 1.33.0
 
 ### С установленным agent версии 1.0.0
 
@@ -519,7 +640,7 @@ sudo python3 -I ~/texgroup-connect.py qwen2b
 
 ~~~bash
 sh ops/build-images.sh portal
-docker push skabrits/texgroup-portal:1.30.0
+docker push skabrits/texgroup-portal:1.33.0
 ~~~
 
 На сервере замените ~/texgroup-connect.py, затем выполните команду agent из следующего раздела. Установщик проверит существующее подключение agent, обновит портал и выполнит миграцию каталога приложений и вики. Профиль GPU и веса модели берутся из действующего Compose. Модель по умолчанию — Qwen 3.5 2B Q4_K_M. Выбор AGENT_MODEL=qwen3.5:4b-q4_K_M требует наличия этих весов в assistant.
@@ -531,8 +652,8 @@ docker push skabrits/texgroup-portal:1.30.0
 ```bash
 sh ops/build-images.sh portal
 sh ops/build-images.sh agent
-docker push skabrits/texgroup-portal:1.30.0
-docker push skabrits/texgroup-agent:1.10.0
+docker push skabrits/texgroup-portal:1.33.0
+docker push skabrits/texgroup-agent:1.13.0
 ```
 
 На servachok замените ~/texgroup-connect.py приложенным установщиком. Запустите первую команду, проверьте список сервисов и введите START. После её завершения выполните проверку.
@@ -550,16 +671,16 @@ sudo python3 -I ~/texgroup-connect.py agent-check
 
 В портале откройте «Спросить». Проверьте «Что ты умеешь?», «Открой календарь» и «Мои задачи». Для проверки подтверждения загрузите план в режиме «План задач», проверьте черновик и нажмите «Проверить → Отменить». Полный пример есть в «Инструкции → Помощник TeXgroup».
 
-## Обновление только портала с 1.9.x или 1.10.0 до 1.30.0
+## Обновление только портала с 1.9.x или 1.10.0 до 1.33.0
 
 В каталоге новой версии texgroup-portal на сборочной машине выполните команды для Linux AMD64.
 
 ```bash
 sh ops/build-images.sh portal
-docker push skabrits/texgroup-portal:1.30.0
+docker push skabrits/texgroup-portal:1.33.0
 ```
 
-Скопируйте обновлённый texgroup-connect.py для 1.30.0 в домашний каталог texgroup на servachok. Запустите установщик из терминала.
+Скопируйте обновлённый texgroup-connect.py для 1.33.0 в домашний каталог texgroup на servachok. Запустите установщик из терминала.
 
 ```bash
 sudo python3 -I ~/texgroup-connect.py portal
@@ -573,7 +694,7 @@ sudo python3 -I ~/texgroup-connect.py portal
 
 <a id="update-180"></a>
 
-## Обновление работающего портала с 1.7.2 до 1.30.0
+## Обновление работающего портала с 1.7.2 до 1.33.0
 
 Эти шаги подходят для работающего портала 1.7.2 с запущенной синхронизацией IAM. Для установки нужны новый образ портала и миграции по 016. Повторный импорт групп не требуется.
 
@@ -583,7 +704,7 @@ sudo python3 -I ~/texgroup-connect.py portal
 
 ```bash
 sh ops/build-images.sh portal
-docker push skabrits/texgroup-portal:1.30.0
+docker push skabrits/texgroup-portal:1.33.0
 ```
 
 ### Servachok
@@ -602,7 +723,7 @@ docker push skabrits/texgroup-portal:1.30.0
   if grep -Fxq telegram <<< "$services"; then
     apps+=(telegram)
   fi
-  sudo docker pull skabrits/texgroup-portal:1.30.0
+  sudo docker pull skabrits/texgroup-portal:1.33.0
 
   backup=$(mktemp -d /home/texgroup/before-portal-180.XXXXXXXX)
   echo "Копия БД и .env в $backup"
@@ -610,8 +731,8 @@ docker push skabrits/texgroup-portal:1.30.0
   sudo docker compose exec -T db pg_dump -U postgres -d texgroup -Fc > "$backup/portal.dump"
   sudo docker compose exec -T db pg_restore -l < "$backup/portal.dump" > "$backup/contents.txt"
 
-  sudo sed -i 's|^PORTAL_IMAGE=skabrits/texgroup-portal:1\.7\.2$|PORTAL_IMAGE=skabrits/texgroup-portal:1.30.0|' .env
-  sudo grep -Fx 'PORTAL_IMAGE=skabrits/texgroup-portal:1.30.0' .env
+  sudo sed -i 's|^PORTAL_IMAGE=skabrits/texgroup-portal:1\.7\.2$|PORTAL_IMAGE=skabrits/texgroup-portal:1.33.0|' .env
+  sudo grep -Fx 'PORTAL_IMAGE=skabrits/texgroup-portal:1.33.0' .env
   sudo docker compose run --rm --no-deps --pull never -T migrate
   sudo docker compose up -d --no-deps --no-build --pull never --wait --wait-timeout 180 "${apps[@]}"
   sudo docker compose ps
@@ -650,7 +771,7 @@ sh ops/build-images.sh push-all
 
 | Цель | Образ на Docker Hub | Назначение |
 |---|---|---|
-| portal | `skabrits/texgroup-portal:1.30.0` | веб, обработчик, миграции, установщик |
+| portal | `skabrits/texgroup-portal:1.33.0` | веб, обработчик, миграции, установщик |
 | iam | `skabrits/texgroup-iam:1.8.3` | перенос и сверка прав |
 | postgres | `skabrits/texgroup-postgres:16-1.2.0` | отдельная БД портала |
 | runner | `skabrits/texgroup-runner:1.9.1` | диспетчер Python-адаптеров |
@@ -672,7 +793,7 @@ sh ops/build-images.sh push-all
 ```bash
 (
   set -eu
-  img=skabrits/texgroup-portal:1.30.0
+  img=skabrits/texgroup-portal:1.33.0
   sudo docker pull "$img"
   tmp=$(mktemp)
   trap 'rm -f "$tmp"' EXIT
@@ -768,7 +889,7 @@ sh ops/build-images.sh iam
 sh ops/build-images.sh postgres
 python3 ops/verify-release.py
 
-docker push skabrits/texgroup-portal:1.30.0
+docker push skabrits/texgroup-portal:1.33.0
 docker push skabrits/texgroup-iam:1.8.3
 docker push skabrits/texgroup-postgres:16-1.2.0
 ```
@@ -796,7 +917,7 @@ Groups initially use their existing role presets. Migration 005 adds local API i
 The invite form uses the domain to choose the OAuth provider. Existing invitations keep their recorded provider. If upgrading directly from 1.2.0, the first sync also applies missing group assignments from invitations saved in that version. Review **Центр доступа → Приглашения** before starting it.
 
 1. In the existing installation run `python3 ops/deploy.py pause`. Preserve a private copy of the directory at `IAM_STATE_PATH`, the old project tree, secrets and `.env`. Use the new `ops/portalctl.py` with the old project to run `python3 ops/portalctl.py backup ../portal-before-1.7` and then `python3 ops/portalctl.py verify ../portal-before-1.7`. The backup briefly stops the portal writers. Keep the IAM state and DB snapshot from this same maintenance window.
-2. Copy the new project files into that directory, preserving your `.env`, configuration, `secrets/` and `runtime/`. In the deployed `.env` set `PORTAL_IMAGE=skabrits/texgroup-portal:1.30.0` and `IAM_IMAGE=skabrits/texgroup-iam:1.8.3`.
+2. Copy the new project files into that directory, preserving your `.env`, configuration, `secrets/` and `runtime/`. In the deployed `.env` set `PORTAL_IMAGE=skabrits/texgroup-portal:1.33.0` and `IAM_IMAGE=skabrits/texgroup-iam:1.8.3`.
 3. Pull the two published images and start the existing installation with its current mapping.
 
 ```bash

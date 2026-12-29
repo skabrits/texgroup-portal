@@ -135,40 +135,47 @@ def listing(request: Request):
                 "has_vault": bool(s.one("SELECT account FROM personal_vaults WHERE account=?", (a.id,)))}
 
 
-@router.post("/grant")
+@router.post("/grant", openapi_extra={"x-agent-table":{
+    "relation":"rooms", "person":"people", "summary":"Выдать участникам допуск к ключам помещений",
+    "fields":{"people":"email или ФИО", "rooms":"помещения или несколько столбцов отметок через запятую",
+              "starts":"дата начала, если указана", "ends":"последний день, если указан"}}})
 def grant(request: Request, body: Grant):
     with transaction() as s:
         a = visitor(s, request, write=True)
-        check_term(body)
-        people = participants.directory(s)
-        # An IAM participant may have signed in while the dialog was open.
-        recipients = {p.iam_ref:p for p in people.values() if p.iam_ref}
-        recipients.update(people)
-        require(set(body.people) <= recipients.keys(), "Состав участников изменился. Обновите список получателей")
-        targets = {recipients[key].id: recipients[key] for key in body.people}
-        require(len(targets) * len(set(body.rooms)) <= 500, "Выберите до 500 сочетаний людей и помещений")
-        created = []
-        for room in dict.fromkeys(body.rooms):
-            place = readable(s, a, room, "rooms")
-            require(not place.get("source"), "Выберите помещение портала")
-            for person, target in targets.items():
-                old = s.one("""SELECT starts,ends,note FROM room_key_grants
-                               WHERE room=? AND (person=? OR iam_ref=?) AND revoked=''""",
-                            (room, target.account, target.iam_ref))
-                if old:
-                    require(old == body.model_dump(include={"starts", "ends", "note"}),
-                            f"Уже есть допуск с другими условиями · {target.name} · {place['title']}. Измените его отдельно.", 409)
-                    continue
-                ident = uid()
-                s.run("""INSERT INTO room_key_grants
-                         (id,room,person,iam_ref,recipient_name,starts,ends,note,updated_by,updated)
-                         VALUES(?,?,?,?,?,?,?,?,?,?)""",
-                      (ident, room, target.account, target.iam_ref, target.name,
-                       body.starts, body.ends, body.note, a.id, now()))
-                s.audit(a.id, "room.keys.grant", ident, {"room":room, "person":person,
-                                                        "starts":body.starts, "ends":body.ends})
-                created.append(ident)
-        return {"created": created}
+        return grant_in_session(s, a, body, participants.directory(s))
+
+
+def grant_in_session(s, a, body, people):
+    require(available(a) and a.key_manager, "Нужно право на управление ключами помещений", 403)
+    check_term(body)
+    # An IAM participant may have signed in while the dialog was open.
+    recipients = {p.iam_ref:p for p in people.values() if p.iam_ref}
+    recipients.update(people)
+    require(set(body.people) <= recipients.keys(), "Состав участников изменился. Обновите список получателей")
+    targets = {recipients[key].id: recipients[key] for key in body.people}
+    require(len(targets) * len(set(body.rooms)) <= 500, "Выберите до 500 сочетаний людей и помещений")
+    created = []
+    for room in dict.fromkeys(body.rooms):
+        place = readable(s, a, room, "rooms")
+        require(not place.get("source"), "Выберите помещение портала")
+        for person, target in targets.items():
+            old = s.one("""SELECT starts,ends,note FROM room_key_grants
+                           WHERE room=? AND (person=? OR iam_ref=?) AND revoked=''""",
+                        (room, target.account, target.iam_ref))
+            if old:
+                require(old == body.model_dump(include={"starts", "ends", "note"}),
+                        f"Уже есть допуск с другими условиями · {target.name} · {place['title']}. Измените его отдельно.", 409)
+                continue
+            ident = uid()
+            s.run("""INSERT INTO room_key_grants
+                     (id,room,person,iam_ref,recipient_name,starts,ends,note,updated_by,updated)
+                     VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                  (ident, room, target.account, target.iam_ref, target.name,
+                   body.starts, body.ends, body.note, a.id, now()))
+            s.audit(a.id, "room.keys.grant", ident, {"room":room, "person":person,
+                                                    "starts":body.starts, "ends":body.ends})
+            created.append(ident)
+    return {"created": created}
 
 
 def current(s, a, body):

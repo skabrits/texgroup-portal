@@ -18,7 +18,7 @@ function resultCard(result, hide) {
     if (result.state === "rejected") return hint("Предложение отменено.");
     if (result.operation && !result.group_count) return h("div", {class:"agent-success"},
         row(icon("check"), result.state === "queued" ? "Принято в очередь" : "Выполнено"),
-        hint(result.operation + (result.revision != null ? " · ревизия " + result.revision : "")),
+        hint(result.operation + (result.row_count ? " · строк " + result.row_count : "") + (result.revision != null ? " · ревизия " + result.revision : "")),
         result.results.map(r => recordLink(r.title, r.kind, r.id, hide)));
     if (result.state === "queued" && result.group_count) return h("div", {class:"agent-success"},
         row(icon("check"), "Передано в IAM · групп " + result.group_count + " · ревизия " + result.revision),
@@ -38,8 +38,8 @@ function resultCard(result, hide) {
 
 function decision(card, plan, hide, auto, permit, edit, verify, refine) {
     if (plan.units === 0) {
-        card.replaceChildren(h("strong", {}, plan.label), ...plan.lines.map(hint),
-            recordLink("Открыть группы", "iam", "groups", hide));
+        card.replaceChildren(h("strong", {}, plan.label), ...plan.lines.map(hint));
+        if (plan.tool !== "links") card.append(recordLink("Открыть группы", "iam", "groups", hide));
         if (refine) card.append(act("Уточнить", refine, "small"));
         return;
     }
@@ -80,6 +80,8 @@ function decision(card, plan, hide, auto, permit, edit, verify, refine) {
             const result = await api(root + "decision", {method:"POST", body});
             auto.accepted(result, body.permit, start);
             card.replaceChildren(resultCard(result, hide));
+            if (result.next_step) card.append(hint(result.next_step),
+                act("Следующий этап", () => card.dispatchEvent(new Event("agent-next", {bubbles:true})), "small"));
             if (result.order_moves) offerOrder(result.order_moves);
             if (automatic) card.append(hint("Выполнено по вашему автоподтверждению."));
             if (result.state !== "rejected") {
@@ -102,10 +104,10 @@ function decision(card, plan, hide, auto, permit, edit, verify, refine) {
     footer.append(reject);
     card.replaceChildren(row(icon("key"), h("strong", {}, "Подтверждение портала")),
         h("b", {}, plan.label), h("span", {}, "От имени · ", plan.actor),
-        h("div", {class:"agent-values" + (["inventory","invite"].includes(plan.tool) ? " stock-preview" : "")}, plan.lines.map(text => h("div", {dir:"auto"}, text))),
-        hint("Действует до " + expire.toLocaleTimeString("ru-RU", {hour:"2-digit", minute:"2-digit"})),
-        !scope && hint("Это действие требует личного подтверждения."),
-        choice.el, footer);
+        h("div", {class:"agent-values" + (["inventory","invite","links","batch"].includes(plan.tool) ? " stock-preview" : "")}, plan.lines.map(text => h("div", {dir:"auto"}, text))),
+        hint("Действует до " + expire.toLocaleTimeString("ru-RU", {hour:"2-digit", minute:"2-digit"})));
+    if (!scope) card.append(hint("Это действие требует личного подтверждения."));
+    card.append(choice.el, footer);
     if (verify) card.append(act("Независимая проверка", verify, "small subtle", "log"));
     card.append(error);
     if (scope && permit && permit === auto.match(scope, plan.units)) {
@@ -132,8 +134,9 @@ function editor(title, controls, read, hide, auto, direct = false, refine = null
             // Render a frozen server preview. Only the opaque ticket goes back with the decision.
             if (!card.isConnected) return;
             const original = [...card.childNodes];
-            const reviseCommand = data.tool === "command" && refine
-                ? () => refine({tool:data.tool, action:data.action, data:data.data}, card)
+            const reviseCommand = ["command","links","batch"].includes(data.tool) && refine
+                ? () => refine(data.tool === "links" ? {tool:"links", relation:data.relation} :
+                    {tool:data.tool, action:data.action, data:data.data}, card)
                 : null;
             const unchanged = generation === auto.version() && thread === auto.thread?.();
             const approved = unchanged && plan.auto_scope && plan.units
@@ -367,6 +370,7 @@ export function results(data, hide, auto, direct) {
 }
 
 export function proposal(data, hide, auto, refine) {
+    if (data.spec.tool === "create") return taskDraft(data.spec.titles, hide, auto, false, refine);
     const controls = [], inputs = [];
     for (const {key,label,kind} of data.controls) {
         const value=data.spec[key];
@@ -390,7 +394,7 @@ export function proposal(data, hide, auto, refine) {
         }
         return current;
     }
-    return editor(data.title,controls,read,hide,auto,data.spec.tool === "command" ? "review" : false,refine);
+    return editor(data.title,controls,read,hide,auto,["command","links","batch"].includes(data.spec.tool) ? "review" : false,refine);
 }
 
 export function outline(proposed,hide,refine) {

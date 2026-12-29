@@ -1,12 +1,16 @@
 """Bounded read-only assignments. The coordinator owns all portal references and proposals."""
+import re
 import time
 
 from . import agent_tables as tables, planning
 from .db import Problem, require
 
-ROLES = {"api":"Подбор операции OpenAPI", "reader":"Читатель страницы", "research": "Поиск по порталу", "analyst": "Аналитик таблиц", "review": "Рецензент", "mapping": "Проверка столбцов"}
-MAX_JOBS = 2
-MAX_CALLS = 8
+ROLES = {"api":"Подбор операции OpenAPI", "reader":"Читатель страницы", "research": "Поиск по порталу", "analyst": "Аналитик таблиц", "review": "Рецензент", "mapping": "Проверка столбцов", "bindings":"Сопоставление столбцов с OpenAPI"}
+# Shared by the whole tree, including retries and API discovery. One inference slot.
+MAX_JOBS = 12
+MAX_CALLS = 32
+MAX_DEPTH = 3
+WORKER_STEPS = 6
 REPORT = "Заверши подзадачу. В message краткий вывод с цифрами и ограничениями, fields пустой."
 PROFILE = ("Проверить пустые ячейки и повторы во всех строках. sheet, first, last, columns (буквы через запятую), "
            "source=file, result или код таблицы.")
@@ -36,13 +40,31 @@ def delegation_api(material):
     options = roles(material)
     if "schema" in material["API"]:
         options["api"] = "подобрать операцию OpenAPI по цели и вернуть её параметры"
-    return ("Поручить отдельную часть сложной задачи. Обязательны role и task (точный вопрос специалисту). "
+    return ("Поручить часть задачи. Укажи role и task (точный вопрос). Для нескольких поручений "
+            "можно передать пары role.1, task.1, role.2, task.2 и далее. "
             "Варианты role: " + ", ".join(k + " — " + v for k, v in options.items()) +
-            ". Для простого импорта сразу используй inventory. Специалисты выполняют только чтение.")
+            ". Специалисты выполняют только чтение.")
 
 
-def begin(progress, role, task):
+def assignments(args):
+    if set(args) == {"role", "task"}:
+        return [(args["role"], args["task"])]
+    count = len(args) // 2
+    require(1 <= count <= MAX_JOBS and set(args) == {
+        f"{key}.{i}" for i in range(1, count+1) for key in ("role", "task")
+    }, "Для каждой подзадачи нужны роль и конкретный вопрос.")
+    return [(args[f"role.{i}"], args[f"task.{i}"]) for i in range(1, count+1)]
+
+
+def signature(role, task):
+    return role, tuple(re.findall(r"\w+", task.casefold().replace("ё", "е")))
+
+
+def begin(progress, role, task, *, parent=None):
+    require(len(progress.get("team", [])) < MAX_JOBS, "Используй уже собранные результаты.")
     entry = {"title": ROLES[role], "task": task, "status": "В работе", "calls": 0}
+    if parent is not None:
+        entry["parent"] = parent
     progress.setdefault("team", []).append(entry)
     progress["stage"] = entry["title"]
     return entry
@@ -127,14 +149,54 @@ async def repair_mapping(material, progress, generate):
     return decision
 
 
-async def run(role, task, material, work, sheets, progress, generate, lookup, guide, allowance, *, materials=None):
+async def map_rows(material, goals, contracts, registries, progress, generate):
+    """The worker sees a small set of contracts and sheet samples. No session or approvals."""
+    data = subset(material, ("вложение", "уточнение", "проверка", "предыдущее сопоставление",
+                             "сохранённые таблицы", "правки пользователя", "рабочий CSV"))
+    data["история"] = []
+    data["цели"] = goals
+    if "вложение" in data:
+        data["вложение"] = {k:v for k,v in data["вложение"].items() if k != "проверка со второй строки"}
+    data["реестры"] = registries
+    data["операции таблицы"] = contracts
+    data["API"] = {"batch":material["API"]["batch"], "ask":"Уточни неоднозначные столбцы.",
+                   "report":"Сообщи координатору, какой операции нет в списке."}
+    start = time.monotonic()
+    item = begin(progress, "bindings", "Подобрать операции OpenAPI и сопоставить столбцы")
+    item["calls"] = 1
+    choice = await generate("bindings", data, "repair" if "проверка" in data else "work")
+    if isinstance(choice, planning.Choice) and choice.tool == "batch":
+        end(item, start, "Готово", "Операций на проверку · " + str(len(choice.fields)))
+    else:
+        end(item, start, "Передано координатору", "Нужны уточнения или другой инструмент.")
+    return choice
+
+
+def requested_assignment(text, material):
+    """Honour an explicit addressee before giving the coordinator a choice of tools."""
+    match = re.match(r"^(?:пожалуйста[, ]+)?(?:поручи|делегируй|передай)\s+"
+                     r"(?:(?:отдельному|другому|независимому|субагенту|агенту)[\s-]+)*"
+                     r"(аналитику|рецензенту|исследователю)\b", text.strip(), re.I)
+    if match:
+        role = {"аналитику":"analyst", "рецензенту":"review", "исследователю":"research"}[match[1].casefold()]
+        task = text.strip()[match.end():].lstrip(" ,:—-")
+        if task and role in roles(material):
+            return role, task
+
+
+async def run(role, task, material, work, sheets, progress, generate, lookup, guide, allowance, *,
+              materials=None, child=None, depth=1, parent=None):
     """Use a fresh context. Lookup numbers and tool outputs live only inside this assignment."""
     require(role in roles(material) and 0 < len(task) <= 600, "Укажите доступную роль и конкретную подзадачу.")
     require(allowance > 0, "Лимит шагов исчерпан.")
     start = time.monotonic()
-    item = begin(progress, role, task)
+    require(depth <= MAX_DEPTH, "Заверши свою часть по полученным фактам.")
+    item = begin(progress, role, task, parent=parent)
+    number = len(progress["team"])
     api = {"report": REPORT}
     data = {"API": api, "история": [], "результаты": []}
+    if depth == 1:
+        data["назначение"] = "Координатор уже передал это поручение тебе. Выполни его самостоятельно."
     if role == "research":
         if materials and "materials" in material["API"]:
             api["materials"] = material["API"]["materials"]
@@ -145,7 +207,8 @@ async def run(role, task, material, work, sheets, progress, generate, lookup, gu
         if sheets:
             api.update(table=tables.SELECT, profile=PROFILE,
                        calculate="Добавить столбец. expression — формула по строкам, например B*C или (D-E)/D*100. "
-                                 "Только + - * / и скобки. digits=0..8, обычно 2. sheet, first, last, source как в table.")
+                                 "Только + - * / и скобки. digits=0..8, обычно 2. sheet и source как в table, "
+                                 "first, last — номера первой и последней строк данных для неполного диапазона.")
             data.update(subset(material, ("вложение", "фрагменты", "рабочий CSV", "сохранённые таблицы")))
         if role == "review":
             data.update(review_context(material, work))
@@ -153,13 +216,22 @@ async def run(role, task, material, work, sheets, progress, generate, lookup, gu
     records = {}
     findings = {"роль": role, "задача": task, "факты": []}
     seen = set()
-    for turn in range(min(allowance, 3)):
-        if turn == min(allowance, 3) - 1:
+    for turn in range(min(allowance, WORKER_STEPS)):
+        # Reserve a report for every ancestor and a final coordinator turn.
+        remaining = MAX_CALLS - progress.get("generations", 0) - 2 - (depth - 1)
+        if remaining <= 0:
+            break
+        if turn == min(allowance, WORKER_STEPS) - 1 or remaining == 1:
             data["API"] = {"report": REPORT}
         elif not data["результаты"] and role != "review":
             data["API"] = {key:value for key,value in api.items() if key != "report"}
         else:
-            data["API"] = api
+            data["API"] = api.copy()
+        if (child and depth < MAX_DEPTH and remaining >= 4 and len(progress["team"]) < MAX_JOBS
+                and len(data["API"]) > 1 and (role == "review" or data["результаты"])):
+            options = ", ".join(roles(material))
+            data["API"]["delegate"] = ("Если нужна отдельная проверка, передай role и task. "
+                                       "Выбери одну роль из " + options + ".")
         item["calls"] += 1
         choice = await generate(role, data, "select")
         if not isinstance(choice, planning.Choice):
@@ -178,19 +250,41 @@ async def run(role, task, material, work, sheets, progress, generate, lookup, gu
                 end(item, start, "Готово", choice.message)
                 return findings
             signature = (op, tuple(sorted(args.items())))
-            require(signature not in seen, "Используй результат предыдущего шага.")
+            require(signature not in seen or (op == "table" and role == "analyst"),
+                    "Используй результат предыдущего шага.")
             seen.add(signature)
-            if op in ("table", "profile", "calculate"):
+            if op == "delegate":
+                jobs = assignments(args)
+                require(len(jobs) == 1, "Запроси одну проверку за шаг.")
+                report = await child(*jobs[0], depth=depth+1, parent=number)
+                result = {k:v for k,v in report.items() if k != "факты"}
+                findings["факты"].append({"проверка":result})
+                detail = "Получен ответ специалиста"
+            elif op in ("table", "profile", "calculate"):
+                finish_table = op == "table" and args.pop("next", "") == "finish"
                 base = tables.choose_source(sheets, work, args)
                 if op == "profile":
                     result = tables.profile(base, args)
                     detail = f"Проверено строк · {result['строк']}"
                 else:
-                    file = await tables.calculate(base, args) if op == "calculate" else tables.transform(base, args)
+                    if op == "calculate":
+                        file = await tables.calculate(base, args)
+                    else:
+                        file = tables.transform(base, args, rechecked="проверка" in data)
                     if role == "analyst":
+                        # Equivalent calls can differ in optional sheet, range and column arguments.
+                        if (op == "table" and data["результаты"] and work.artifact
+                                and data["результаты"][-1].get("table", {}).get("код") == work.artifact["ref"]
+                                and file["rows"] == work.artifact["rows"]):
+                            api = {"report": REPORT}
+                            data["проверка"] = "Результат совпал с готовой таблицей. Верни вывод."
+                            continue
                         saved = work.publish(file)
                         result = tables.summary(saved, 4000)
                         tables.include_outputs(data, work)
+                        if finish_table:
+                            api = {"report":REPORT}
+                            data.pop("фрагменты", None)
                         detail = f"Таблица {saved['ref']} · {len(file['rows'])-1} стр."
                     else:
                         result = {"строк": len(file["rows"]) - 1, "вычисления": tables.excerpt(file["rows"], 4000)}
@@ -226,11 +320,14 @@ async def run(role, task, material, work, sheets, progress, generate, lookup, gu
                     api["inspect"] = "Открыть найденную запись. record — её порядковый номер."
                 detail = f"Найдено записей · {found['count']}"
             data["результаты"].append({op: result})
+            data.pop("проверка", None)
             item["status"] = detail
             progress["steps"].append(item["title"] + " · " + detail)
         except Problem as exc:
             if exc.status != 422:
                 raise
+            if data.get("проверка") == exc.message:
+                break
             data["проверка"] = exc.message
     end(item, start, "Не завершено", "Специалист не вернул вывод. Доступны только результаты проверенных шагов.")
     findings["ограничение"] = item["summary"]

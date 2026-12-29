@@ -329,10 +329,11 @@ class Dialog(unittest.TestCase):
 
     def test_repeated_aggregation_uses_the_ready_file(self):
         self.case.chat_steps(("table", {"columns":"A,B,C","group":"A","sum":"B"}),
-                             ("table", {"columns":"A,B","sum":"B","group":"A"}), "Сумма 6.")
+                             ("table", {"columns":"A,B","sum":"B","group":"A"}), pack({"layout":"table","order":[]}))
         result = self.ask("Посчитай сумму по залам", file=("list.csv", "Зал;Число;Код\nА;2;к\nА;4;д".encode()))
         self.assertEqual(result["state"], "model")
         self.assertEqual(result["artifact"]["rows"][1], ["А","2","6"])
+        self.assertIn("А — 6", result["answer"])
         self.assertFalse(result["intermediate"])
         self.assertEqual(result["generations"], 3)
 

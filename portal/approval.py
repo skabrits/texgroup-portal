@@ -51,6 +51,8 @@ def command_scope(s, actor, op, data):
 
 def scope(s, actor, tool, plan):
     """A missing scope forbids both starting and spending a grant, including 'all'."""
+    if tool == "batch":
+        return plan["auto_scope"]
     if tool in ("create", "comment", "status", "invite"):
         return tool
     if tool == "room":

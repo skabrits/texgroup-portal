@@ -88,15 +88,24 @@ async def prepare(client, job, spec, attachment, context):
     user = messages[-1]
     data = json.loads(user["content"])
     image = user.pop("images", [])
+    material = data.get("материалы портала")
     # llama.cpp counts reasoning and final text together, including the closing tag.
     thinking = min(THINK_BUDGET, 128) if job.mode == "route" else THINK_BUDGET
     effort = getattr(job, "effort", "default")
     if effort == "select":
         thinking = min(thinking, 1024)
+        # Avoid spending a full planning pass on a short, standalone tool choice.
+        # Keep the larger allowance for bindings, corrections and follow-ups.
+        if (job.mode == "action" and job.role == "lead" and len(job.question) <= 120
+                and not (image or attachment.get("text") or job.previous) and isinstance(material, dict)
+                and not any(material.get(k) for k in ("история", "вложение", "проверка", "уточнение",
+                    "параметры действия", "план поручения", "текущий черновик", "рабочий CSV", "итоги специалистов"))):
+            thinking = min(thinking, 384)
+        elif spec.get("presentation"):
+            thinking = min(thinking, 768)
     elif effort == "repair" and context == 32768:
         thinking = min(3072, thinking + thinking // 2)
     answer = answer_budget(context)
-    material = data.get("материалы портала")
     if job.mode=="answer" and isinstance(material,dict) and "чтение страницы" in material:
         answer = min(answer,512)
     # A read-only worker emits one small tool call or a 500-character report.
@@ -131,7 +140,7 @@ async def prepare(client, job, spec, attachment, context):
             material["история"], history_size = select_history(turns, priority, sizes, history_size)
         for key, length in lengths.items():
             data[key] = select_text(fields[key], job.question, length)
-        if turns:
+        if effort != "default" and "текущий запрос" in data:
             # Place the latest instruction after the chronological transcript and the attachment.
             data["текущий запрос"] = data.pop("текущий запрос")
         user["content"] = encode_prompt(data)

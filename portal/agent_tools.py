@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Body, Request
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import agent_api, agent_commands, approval, commands, dialog_memory, iam, identity, inventory_csv, permissions, registry, stock, wiki
+from . import agent_api, agent_batch, agent_commands, agent_links, approval, commands, dialog_memory, iam, identity, inventory_csv, permissions, registry, stock, wiki
 from .access import can_read, present, readable
 from .config import base_url, cfg, demo, enabled
 from .db import digest, epoch, pack, require, transaction, uid
@@ -124,6 +124,7 @@ class Room(Strict):
     title: inventory_csv.Title
     building: inventory_csv.Text = ""
     warehouse: bool = False
+    passage: bool = False
 
 
 class Target(Strict):
@@ -318,6 +319,12 @@ def place_name(s, actor, place):
 
 
 def plan(s, actor, body, request=None):
+    if isinstance(body, (agent_links.Batch, agent_batch.Batch)):
+        require(capabilities(actor)["lookup"] and capabilities(actor)["attach"], "Доступ к таблицам изменился.", 403)
+        if isinstance(body, agent_batch.Batch):
+            return agent_batch.plan(s, request, actor, body)
+        allowed = agent_links.available(actor, agent_api.catalog(request.app, actor, True))
+        return agent_links.plan(s, actor, allowed, body)
     if isinstance(body,agent_commands.Command):
         require(capabilities(actor)["lookup"], "Нет доступа к поручениям", 403)
         if " " in body.action:
@@ -326,12 +333,16 @@ def plan(s, actor, body, request=None):
     if isinstance(body, Room):
         actor.action("room.save")
         require(capabilities(actor)["lookup"], "Нет доступа к поиску", 403)
+        require(not (body.passage and body.warehouse), "Проходное помещение не может быть складом.")
         place = inventory_csv.Place(title=body.title, building=body.building, warehouse=body.warehouse)
         require(not inventory_csv.room_candidates(inventory_csv.local_rooms(s,actor),place),
                 "Похожее помещение уже есть. Укажите точное название и здание", 409)
         item = {**body.model_dump(exclude={"tool"}), "visible":False}
+        kind = "Склад" if body.warehouse else "Обычное помещение"
+        if body.passage:
+            kind = "Проходное помещение"
         return {"op":"room.save","label":"Создать помещение", "items":[item],
-                "lines":[body.title, body.building or "Без здания", "Склад" if body.warehouse else "Обычное помещение", "Только для команды"]}
+                "lines":[body.title, body.building or "Без здания", kind, "Только для команды"]}
     if isinstance(body, inventory_csv.Import):
         inventory_csv.access(actor, capabilities(actor))
         return inventory_csv.plan(s, actor, body)
@@ -343,11 +354,11 @@ def plan(s, actor, body, request=None):
 
 
 @router.post("/preview")
-def preview(request: Request, body: Annotated[Create | Room | Move | Comment | Custody | Invite | inventory_csv.Import | agent_commands.Command, Body(discriminator="tool")]):
+def preview(request: Request, body: Annotated[Create | Room | Move | Comment | Custody | Invite | inventory_csv.Import | agent_commands.Command | agent_links.Batch | agent_batch.Batch, Body(discriminator="tool")]):
     with transaction() as s:
         actor = principal(s, request, "propose", force=True)
         proposed = plan(s, actor, body, request)
-        if body.tool == "command" and not proposed["items"]:
+        if body.tool in ("command", "links", "batch") and not proposed["items"]:
             return {"label": proposed["label"], "lines": proposed["lines"], "units": 0, "tool": body.tool}
         key = uid()
         info = {"actor": actor.id, "session": session_key(request), "key": key,
@@ -438,9 +449,9 @@ def stop(request: Request, body: AutoToken):
 
 @router.post("/decision")
 def decide(request: Request, body: Decision):
-    owner, tool, outcome = decide_and_commit(request, body)
+    owner, tool, outcome, spec = decide_and_commit(request, body)
     if body.dialog:
-        dialog_memory.receipt(body.dialog, owner, tool, outcome)
+        dialog_memory.receipt(body.dialog, owner, tool, outcome, spec)
     return outcome
 
 
@@ -457,11 +468,11 @@ def decide_and_commit(request, body):
         if body.decision == "reject":
             require(not (body.allow or body.permit), "Отмена не меняет разрешения")
             s.audit(actor.id, "agent.reject", key)
-            return owner, tool, {"state": "rejected"}
+            return owner, tool, {"state": "rejected"}, ticket["spec"]
         require(ticket.get("rights") == rights(actor),
                 "Права изменились. Откройте предварительный просмотр заново.", 403)
         spec = ticket["spec"]
-        schema = {"room": Room, "create": Create, "invite": Invite, "status": Move, "comment": Comment,
+        schema = {"room": Room, "create": Create, "invite": Invite, "links":agent_links.Batch, "batch":agent_batch.Batch, "status": Move, "comment": Comment,
                   "take": Custody, "return": Custody, "inventory": inventory_csv.Import, "command":agent_commands.Command}[spec["tool"]]
         proposed = plan(s, actor, schema.model_validate(spec), request)
         require(ticket["fingerprint"] == digest(pack(proposed)), "Данные изменились. Проверьте заново.", 409)
@@ -481,6 +492,11 @@ def decide_and_commit(request, body):
             results = inventory_csv.apply(s, actor, proposed)
             response = {"state":"done", "results":results, "imported":proposed["total"],
                         "skipped":proposed["skipped"]}
+        elif schema is agent_links.Batch:
+            response = agent_links.execute(s, request, actor, proposed, key)
+        elif schema is agent_batch.Batch:
+            response = agent_batch.execute(s, request, actor, proposed, key)
+            results = response["results"]
         elif "api_call" in proposed:
             response = agent_api.execute(s, request, actor, proposed, key)
             results = response["results"]
@@ -504,4 +520,4 @@ def decide_and_commit(request, body):
             response = {"state": "done", "results": results}
         s.audit(actor.id, "agent.approve", key, {"operation": op, "auto": bool(body.permit),
                                                 "results": [r["id"] for r in results]})
-        return owner, op if op == "iam.group.create" else tool, {**response, **extra}
+        return owner, op if op == "iam.group.create" else tool, {**response, **extra}, spec
