@@ -153,6 +153,18 @@ def replace_text(node, value):
         control.addnext(node)
 
 
+def repeated_fields(row, table_number):
+    # Check the model row once, before expanding it to one row per person.
+    columns = {}
+    for number, cell in enumerate(row.findall(qn("w:tc")), 1):
+        tokens = {m.groups() for p in cell.iter(qn("w:p")) for m in TOKEN.finditer(text(p))}
+        for scope, key in sorted(tokens):
+            if scope in ("person", "row"):
+                columns.setdefault(scope+"."+key, []).append(number)
+    return [{"table":table_number, "field":key, "columns":numbers}
+            for key,numbers in columns.items() if len(numbers) > 1]
+
+
 def render(source, data, *, participant=None, export=False, proof=None):
     doc = document(source)
     body = doc._element.body
@@ -164,6 +176,9 @@ def render(source, data, *, participant=None, export=False, proof=None):
     entries = [participant] if participant else people
     count = 0
     expanded = 0
+    table_number = 0
+    repeated = []
+    empty = set()
 
     def paragraph(node, values, person, number):
         nonlocal count
@@ -182,15 +197,17 @@ def render(source, data, *, participant=None, export=False, proof=None):
                 value = str(number)
             elif scope == "person":
                 value = f"⟦{key}⟧"
+                if proof is not None and key != "signature":
+                    value = proof.get(person, {}).get(key, "")
             else:
                 value = (data["values"] if scope == "doc" else values).get(key, "")
+                if scope == "doc" and not value:
+                    empty.add(key)
             display = display[:match.start()] + value + display[match.end():]
             image = False
             if export and scope == "person":
                 image = key == "signature"
-                if proof is not None:
-                    value = proof.get(person, {}).get(key, "—")
-                elif not image:
+                if proof is None and not image:
                     value = f"__TG_{serial}_{names[person]}_{key}__"
                     markers[value] = [names[person], key]
             for start, end, part in reversed(spans):
@@ -239,7 +256,10 @@ def render(source, data, *, participant=None, export=False, proof=None):
             person = entries[0] if entries else None
             preview.append([paragraph(node, {}, person, 1)])
             continue
+        table_number += 1
         for row in list(node.findall(qn("w:tr"))):
+            if export == "preview":
+                repeated.extend(repeated_fields(row, table_number))
             kinds = {m[1] for m in TOKEN.finditer(text(row))}
             group = entries if "person" in kinds else data["rows"] if "row" in kinds else [None]
             expanded += len(group) * len(etree.tostring(row))
@@ -260,6 +280,8 @@ def render(source, data, *, participant=None, export=False, proof=None):
         shape.set("id", str(i))
     output = BytesIO()
     doc.save(output)
+    if export == "preview":
+        return output.getvalue(), {"text":preview + footers, "repeated":repeated, "empty":sorted(empty)}
     if export == "paper":
         return output.getvalue()
     with ZipFile(output) as z:

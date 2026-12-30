@@ -26,6 +26,7 @@
 .wf-stack .panel{margin-bottom:0}
 .wf-stack :is(code,strong){overflow-wrap:anywhere}
 .wf-reader{background:var(--white);border:1px solid var(--line);border-radius:12px;overflow:hidden;min-width:0}
+.wf-reader .wf-checks{display:grid;gap:.35rem;margin:.6rem;max-height:11rem;overflow:auto;overflow-wrap:anywhere;font-size:.92rem}
 .wf-view-tools,.wf-reader-info{display:flex;gap:.6rem;align-items:center;flex-wrap:wrap;padding:.7rem .9rem}
 .wf-view-tools{justify-content:space-between;border-bottom:1px solid var(--line)}
 .wf-view-tools .actions{gap:.35rem;margin:0}

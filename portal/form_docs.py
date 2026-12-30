@@ -96,8 +96,8 @@ def member(a):
     return a.human and a.scope is None and a.team and a.allows_kind("documents")
 
 
-def visitor(s, request, write=False, *, admin=False):
-    a = identity.actor(s, request, write)
+def visitor(s, request, write=False, *, admin=False, refresh=False):
+    a = identity.actor(s, request, force=write or refresh)
     require(a.channel == "web" and a.scope is None and a.human and
             (iam.is_admin(a) if admin else member(a)), "Нужен личный вход с правом на раздел", 403)
     if write:
@@ -141,6 +141,12 @@ def bio_for(s, account):
     if not row:
         return {"revision": 0, "values": {}}
     return {"revision": row["revision"], "values": json.loads(row["fields_json"])}
+
+
+def roster_fields(bio, workplace):
+    # The roster exposes just one number. Keep its original type in documents.
+    phone = "phone" if bio.get("phone") else "workphone"
+    return {key:bio.get(key, "") for key in ("fio", phone, workplace, "course", "direction")}
 
 
 def store_bio(s, actor, account, body, *, team=False):
@@ -531,9 +537,54 @@ def review_draft(s, a, ident):
     return doc, row["decision"]
 
 
-def proof_names(data, people, labels):
-    return {key:{**labels, "fio":people[key].name if key in people else "Участник " + str(i)}
-            for i,key in enumerate(data["people"],1)}
+def proof_fields(s, viewer, data, people, keys, *, issued_snapshot=None):
+    """Project only the requested fields for a private, read-only preview."""
+    requested = set(keys) - {"signature"}
+    if not requested or not data["people"]:
+        return {}, {}
+    fields = {}
+    missing = {}
+    restricted = set()
+    directory_names = False
+    workplace = workplace_code(categories(s))
+    snapshots = {}
+    if issued_snapshot:
+        # Only the author of an issued, Bio-only document can reach this path.
+        snapshots = {r["account"]:json.loads(r["envelope"])["values"] for r in s.rows(
+            "SELECT account,envelope FROM word_consents WHERE draft=? AND decision='approve'",
+            (issued_snapshot,))}
+    reads = 0
+    for index, ref in enumerate(data["people"], 1):
+        person = people.get(ref)
+        row = {}
+        if issued_snapshot:
+            row = snapshots.get(ref, {})
+        elif person and (person.id == viewer.id or viewer.chief or viewer.roster_reader):
+            bio = bio_for(s, person.id)["values"]
+            reads += 1
+            if person.id == viewer.id or viewer.chief:
+                row = {key:bio.get(key, "") for key in requested}
+            else:
+                row = roster_fields(bio, workplace)
+                # An absent mobile is never a request for the work number.
+                row.setdefault("phone", "")
+        elif person:
+            row = {"fio":person.name}
+            directory_names = directory_names or "fio" in requested
+        restricted.update(requested - row.keys())
+        for key in requested.intersection(row):
+            if not row[key]:
+                missing.setdefault(key, []).append(index)
+        fields[ref] = {key:row.get(key, "") for key in requested}
+    if reads:
+        s.audit(viewer.id, "forms.preview.bio", "documents", {"count":reads})
+    return fields, {"missing":missing, "restricted":sorted(restricted), "snapshot":bool(issued_snapshot),
+                    "directory_names":directory_names}
+
+
+def author_proof(source, data, fields, info):
+    result = word_preview.pages(source, data, fields)
+    return {**result, "bio":info}
 
 
 @router.post("/pages", include_in_schema=False)
@@ -542,36 +593,37 @@ def unsaved_pages(request: Request, body: Document):
         a = visitor(s, request, True)
         a.action("document.save")
         require(body.template != KEY_LIST, "Откройте список в разделе «Ключи».", 403)
-        form, data, _, people = verified(s, body)
-        names = proof_names(data, people, categories(s))
-    return word_preview.pages(form["source"], data, names)
+        form, data, spec, people = verified(s, body)
+        fields, info = proof_fields(s, a, data, people, spec["person"])
+    return author_proof(form["source"], data, fields, info)
 
 
 @router.get("/drafts/{ident}/pages", include_in_schema=False)
 def author_pages(request: Request, ident: str, revision: int):
     with transaction() as s:
-        a = visitor(s, request)
+        a = visitor(s, request, refresh=True)
         a.action("document.save")
         doc = draft(s, ident, a.id)
         check_list(s, a, doc)
         require(revision == doc["revision"], "Обновите изменённый документ.", 409)
-        form, _ = template(s, doc["template"])
-        names = proof_names(doc["body"], participants.by_reference(directory(s)), categories(s))
-    return word_preview.pages(form["source"], doc["body"], names)
+        form, spec = template(s, doc["template"])
+        snapshot = ident if doc["phase"] == "issued" and doc["body"].get("bio_only") else None
+        fields, info = proof_fields(s, a, doc["body"], participants.by_reference(directory(s)),
+                                    spec["person"], issued_snapshot=snapshot)
+    return author_proof(form["source"], doc["body"], fields, info)
 
 
 @router.get("/inbox/{ident}/pages", include_in_schema=False)
 def signer_pages(request: Request, ident: str, binding: str, bio_revision: int | None = None):
     with transaction() as s:
-        a = visitor(s, request)
+        a = visitor(s, request, refresh=True)
         doc, _ = review_draft(s, a, ident)
         require(binding == doc["binding"], "Откройте текущую версию документа.", 409)
         form, spec = template(s, doc["template"])
-        fields = {**categories(s), "fio":a.name}
+        personal = bio_for(s, a.id)
         if bio_revision is not None:
-            personal = bio_for(s, a.id)
             require(personal["revision"] == bio_revision, "Анкета изменилась. Откройте её заново.", 409)
-            fields = {key:personal["values"].get(key, "") for key in spec["person"] if key != "signature"}
+        fields = {key:personal["values"].get(key, "") for key in spec["person"] if key != "signature"}
     return word_preview.pages(form["source"], doc["body"], {a.id:fields}, participant=a.id,
                               signature=bio_revision is not None and "signature" in spec["person"])
 

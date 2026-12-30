@@ -2,8 +2,7 @@ import {
     act, actions, api, back, empty, field, firstName, formDialog, grid, h, isExternal, link,
     modal, nav, nonce, notice, opts, records, refresh, sectionHead, session
 } from "./ui.js";
-import {preview} from "./forms.js";
-import {pageViewer} from "./word-preview.js";
+import {documentPreview} from "./forms.js";
 
 const root = "/api/v1/room-keys";
 const post = (path, body, download = false) => api(root + path, {method:"POST", body, download});
@@ -178,8 +177,8 @@ function documentDialog(data, rows, selected) {
                 request = {...body, stamp:result.stamp, nonce:nonce()};
                 stage.replaceChildren(h("strong", {}, body.signer ? "На подпись · " + signers[body.signer].name :
                     "Проверьте имена и условия выдачи перед печатью."),
-                    pageViewer(() => post("/pages?stamp=" + encodeURIComponent(result.stamp), body),
-                        {text:preview(result.preview, {}, {fio:"ФИО"})}));
+                    documentPreview(() => post("/pages?stamp=" + encodeURIComponent(result.stamp), body),
+                        result.preview, {fio:"ФИО"}));
                 fields.hidden = true;
                 stage.hidden = previous.hidden = false;
                 submit.textContent = body.signer ? "Отправить на подпись" : "Скачать DOCX";

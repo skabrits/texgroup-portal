@@ -329,11 +329,27 @@ function templates(data) {
             h("div",{class:"wf-tags"},Object.entries({...data.labels,signature:"Подпись"}).map(([k,label])=>
                 asyncButton(label+" · "+personal(k),async()=>{await navigator.clipboard.writeText(personal(k));notice("Поле скопировано");},"small"))))));
 }
+export function documentPreview(load, fallback, names) {
+    const label=key=>names[key]||keyLabel(key);
+    function describe({empty,bio},messages) {
+        if (empty?.length) messages.push("Пустые поля документа — "+empty.map(keyLabel).join(", ")+".");
+        if (!bio?.missing) return "";
+        for (const [key,rows] of Object.entries(bio.missing)) {
+            messages.push("«"+label(key)+"» "+(bio.snapshot?"пропущено в документе":"не заполнено в Bio")+
+                " у участников № "+rows.join(", ")+".");
+        }
+        if (bio.snapshot) return "Здесь показаны данные, согласованные при выпуске.";
+        const notes=[];
+        if (bio.directory_names) notes.push("Для участников со скрытым Bio показаны имена аккаунтов.");
+        if (bio.restricted.length) notes.push("Скрыто по правам доступа — "+bio.restricted.map(label).join(", ")+".");
+        notes.push("Предпросмотр использует доступные данные на текущий момент. При выпуске в DOCX попадут данные, подтверждённые участниками.");
+        return notes.join(" ");
+    }
+    return pageViewer(load,{text:fallback && preview(fallback,{},names),
+        renderText:rows=>preview(rows,{},names),describe});
+}
 function authorPreview(data,doc) {
-    return pageViewer(()=>api(root+"/drafts/"+doc.id+"/pages?revision="+doc.revision),{
-        text:preview(doc.preview,{},data.labels),
-        note:doc.people.length?"Здесь показаны имена из списка участников. Согласованные поля и подписи появятся в итоговом DOCX.":""
-    });
+    return documentPreview(()=>api(root+"/drafts/"+doc.id+"/pages?revision="+doc.revision),doc.preview,data.labels);
 }
 function draftEditor(data,form,doc={}) {
     const spec=form.fields;
@@ -405,9 +421,7 @@ function draftEditor(data,form,doc={}) {
     }
     function inspect() {
         const current=body();
-        result.replaceChildren(pageViewer(()=>post("/pages",current),{
-            note:current.people.length?"Имена взяты из списка участников. На месте личных данных показаны названия полей.":""
-        }));
+        result.replaceChildren(documentPreview(()=>post("/pages",current),null,data.labels));
         result.scrollIntoView({block:"nearest"});
     }
     async function save() {
@@ -456,7 +470,7 @@ function review(data,id,doc) {
     const pass=password();
     const signing=doc.required.includes("signature");
     const pages=root+"/inbox/"+id+"/pages?binding="+encodeURIComponent(doc.binding);
-    const stage=stack(pageViewer(()=>api(pages),{text:preview(doc.preview,{},data.labels)}));
+    const stage=stack(documentPreview(()=>api(pages),doc.preview,data.labels));
     const choice=async payload=>{
         await post("/inbox/"+id,{...payload,binding:doc.binding});
         pass.value="";

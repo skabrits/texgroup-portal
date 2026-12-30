@@ -63,6 +63,18 @@ class RoomKeys(PortalFixture):
         headers={"Authorization":"Bearer "+token["token"]}
         self.assertEqual(self.browsers["chief"].get("/api/v1/room-keys",headers=headers).status_code,403)
 
+    def test_key_sheet_uses_fio_for_registered_users_with_roster_permission(self):
+        ident = self.people["rookie"]
+        with transaction() as s:
+            s.run("INSERT INTO personal_bios VALUES(?,1,?)", (ident,pack({"fio":"Полное Имя","phone":"не выводить"})))
+        ids = self.post("grant", {"rooms":["hall"],"people":[ident],"starts":self.day}).json()["created"]
+        body = {"grants":ids, "day":self.day, "recipient":"Вахта"}
+        preview = self.post("preview",body).json()
+        self.assertIn("Полное Имя",str(preview))
+        self.assertNotIn("не выводить",str(preview))
+        result = self.post("document",dict(body,stamp=preview["stamp"],nonce="testpaper"))
+        self.assertIn("Полное Имя",[c.text for row in Document(BytesIO(result.content)).tables[0].rows for c in row.cells])
+
     def test_actual_pairs_only_expiry_and_stale_document(self):
         first = {"rooms":["hall","store"], "people":[self.people["rookie"]], "starts":self.day,
                  "ends":self.day, "note":"Днём"}

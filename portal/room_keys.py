@@ -228,7 +228,7 @@ def ru_date(value):
     return date.fromisoformat(value).strftime("%d.%m.%Y")
 
 
-def sheet(s, a, selection, author=None):
+def sheet(s, a, selection, author=None, *, legacy_names=False):
     """Rebuild using the selected grants, never a product of the people and rooms."""
     check_date(selection.day)
     people = participants.directory(s)
@@ -252,7 +252,7 @@ def sheet(s, a, selection, author=None):
     for key in {r["person"] for r in current}:
         person = people[key]
         fio = ""
-        if person.invitation_name is not None and creator and creator.roster_reader:
+        if creator and creator.roster_reader and (not legacy_names or person.invitation_name is not None):
             fio = form_docs.bio_for(s, key)["values"].get("fio", "")
         require(fio or person.named, "Укажите имя в приглашении перед печатью списка для вахты · " + person.name, 409)
         names[key] = fio or person.invitation_name or person.name
@@ -288,7 +288,7 @@ def sheet(s, a, selection, author=None):
 def verify_signed_list(s, a, doc):
     meta = doc["body"]["key_list"]
     selection = Selection.model_validate(meta["selection"])
-    _, _, stamp = sheet(s, a, selection, doc["author"])
+    _, _, stamp = sheet(s, a, selection, doc["author"], legacy_names=not meta.get("bio_names"))
     require(stamp == meta["stamp"], "Список для вахты изменился. Сформируйте новый документ", 409)
 
 
@@ -310,8 +310,8 @@ def pages(request: Request, body: Selection, stamp: str):
             a.action("document.save")
         data, source, current = sheet(s, a, body)
         require(stamp == current, "Допуски изменились. Проверьте список заново.", 409)
-        names = form_docs.proof_names(data, participants.by_reference(participants.directory(s)), {})
-    return word_preview.pages(source, data, names)
+        fields, info = form_docs.proof_fields(s, a, data, participants.by_reference(participants.directory(s)), ["fio"])
+    return form_docs.author_proof(source, data, fields, info)
 
 
 @router.post("/document")
@@ -341,6 +341,6 @@ def document(request: Request, body: Confirm):
                 "Обновите встроенный шаблон списка для вахты", 409)
         doc = form_docs.Document(title="Выдача ключей · " + ru_date(body.day), template=form_docs.KEY_LIST,
                                  send=True, **data)
-        result = form_docs.persist(s, a, doc, key_list={"stamp":stamp, "selection":selection.model_dump()})
+        result = form_docs.persist(s, a, doc, key_list={"stamp":stamp, "selection":selection.model_dump(), "bio_names":True})
         s.run("INSERT INTO receipts VALUES(?,?,?)", (domain, body.nonce, stamp + "/" + result["id"]))
         return {"id":result["id"]}
