@@ -1375,6 +1375,148 @@ class PortalIAM(unittest.TestCase):
                     iam.submit(s, self.admin, "groups.create", {"entries":entries}, before["revision"], ident())
                 self.assertEqual(iam.load(s)["desired"], before["desired"])
 
+    def test_rename_from_web_checks_access_revision_and_name(self):
+        cli.seed()
+        client = TestClient(app, headers={"origin": "http://testserver"})
+        client.get("/auth/demo/chief")
+        path = "/api/v1/iam/commands"
+        before = client.get("/api/v1/iam").json()
+        data = {"id": "group-0", "name": "Акустика"}
+        body = dict(key=ident(), revision=before["revision"], action="group.rename", data=data)
+        client.get("/auth/demo/sound")
+        self.assertEqual(client.post(path, json=body).status_code, 403)
+        client.get("/auth/demo/chief")
+        for invalid in [dict(data, name=value) for value in (
+                "   ", "x"*101, "Звуковая группа", " видеогруппа ", "SETUP-reserved", "А\nБ"
+        )] + [dict(data, id="missing"), dict(data, roles=["tg-chief"])]:
+            with self.subTest(invalid=invalid):
+                self.assertEqual(client.post(path, json=dict(body, data=invalid)).status_code, 422)
+        for _ in range(2):
+            self.assertEqual(client.post(path, json=body).status_code, 202)
+        self.assertEqual(client.post(path, json=dict(body, key=ident())).status_code, 409)
+        after = client.get("/api/v1/iam").json()
+        before["groups"]["group-0"]["name"] = "Акустика"
+        self.assertEqual(before["groups"], after["groups"])
+        self.assertEqual(before["people"], after["people"])
+        self.assertEqual(before["revision"] + 1, after["revision"])
+
+    def test_rename_linked_groups_preserves_access(self):
+        self.start()
+        acl = [dict(id=self.vw.collection, readOnly=True, hidePasswords=True, manage=False)]
+        policy = self.edit("group", name="Студия", roles=["tg-team"], collections=acl,
+                           people=[self.mid, self.pending])
+        key = next(k for k in policy["groups"] if k != self.group)
+        self.sync()
+        with db.transaction() as s:
+            observed = iam.load(s)["observed"]
+            link = observed["groups"][key]
+            for group in observed["groups"].values():
+                group.pop("ak_name")  # state saved by the previous release
+            s.run("UPDATE iam_state SET observed=?", (db.pack(observed),))
+        self.edit("group.rename", id=self.group, name="  Новое имя  ")
+        with self.assertRaisesRegex(db.Problem, "после синхронизации"):
+            self.edit("group", name="Команда", roles=[], collections=[])
+        desired = self.edit("group.rename", id=key, name="студия")
+        policy["groups"][self.group]["name"] = "Новое имя"
+        policy["groups"][key]["name"] = "студия"
+        self.assertEqual(desired, policy)
+        self.sync()
+        for ak, gid, name in [(self.group, self.gid, "Новое имя"), (link["ak"], link["vw"], "студия")]:
+            self.assertEqual(self.auth.groups[ak]["name"], "vw-" + name)
+            self.assertEqual(self.vw.groups[gid]["name"], name)
+        self.assertEqual(self.vw.groups[link["vw"]]["collections"], acl)
+        self.assertCountEqual(self.auth.users[self.ak]["groups"], [self.group, link["ak"]])
+        for mid in (self.mid, self.pending):
+            self.assertCountEqual(self.vw.users[mid]["groups"], [self.gid, link["vw"]])
+        writes = (self.auth.writes.copy(), self.vw.writes.copy())
+        self.sync()
+        self.assertEqual(writes, (self.auth.writes, self.vw.writes))
+        self.edit("group", name="Команда", roles=[], collections=[])
+        self.sync()
+        self.assertEqual(len(self.vw.groups), 3)
+
+    def test_rename_resumes_after_lost_replies(self):
+        self.start()
+        def interrupt(service, method):
+            call = service.call
+            def lost(*args, **kwargs):
+                reply = call(*args, **kwargs)
+                if args[0] == method:
+                    raise m.Stop("lost " + method)
+                return reply
+            with patch.object(service, "call", side_effect=lost), self.assertRaisesRegex(m.Stop, "lost " + method):
+                self.sync()
+        self.edit("group.rename", id=self.group, name="Свет")
+        interrupt(self.auth, "PATCH")
+        self.assertEqual(self.auth.groups[self.group]["name"], "vw-Свет")
+        self.assertEqual(self.vw.groups[self.gid]["name"], "Команда")
+        self.edit("group.rename", id=self.group, name="Световики")
+        interrupt(self.vw, "PUT")
+        self.sync()
+        self.assertEqual(self.auth.groups[self.group]["name"], "vw-Световики")
+        self.assertEqual(self.vw.groups[self.gid]["name"], "Световики")
+        self.assertEqual([method for method, _ in self.vw.writes], ["PUT"])
+        with db.transaction() as s:
+            state = iam.load(s)
+            self.assertEqual(state["published"], state["desired"])
+            self.assertEqual(state["revision"], state["completed"])
+
+    def test_rename_unpublished_group_after_lost_creation_reply(self):
+        self.start()
+        policy = self.edit("group", name="Экран", roles=["tg-team"], collections=[], people=[self.pending])
+        key = next(k for k in policy["groups"] if k != self.group)
+        real = self.auth.call
+
+        def lost(*args, **kwargs):
+            real(*args, **kwargs)
+            raise m.Stop("lost POST")
+
+        with patch.object(self.auth, "call", side_effect=lost), self.assertRaisesRegex(m.Stop, "lost POST"):
+            self.sync()
+        self.edit("group.rename", id=key, name="Проекция")
+        self.sync()
+        with db.transaction() as s:
+            link = iam.load(s)["observed"]["groups"][key]
+        self.assertEqual(len(self.auth.groups), 2)
+        self.assertEqual(len(self.vw.groups), 2)
+        self.assertEqual(self.auth.groups[link["ak"]]["name"], "vw-Проекция")
+        self.assertEqual(self.vw.groups[link["vw"]]["name"], "Проекция")
+        self.assertIn(link["vw"], self.vw.users[self.pending]["groups"])
+
+    def test_rename_cancel_restores_imported_technical_name(self):
+        self.start()
+        self.edit("group.rename", id=self.group, name="Звук")
+        with patch.object(self.vw, "call", side_effect=m.Stop("offline")), self.assertRaises(m.Stop):
+            self.sync()
+        self.assertEqual(self.auth.groups[self.group]["name"], "vw-Звук")
+        self.edit("group.rename", id=self.group, name="Команда")
+        self.sync()
+        self.assertEqual(self.auth.groups[self.group]["name"], "vw-team")
+        self.assertEqual(self.vw.groups[self.gid]["name"], "Команда")
+        self.assertFalse(self.vw.writes)
+
+    def test_rename_detects_external_conflict_and_drift(self):
+        self.start()
+        other = ident()
+        self.auth.groups[other] = dict(pk=other, name="vw-СВЕТ", attributes={}, is_superuser=False)
+        self.edit("group.rename", id=self.group, name="Свет")
+        with self.assertRaisesRegex(m.Stop, "занято в Authentik"):
+            self.sync()
+        del self.auth.groups[other]
+        self.vw.groups[other] = dict(id=other, organizationId=oauth.ORG, name="свет", collections=[])
+        with self.assertRaisesRegex(m.Stop, "занято в Vaultwarden"):
+            self.sync()
+        del self.vw.groups[other]
+        self.auth.groups[self.group]["name"] = "vw-Вне портала"
+        with self.assertRaisesRegex(m.Stop, "вне портала"):
+            self.sync()
+        self.assertFalse(self.auth.writes or self.vw.writes)
+        self.auth.groups[self.group]["name"] = "vw-team"
+        self.sync()
+        self.vw.groups[self.gid]["name"] = "Команда"
+        with self.assertRaisesRegex(m.Stop, "вне портала"):
+            self.sync()
+
     def test_resume_lost_group_reply(self):
         self.start()
         self.edit("group", name="New", collections=[], roles=[])

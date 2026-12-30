@@ -228,6 +228,15 @@ class AgentTests(PortalFixture):
         self.approve(self.command_preview("/commands/task.save", title="Лишняя"), 409, permit=permit)
 
     @patch.dict(os.environ, PORTAL_AGENT_COMMANDS="1")
+    def test_openapi_rename_requires_manual_confirmation(self):
+        self.get("chief", "iam")
+        ticket = self.command_preview("/iam/commands", action="group.rename",
+                                      data={"id": "group-0", "name": "Акустика"})
+        self.assertIsNone(ticket["auto_scope"])
+        self.assertIn("«Звуковая группа» → «Акустика»", " ".join(ticket["lines"]))
+        self.assertEqual(self.approve(ticket)["state"], "queued")
+
+    @patch.dict(os.environ, PORTAL_AGENT_COMMANDS="1")
     def test_openapi_dialog_binds_risk_to_payload_and_invite_opt_in(self):
         self.get("chief", "iam")
         first = self.plan(tool="create", titles=["Первая"])

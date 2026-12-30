@@ -16,16 +16,17 @@ def plan(state):
     wanted = {}
     names = {}
     for key, group in sorted(groups.items()):
-        name = " ".join(group["name"].casefold().split())
         vw = known.get(key, {}).get("vw")
         require(vw, "Группа ещё не связана с Vaultwarden", 409)
-        for label, original in [("pioneers", PIONEERS), ("3d printing guru", PRINTING)]:
-            require((name == label) == (vw == original), "Проверьте соответствие группы " + label, 409)
+        # The original Vaultwarden UUIDs identify the groups even if a label is reused.
+        require(state["published"]["groups"].get(key, {}).get("name") == group["name"],
+                "Дождитесь синхронизации названий групп", 409)
         names[key] = group["name"]
         wanted[key] = [service for service, include in
                        [("fusion", vw != PIONEERS), ("bambuddy", vw == PRINTING)] if include]
-    require(all(sum(g.get("vw") == gid for g in known.values()) == 1
-                for gid in [PIONEERS, PRINTING]), "Проверьте исходные группы TeXgroup", 409)
+    ids = [known[key]["vw"] for key in groups]
+    require(len(set(ids)) == len(ids) and {PIONEERS, PRINTING} <= set(ids),
+            "Проверьте исходные группы TeXgroup", 409)
     before = {key: sorted(app for app, role in ROLES.items() if role in group["roles"])
               for key, group in groups.items()}
     return {"installation": state["installation"], "revision": state["revision"],

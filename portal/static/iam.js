@@ -440,6 +440,19 @@ function hierarchy(data, roles, operations) {
     return panel;
 }
 
+function renameGroup(data, id) {
+    const current = data.groups[id].name;
+    const title = field("Новое название", "text", current, {required: true});
+    title.control.maxLength = 100;
+    formDialog("Переименовать группу", [
+        h("strong", {}, current), title.el,
+        !data.demo && muted("После синхронизации название обновится в Authentik и Vaultwarden.")
+    ], key => save(data, "group.rename", {id, name: title.read().trim()}, key),
+    "Переименовать", {after: after(data, "groups")});
+    title.control.focus();
+    title.control.select();
+}
+
 function editGroup(data, id = "", focusApp = "") {
     const group = data.groups[id];
     const title = field("Название группы", "text", group?.name, {required: true, placeholder: "Например, Медиагруппа"});
@@ -535,7 +548,9 @@ function groupRow(data, [key, group]) {
             group.resources && badge("Разделов · " + group.resources.length),
             group.delegation && badge("Координаторы приглашений"),
             group.operations && badge(group.operations.length ? "Выбрано действий · " + group.operations.length : "Чтение")),
-        act("Права", () => editGroup(data, key), "small", "key"));
+        h("div", {class:"actions iam-group-actions"},
+            act("Переименовать", () => renameGroup(data, key), "small", "edit"),
+            act("Права", () => editGroup(data, key), "small", "key")));
 }
 
 function collectionRow(data, [id]) {

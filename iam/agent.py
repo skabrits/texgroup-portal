@@ -37,13 +37,14 @@ def account(ak, mid, users, vw):
             "all": member.get("accessAll") is True}
 
 
-def observe(mapping, users, vw):
+def observe(mapping, users, vw, auth_groups):
     portal = mapping["portal"]
     by_member = {pair["id"]: key for key, pair in mapping["pairs"].items()}
     groups = {target: gid for gid, target in mapping["groups"].items()}
     return {"people": {key: account(by_member.get(mid, ""), mid, users, vw)
                        for key, mid in portal["people"].items()},
-            "groups": {key: {"ak": ak, "vw": groups[ak]} for key, ak in portal["groups"].items()}}
+            "groups": {key: {"ak": ak, "vw": groups[ak], "ak_name": auth_groups[ak]["name"]}
+                       for key, ak in portal["groups"].items()}}
 
 
 def verify_pairs(mapping, users, vw):
@@ -108,7 +109,7 @@ def import_plan(auth, vault):
             "groups": sorted(mapping["groups"][g] for g in row["groups"]), "enabled": row.get("enabled", True)}
     mapping["portal"] = {"groups": {k: k for k in wanted["groups"]},
                          "people": {k: k for k in wanted["people"]}, "revision": 1}
-    return {"desired": wanted, "observed": observe(mapping, users, vw), "mapping": mapping,
+    return {"desired": wanted, "observed": observe(mapping, users, vw, groups), "mapping": mapping,
             "oauth": oauth_key, "vault": gw, "directory": sorted(users)}
 
 
@@ -152,6 +153,43 @@ def prepare(auth, vault, key=None):
     m.log(f"IMPORTED PLAN={token} ADMIN={admin}")
 
 
+def check_group_name(name, auth_name, ak, gid, groups, gw):
+    auth_folded, vault_folded = auth_name.casefold(), name.casefold()
+    m.check(all(key == ak or row["name"].casefold() != auth_folded
+                for key, row in groups.items()), "Название группы занято в Authentik. Выберите другое имя в портале.")
+    m.check(all(key == gid or row["name"].casefold() != vault_folded
+                for key, row in gw.items()), "Название группы занято в Vaultwarden. Выберите другое имя в портале.")
+
+
+def plan_group_names(mapping, snapshot, groups, gw):
+    """Only resume names recorded for this pair before a PATCH or PUT could have run."""
+    portal = mapping["portal"]
+    pending = portal.get("renaming", {}) if portal["revision"] > snapshot["completed"] else {}
+    changes, names = {}, {}
+    for key, link in snapshot["observed"]["groups"].items():
+        ak, gid = link["ak"], link["vw"]
+        old = snapshot["published"]["groups"][key]["name"]
+        name = snapshot["desired"]["groups"][key]["name"]
+        auth_name, vault_name = groups[ak]["name"], gw[gid]["name"]
+        retry = pending.get(ak, {})
+        # Legacy imports can have a technical name different from the Vaultwarden title.
+        original = link.get("ak_name") or retry.get("original") or (
+            "vw-" + old if gid in mapping["bridge"]["created"] else auth_name)
+        m.check(retry.get("gid", gid) == gid
+                and auth_name in (retry.get("auth_before", original), retry.get("auth_after", original))
+                and vault_name in (retry.get("vault_before", old), retry.get("vault_after", old)),
+                f"Имя группы {gid} изменено вне портала. Проверьте Authentik и Vaultwarden.")
+        auth_after = original if name == old else "vw-" + name
+        names[ak] = (auth_after, name)
+        if name == old and not retry:
+            continue
+        check_group_name(name, auth_after, ak, gid, groups, gw)
+        changes[ak] = {"gid": gid, "original": original, "auth_before": auth_name, "auth_after": auth_after,
+                       "vault_before": vault_name, "vault_after": name}
+    portal["renaming"] = changes
+    return names
+
+
 def create_groups(auth, vault, mapping, wanted, users, groups, members, gw):
     """Recover lost creation replies using a unique marker, never by display name."""
     links = mapping["portal"]["groups"]
@@ -162,15 +200,13 @@ def create_groups(auth, vault, mapping, wanted, users, groups, members, gw):
             attrs = {"portal_id": marker, m.ATTRIBUTE: {"collections": spec["collections"]}}
             found = [ak for ak, g in groups.items() if (g.get("attributes") or {}).get("portal_id") == marker]
             if not found:
-                m.check(not any(g["name"].casefold() == name.casefold() for g in groups.values())
-                        and not any(g["name"].casefold() == spec["name"].casefold() for g in gw.values()),
-                        f"Имя уже занято за пределами портала. Группа {key}.")
+                check_group_name(spec["name"], name, None, None, groups, gw)
                 reply = auth.call("POST", p.GROUPS, {"name": name, "attributes": attrs, "is_superuser": False})
                 found = [m.ident(reply["pk"])]
                 users, groups, members = m.ak_state(auth)
             ak = found[0]
             m.check(len(found) == 1 and ak in groups and groups[ak]["attributes"] == attrs
-                    and groups[ak]["name"] == name and not members.get(ak)
+                    and not members.get(ak)
                     and ak not in links.values(), f"Создание группы {key} не подтверждено.")
             m.assert_plain_group(groups[ak], ak, groups, users, members)
             links[key] = ak
@@ -248,7 +284,7 @@ def assignments(mapping, policy):
     return result
 
 
-def project(auth, mapping, wanted, previous, users, groups, members, before):
+def project(auth, mapping, wanted, previous, users, groups, members, before, names):
     links = mapping["portal"]["groups"]
     policy = assignments(mapping, wanted)
     for key, spec in wanted["groups"].items():
@@ -266,9 +302,23 @@ def project(auth, mapping, wanted, previous, users, groups, members, before):
         # Revoke obsolete memberships before granting any new collection access.
         for user in sorted(found - expected):
             auth.call("POST", p.GROUPS + ak + "/remove_user/", {"pk": users[user]["pk"]}, allow_empty=True)
+        patch = {}
+        auth_name, vault_name = names[ak]
+        if group["name"] != auth_name:
+            if key in previous["groups"]:
+                rename = mapping["portal"]["renaming"].get(ak)
+                m.check(rename and group["name"] == rename["auth_before"], f"Изменено имя группы {ak}.")
+            else:
+                # Recover a new group renamed in the portal after a lost creation reply.
+                marker = mapping["portal"]["installation"] + "/" + key
+                m.check(attrs.get("portal_id") == marker, f"Не подтверждён ID новой группы {key}.")
+                check_group_name(vault_name, auth_name, ak, None, groups, {})
+            patch["name"] = auth_name
         if current != spec["collections"]:
             attrs[m.ATTRIBUTE]["collections"] = spec["collections"]
-            auth.call("PATCH", p.GROUPS + ak + "/", {"attributes": attrs})
+            patch["attributes"] = attrs
+        if patch:
+            auth.call("PATCH", p.GROUPS + ak + "/", patch)
         for user in sorted(expected - found):
             m.check(users[user]["is_active"], f"Учётная запись отключена {user}.")
             auth.call("POST", p.GROUPS + ak + "/add_user/", {"pk": users[user]["pk"]}, allow_empty=True)
@@ -279,11 +329,12 @@ def project(auth, mapping, wanted, previous, users, groups, members, before):
         m.check(policy[key] == members.get(ak, set())
                 and m.acl_list(m.group_attr(groups[ak])["collections"]) == spec["collections"],
                 f"Authentik не подтвердил изменения {ak}.")
-    return users
+        m.check(groups[ak]["name"] == names[ak][0], f"Authentik не подтвердил название группы {ak}.")
+    return users, groups
 
 
-def sync_vault(auth, vault, mapping, wanted, users):
-    plan = m.sync_plan(auth, vault, mapping)
+def sync_vault(auth, vault, mapping, wanted, users, names):
+    plan = m.sync_plan(auth, vault, mapping, portal_names=names)
     index = {ak: key for key, ak in mapping["portal"]["groups"].items()}
     targets = assignments(mapping, wanted)
     for item in plan["actions"]:
@@ -300,7 +351,8 @@ def sync_vault(auth, vault, mapping, wanted, users):
                 f"План Vaultwarden расходится с порталом {gid}.")
     if plan["actions"]:
         m.apply_vault(vault, plan, mapping["portal"]["installation"])
-        m.check(not m.sync_plan(auth, vault, mapping)["actions"], "Состояние изменилось при проверке.")
+        m.check(not m.sync_plan(auth, vault, mapping, portal_names=names)["actions"],
+                "Состояние изменилось при проверке.")
     return len(plan["actions"])
 
 
@@ -354,22 +406,27 @@ def reconcile(auth, vault, snapshot):
     for key, link in snapshot["observed"]["groups"].items():
         gid, ak = link["vw"], link["ak"]
         m.check(gid in gw and ak in groups and mapping["groups"].get(gid) == ak
-                and gw[gid]["name"] == wanted["groups"][key]["name"]
+                and portal["groups"].get(key) == ak
                 and not gw[gid]["accessAll"] and not gw[gid]["externalId"],
                 f"Нарушена привязка {gid}.")
         m.assert_plain_group(groups[ak], ak, groups, users, members)
         attr = m.group_attr(groups[ak])
         if gid in mapping["bridge"]["created"]:
-            m.check(p.new_group_spec(groups[ak], collections)[0] == gw[gid]["name"], "Изменено имя группы.")
+            p.new_group_spec(groups[ak], collections)
         else:
             m.check(attr["group_id"] == gid and attr["organization_id"] == oauth.ORG, "Нарушена привязка ACL.")
+    names = plan_group_names(mapping, snapshot, groups, gw)
     portal["revision"] = revision
     portal["digest"] = fingerprint
     p.save(mapping)
     users, groups, members = create_groups(auth, vault, mapping, wanted, users, groups, members, gw)
+    for key, ak in portal["groups"].items():
+        if ak not in names:
+            name = wanted["groups"][key]["name"]
+            names[ak] = ("vw-" + name, name)
     provision_people(auth, vault, mapping, wanted, users, vw, saved["sources"])
-    users = project(auth, mapping, wanted, snapshot["published"], users, groups, members, before)
-    changed = sync_vault(auth, vault, mapping, wanted, users)
+    users, groups = project(auth, mapping, wanted, snapshot["published"], users, groups, members, before, names)
+    changed = sync_vault(auth, vault, mapping, wanted, users, names)
     vw = m.vault_members(vault, oauth.ORG)
     verify_pairs(mapping, users, vw)
     for mid, row in mapping["pending"].items():
@@ -379,7 +436,7 @@ def reconcile(auth, vault, snapshot):
             m.check(p.lookup(vw, row["email"]) == mid, f"Изменилась привязка приглашения {mid}.")
         m.check(member is not None and m.member_groups(member) == row["groups"],
                 f"Vaultwarden не подтвердил группы приглашения {mid}.")
-    observed = observe(mapping, users, vw)
+    observed = observe(mapping, users, vw, groups)
     # If an admin edited or cancelled an invite while VW was writing, let the
     # next cycle handle admission from the latest revision.
     with transaction(False) as s:

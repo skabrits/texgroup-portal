@@ -133,6 +133,13 @@
   .iam-row > :nth-child(2) {grid-column: 1 / -1}
 }
 @media (max-width: 680px) {
+  .iam-row.group-row > .iam-group-actions:last-child {
+    grid-column: 1 / -1;
+    grid-row: auto;
+    justify-content: flex-start;
+    flex-wrap: wrap;
+  }
+  .iam-row.group-row:has(.iam-group-actions) > :first-child {grid-column: 1 / -1}
   .iam-tabs {margin-bottom:.7rem;border:0}
   .iam-tabs select {display:block;width:100%;font-weight:650;font-size:1rem;
     color:var(--ink);background-color:var(--white);border:1px solid var(--line);border-radius:.6rem;padding:.65rem}

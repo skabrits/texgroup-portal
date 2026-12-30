@@ -137,6 +137,15 @@ class Applications(PortalFixture):
             iam.initialize(s, uid(), {"groups":groups}, observed)
             plan = apps_seed.edit(s, "plan", {})
             self.assertEqual(plan["after"], {"a": [], "b":["fusion","bambuddy"], "c":["fusion"]})
+            renamed = iam.load(s)
+            for state in ("desired", "published"):
+                renamed[state]["groups"]["a"]["name"] = "Новички"
+                renamed[state]["groups"]["b"]["name"] = "Мастерская"
+                renamed[state]["groups"]["c"]["name"] = "3D printing Guru"
+            self.assertEqual(apps_seed.plan(renamed)["after"], plan["after"])
+            renamed["observed"]["groups"]["c"]["vw"] = apps_seed.PRINTING
+            with self.assertRaises(Problem):
+                apps_seed.plan(renamed)
             apps_seed.edit(s, "apply", plan)
             state = iam.load(s)
             self.assertEqual(state["desired"]["groups"]["a"], groups["a"])

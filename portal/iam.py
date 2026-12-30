@@ -404,9 +404,31 @@ def group_plan(state, entries, applications):
 
 COMMAND_FIELDS = {
     "group": {"id", "name", "roles", "people", "collections", "operations", "resources", "delegation"},
+    "group.rename": {"id", "name"},
     "alias": {"id", "name"}, "invite": {"email", "source", "groups", "name"},
     "membership": {"id", "groups", "name"}, "access": {"id", "enabled"},
 }
+
+
+def group_name(groups, key, data):
+    name = name_field(data)
+    if key and name == groups[key]["name"]:
+        return name
+    folded = name.casefold()
+    require(not folded.startswith("setup-"), "Префикс setup- зарезервирован для синхронизации")
+    require(all(other == key or group["name"].casefold() != folded for other, group in groups.items()),
+            "Группа с таким названием уже есть")
+    return name
+
+
+def rename_plan(groups, data):
+    key = data.get("id")
+    require(data.keys() == COMMAND_FIELDS["group.rename"] and isinstance(key, str) and key in groups,
+            "Укажите ID группы и новое название")
+    old = groups[key]["name"]
+    name = group_name(groups, key, data)
+    require(name != old, "Укажите новое название группы")
+    return name, f"Переименование группы · «{old}» → «{name}»"
 
 
 def change(policy, observed, action, data, *, applications=None, roles_only=False):
@@ -414,15 +436,14 @@ def change(policy, observed, action, data, *, applications=None, roles_only=Fals
     require(action in COMMAND_FIELDS and data.keys() <= COMMAND_FIELDS[action], "Неизвестные параметры команды")
     key = data.get("id", "")
     require(isinstance(key, str), "Неверный идентификатор")
+    if action == "group.rename":
+        name, label = rename_plan(groups, data)
+        groups[key]["name"] = name
+        return label
     if action == "group":
         require(not key or key in groups, "Группа не найдена")
-        name = name_field(data)
-        if key:
-            require(name == groups[key]["name"], "Имя связанной группы закреплено")
-        else:
-            require(not name.lower().startswith("setup-") and
-                    all(g["name"].casefold() != name.casefold() for g in groups.values()),
-                    "Название занято или зарезервировано")
+        name = group_name(groups, key, data)
+        if not key:
             key = str(uuid.uuid4())
         selected = selection(data.get("roles"), roles(applications))
         registry.validate_assignment(selected, applications or {})
@@ -462,6 +483,8 @@ def change(policy, observed, action, data, *, applications=None, roles_only=Fals
                 else:
                     membership.discard(key)
                 person["groups"] = sorted(membership)
+        if previous and previous["name"] != name:
+            return f"Права и название группы · «{previous['name']}» → «{name}»"
         return "Права группы · " + name
     if action == "alias":
         require(key in collections, "Коллекция не найдена")
@@ -532,6 +555,13 @@ def submit(s, actor, action, data, revision, key):
         data = {**data, "groups": [k for k in policy["groups"] if k not in state["desired"]["groups"]]}
     else:
         label = change(policy, state["observed"], action, data, applications=applications)
+    if action in {"group", "group.rename", "groups.create"}:
+        # Directory names are unique until the worker has released the previous one.
+        published = {g["name"].casefold(): k for k, g in state["published"]["groups"].items()}
+        for group_id, group in policy["groups"].items():
+            if group["name"] != state["desired"]["groups"].get(group_id, {}).get("name"):
+                require(published.get(group["name"].casefold(), group_id) == group_id,
+                        "Это название освободится после синхронизации. Обновите список групп.", 409)
     for job in s.rows("SELECT person FROM iam_removals WHERE phase IN ('waiting','detaching')"):
         person = job["person"]
         require(policy["people"].get(person) == state["desired"]["people"].get(person),
@@ -542,10 +572,11 @@ def submit(s, actor, action, data, revision, key):
     if demo() and state["installation"] == "demo":
         s.run("UPDATE iam_state SET completed=?,published=?,checked=? WHERE id=1",
               (revision, pack(policy), epoch()))
-        for ident, person in policy["people"].items():
-            grants = human_grants({"desired":policy, "published":policy}, person["groups"])
-            s.run("UPDATE principals SET groups_json=?, active=? WHERE id=? AND issuer='local-demo'",
-                  (pack(sorted(grants | {MEMBER})), int(person["enabled"]), ident))
+        if action != "group.rename":
+            for ident, person in policy["people"].items():
+                grants = human_grants({"desired":policy, "published":policy}, person["groups"])
+                s.run("UPDATE principals SET groups_json=?, active=? WHERE id=? AND issuer='local-demo'",
+                      (pack(sorted(grants | {MEMBER})), int(person["enabled"]), ident))
     if action in ("invite", "membership") and "name" in data:
         data = {k:v for k,v in data.items() if k != "name"}
     event(s, actor.id, action, label, revision, data, key, fingerprint)

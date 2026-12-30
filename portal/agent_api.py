@@ -24,6 +24,7 @@ SENSITIVE = re.compile(r"password|passphrase|secret|cookie|bearer|token|authoriz
                        r"(^|_)(otp|totp|session|csrf|vault|digest|private_note|password_hash)($|_)", re.I)
 IAM_DATA = {
     "group": "id при изменении, name, roles[], people[], collections[], operations[], resources[], delegation",
+    "group.rename": "Переименовать группу. id из GET /iam → groups, name — новое название.",
     "groups.create": "entries: массив {name, roles: массив кодов}. До 15 групп. Коды и имена в GET /iam.",
     "membership": "id участника, groups: полный список id групп. До регистрации администратор может изменить name.",
     "access": "id участника, enabled: boolean",
@@ -38,7 +39,7 @@ HINTS = {
     "/drive/change": "action: folder(name,parent), rename(id,version,name), move(id,version,parent), "
                      "trash или restore(id,version), revert(id,version,revision), share(id,version,readers[],editors[]).",
     "/iam": "Коды ролей и группы. Через select выбери groups,roles,people,collections,applications или revision.",
-    "/iam/commands": "Группы, роли, доступ участников и приглашения IAM. Передай body как JSON с action и data. key и revision подставит сервер.",
+    "/iam/commands": "Группы, переименование, роли, доступ участников и приглашения IAM. Передай body как JSON с action и data. key и revision подставит сервер.",
 }
 
 
@@ -422,6 +423,9 @@ def plan(s, request, actor, body):
         if not iam.is_admin(actor):
             iam.check_delegated(state, iam.delegation(actor), data["action"], data["data"])
         label = "IAM · "+data["action"]
+        if data["action"] == "group.rename":
+            _, label = iam.rename_plan(state["desired"]["groups"], data["data"])
+            group_lines = [label, "ID группы · " + data["data"]["id"]]
         if data["action"] == "groups.create":
             require(data["data"].keys() == {"entries"}, "Передайте список entries.")
             groups = iam.group_plan(state, data["data"]["entries"], registry.catalog(s))

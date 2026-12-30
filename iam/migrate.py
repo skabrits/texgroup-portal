@@ -351,7 +351,7 @@ def check_pending(member_id, entry, member):
     return status
 
 
-def sync_plan(auth, vault, mapping):
+def sync_plan(auth, vault, mapping, *, portal_names=None):
     org = ident(mapping["org"])
     groups, vw_users, collections = vw_state(vault, org)
     ak_users, ak_groups, members = ak_state(auth)
@@ -398,6 +398,16 @@ def sync_plan(auth, vault, mapping):
             attrs = {"organization_id": org, "group_id": group_id, "collections": permissions}
             if before["accessAll"] is not None:
                 attrs["access_all"] = False
+        rename = mapping["portal"]["renaming"].get(target) if portal_names is not None else None
+        if rename:
+            check(rename["gid"] == group_id and ak_groups[target]["name"] == rename["auth_after"]
+                  and before["name"] in (rename["vault_before"], rename["vault_after"]),
+                  f"Группа {group_id} изменилась при переименовании.")
+            name = rename["vault_after"]
+        if portal_names is not None:
+            check((ak_groups[target]["name"], name) == portal_names.get(target),
+                  f"Названия группы {group_id} расходятся с порталом.")
+        if rename or group_id in bridge.get("created", []):
             check(not any(gid != group_id and row["name"].casefold() == name.casefold()
                           for gid, row in groups.items()), f"Имя группы уже занято: {name!r}.")
         check(isinstance(attrs, dict) and attrs.get("organization_id") == org and attrs.get("group_id") == group_id,

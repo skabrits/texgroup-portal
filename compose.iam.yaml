@@ -1,6 +1,6 @@
 services:
   iam:
-    image: ${IAM_IMAGE:-skabrits/texgroup-iam:1.8.6}
+    image: ${IAM_IMAGE:-skabrits/texgroup-iam:1.8.7}
     user: "${IAM_UID_GID:?Set IAM_UID_GID to the owner of IAM_STATE_PATH}"
     init: true
     read_only: true
