@@ -26,7 +26,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import UUID
 
-VERSION = "1.39.0"
+VERSION = "1.40.0"
 BASE = Path("/home/texgroup")
 ROOT = BASE / "texgroup-portal"
 VAULT = BASE / "vault"

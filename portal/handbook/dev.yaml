@@ -33,7 +33,7 @@
   body: |
     ## Переименование групп · обновление с 1.36.0–1.38.0
 
-    Соберите и опубликуйте образы portal 1.39.0 и iam 1.8.7. Перенесите новый texgroup-connect.py на servachok и выполните `sudo python3 -I ~/texgroup-connect.py portal`. Установщик применит миграции по 023 включительно и обновит обе службы. Сверьте версии командой `sudo python3 -I ~/texgroup-connect.py status`.
+    Соберите и опубликуйте образы portal 1.40.0 и iam 1.8.7. Перенесите новый texgroup-connect.py на servachok и выполните `sudo python3 -I ~/texgroup-connect.py portal`. Установщик применит миграции по 023 включительно и обновит обе службы. Сверьте версии командой `sudo python3 -I ~/texgroup-connect.py status`.
 
     В [Центре доступа](#/iam/groups) администратор может переименовать группу. Для `POST /api/v1/iam/commands` передайте уникальный `key`, текущую `revision`, `action` со значением `group.rename` и `data` с полями `id` и `name`. ID группы и ревизия доступны в `GET /api/v1/iam`. Помощник показывает старое и новое названия и запрашивает подтверждение.
 
@@ -56,13 +56,13 @@
 
     Compose получает собранные образы из Docker Hub. Установленная конфигурация лежит в `/home/texgroup/texgroup-portal`. Проверьте `sudo docker compose ps` и `sudo docker compose config --services`. В `.env` заданы выбранные подключения Compose и имена образов. Секреты монтируются из файлов.
 
-    [Откройте инструкцию по обновлению](#/dev/upgrade). При обновлении с 1.7.2 опубликуйте `skabrits/texgroup-portal:1.39.0`, сохраните резервную копию БД, смените `PORTAL_IMAGE` и запустите сервис `migrate` перед обновлением web и worker. Точная последовательность и откат описаны в `DEPLOY.md` архива. Повторный импорт групп для обновления интерфейса не требуется.
+    [Откройте инструкцию по обновлению](#/dev/upgrade). При обновлении с 1.7.2 опубликуйте `skabrits/texgroup-portal:1.40.0`, сохраните резервную копию БД, смените `PORTAL_IMAGE` и запустите сервис `migrate` перед обновлением web и worker. Точная последовательность и откат описаны в `DEPLOY.md` архива. Повторный импорт групп для обновления интерфейса не требуется.
 
     Проверьте `/healthz`, версию в [OpenAPI](/api/v1/openapi.json), затем вход в профиль и страницу инструкций. Тестовую правку сохраните на стенде и проверьте после перезапуска.
 
 - id: upgrade
   parent: deploy
-  title: Обновление с 1.7.2 до 1.39.0
+  title: Обновление с 1.7.2 до 1.40.0
   body: |
     Эти шаги подходят для работающего портала 1.7.2 с запущенной синхронизацией IAM. Обновите образ портала и примените миграции по 016 включительно. Повторный импорт групп не требуется.
 
@@ -72,7 +72,7 @@
 
     ```bash
     sh ops/build-images.sh portal
-    docker push skabrits/texgroup-portal:1.39.0
+    docker push skabrits/texgroup-portal:1.40.0
     ```
 
     ## Servachok
@@ -91,7 +91,7 @@
       if grep -Fxq telegram <<< "$services"; then
         apps+=(telegram)
       fi
-      sudo docker pull skabrits/texgroup-portal:1.39.0
+      sudo docker pull skabrits/texgroup-portal:1.40.0
 
       backup=$(mktemp -d /home/texgroup/before-portal-180.XXXXXXXX)
       echo "Копия БД и .env в $backup"
@@ -99,8 +99,8 @@
       sudo docker compose exec -T db pg_dump -U postgres -d texgroup -Fc > "$backup/portal.dump"
       sudo docker compose exec -T db pg_restore -l < "$backup/portal.dump" > "$backup/contents.txt"
 
-      sudo sed -i 's|^PORTAL_IMAGE=skabrits/texgroup-portal:1\.7\.2$|PORTAL_IMAGE=skabrits/texgroup-portal:1.39.0|' .env
-      sudo grep -Fx 'PORTAL_IMAGE=skabrits/texgroup-portal:1.39.0' .env
+      sudo sed -i 's|^PORTAL_IMAGE=skabrits/texgroup-portal:1\.7\.2$|PORTAL_IMAGE=skabrits/texgroup-portal:1.40.0|' .env
+      sudo grep -Fx 'PORTAL_IMAGE=skabrits/texgroup-portal:1.40.0' .env
       sudo docker compose run --rm --no-deps --pull never -T migrate
       sudo docker compose up -d --no-deps --no-build --pull never --wait --wait-timeout 180 "${apps[@]}"
       sudo docker compose ps
@@ -169,7 +169,7 @@
 
     ## Удаление и диагностика входа
 
-    Для версии 1.39.0 соберите и опубликуйте portal 1.39.0, iam 1.8.7 и agent 1.15.0. На сервере обновите texgroup-connect.py, выполните `portal`, `mail-repair`, `mail-check` и `qwen-local`. Миграция 020 создаёт очередь удаления. Для проверки помощника на тестовых учётках используйте `python -m tests.live_qwen` со шлюзом из DEPLOY.md.
+    Для версии 1.40.0 соберите и опубликуйте portal 1.40.0, iam 1.8.7 и agent 1.15.0. На сервере обновите texgroup-connect.py, выполните `portal`, `mail-repair`, `mail-check` и `qwen-local`. Миграция 020 создаёт очередь удаления. Для проверки помощника на тестовых учётках используйте `python -m tests.live_qwen` со шлюзом из DEPLOY.md.
 
     Вход через Mail.ru сверяет адрес с приглашением, источником и привязкой пользователя. Сразу после отказа выполните на сервере
 
@@ -363,7 +363,7 @@
   parent: dev-start
   title: Сервис помощника
   body: |
-    Для перехода с 1.18.x, 1.19.0 или 1.20.x на 1.39.0 соберите и опубликуйте skabrits/texgroup-iam:1.8.7 и образы skabrits/texgroup-portal:1.39.0 и skabrits/texgroup-agent:1.15.0. Замените texgroup-connect.py и запустите по очереди команды portal и qwen-local. Проверьте status, затем qwen-dialog --case quick. Сборка qwen35-4b-sm61-v1 подходит для этого профиля.
+    Для перехода с 1.18.x, 1.19.0 или 1.20.x на 1.40.0 соберите и опубликуйте skabrits/texgroup-iam:1.8.7 и образы skabrits/texgroup-portal:1.40.0 и skabrits/texgroup-agent:1.15.0. Замените texgroup-connect.py и запустите по очереди команды portal и qwen-local. Проверьте status, затем qwen-dialog --case quick. Сборка qwen35-4b-sm61-v1 подходит для этого профиля.
 
     Браузер отправляет POST /api/v1/agent/ask с полем query в JSON и mode=chat. Ответ приходит потоком NDJSON. При праве записи на Диск POST /api/v1/agent/attachments сохраняет файл в личной папке. Для нового или выбранного на Диске файла клиент один раз передаёт attachment с id и version. Последующие ходы передают dialog и dialog_revision. Старые клиенты могут присылать multipart. Сервис agent извлекает таблицу через /table, документы и изображения через /prepare. Результат разбора сохраняется в состоянии диалога. При чтении источника web заново проверяет права и версию.
 
@@ -389,11 +389,11 @@
 
     ## Профиль research
 
-    Соберите и опубликуйте portal 1.39.0, iam 1.8.7, agent 1.15.0, runner 1.9.1. На servachok последовательно выполните команды обновлённого texgroup-connect.py через sudo python3 -I с аргументами portal, qwen-local, search, research. Нужен уже подключённый compose.runner.yaml. Команда research-check повторяет локальную проверку контейнера, извлечения файла и связи с reader. Для проверки реальной выдачи используйте search-check. Откат последней операции выполняет rollback.
+    Соберите и опубликуйте portal 1.40.0, iam 1.8.7, agent 1.15.0, runner 1.9.1. На servachok последовательно выполните команды обновлённого texgroup-connect.py через sudo python3 -I с аргументами portal, qwen-local, search, research. Нужен уже подключённый compose.runner.yaml. Команда research-check повторяет локальную проверку контейнера, извлечения файла и связи с reader. Для проверки реальной выдачи используйте search-check. Откат последней операции выполняет rollback.
 
     Один процесс web допускает 4 новых обращения к SearXNG на пользователя и 8 на весь портал за скользящие 60 секунд, интервал 5 секунд. До 128 выдач хранятся в памяти 10 минут. За HTTP 403, 429 или 503 от SearXNG следует пауза минимум в минуту с учётом Retry-After. У каждого внешнего движка есть собственные ограничения и паузы внутри SearXNG. Один метапоиск может обратиться к нескольким движкам. Счётчики web сбрасываются при перезапуске.
 
-    Если портал 1.39.0 уже работает, обновите установщик и образ runner, затем выполните search и research. Старый профиль поиска с таймаутом 5 секунд поддерживается также при отсутствии outgoing.retries. Для проверки конкретного источника используйте search-check --engine google или search-check --engine brave. Google CSE и Brave на noai.search.brave.com доступны без ключа. Если разметка Brave изменилась, можно попробовать отдельный разбор через search --brave html. Вернуться к стандартному разбору можно через search --brave noai. Команда search-errors показывает историю ошибок, search-routes — локальную нагрузку.
+    Если портал 1.40.0 уже работает, обновите установщик и образ runner, затем выполните search и research. Старый профиль поиска с таймаутом 5 секунд поддерживается также при отсутствии outgoing.retries. Для проверки конкретного источника используйте search-check --engine google или search-check --engine brave. Google CSE и Brave на noai.search.brave.com доступны без ключа. Если разметка Brave изменилась, можно попробовать отдельный разбор через search --brave html. Вернуться к стандартному разбору можно через search --brave noai. Команда search-errors показывает историю ошибок, search-routes — локальную нагрузку.
 
     Запишите по одному адресу HTTP(S) или SOCKS5 с портом в строке search-proxies.txt. В search-routes.json укажите, например, `{"default":"auto","domains":{"google.com":"proxy","bing.com":"direct","example.org":"direct-first"}}`. Закройте оба файла правами 0600. Примените `search-proxies --proxy-file ~/search-proxies.txt --routes ~/search-routes.json`. Команда search-proxies --direct очищает список и правила. Адреса попадают в закрытый search-routes.json и резервные копии.
 
@@ -450,6 +450,10 @@
     Доступ к /api/v1/forms требует личной веб-сессии. При записи укажите X-Portal-Actor текущего аккаунта. GET и POST /api/v1/forms/bio читают и обновляют свою анкету по ревизии. Текстовые поля хранятся в БД портала в открытом виде.
 
     Глава техгруппы получает идентификаторы и категории через `GET /api/v1/forms/roster?edit=true` или `GET /api/v1/forms/bio/team`. Для чтения и записи используйте GET и POST `/api/v1/forms/bio/team/{ident}`. При записи передайте текущую `revision` и словарь `values` с изменёнными полями. Пустая строка очищает поле. При конфликте ревизий сервер отвечает 409. В событиях `forms.bio.read` и `forms.bio.team` сохраняются автор, адресат и ревизия. Изменение чужой анкеты через помощника требует ручного подтверждения главы.
+
+    Миграция 024 связывает последовательные версии шаблонов через `word_template_revisions`. В `word_templates.source` читаются старое тело XML и новый набор очищенных частей DOCX. Для обновления с 1.39.0 опубликуйте образ портала 1.40.0 и выполните `portal` новым texgroup-connect.py.
+
+    Страницы строятся из заново собранного документа. Writer запускается с временным профилем после закрытия транзакции. Один процесс web обрабатывает одну конвертацию за раз. До 40 страниц и 16 МБ JPEG. При ошибке можно открыть текст черновика. Для предпросмотра участника сервер сверяет версию запроса и анкеты, браузер накладывает собственную подпись локально.
 
     Миграция 023 вводит привязку приглашений. Сервис IAM при первой успешной сверке пары сохраняет UUID и PK Authentik в iam_invite_bindings. После проверки личной сессии портал связывает прежнюю ссылку с профилем через participant_accounts. Ссылки в исполнителях, читателях заявок, владельцах оборудования и документах разрешаются при чтении. Запросы в word_pending переходят к владельцу для личного решения. Неподтверждённые назначения не дают права входа.
 
@@ -552,7 +556,7 @@
 
     Команда `sudo python3 -I ~/texgroup-connect.py qwen-dialog` проверяет первый выбор инструмента и сопоставление столбцов на синтетических данных с разными бюджетами. Она занимает слот модели на несколько минут. Сравните задержку и правильность. Одиночную ошибку команда помечает в своей строке и продолжает следующие примеры. Для оценки стабильности используйте `qwen-dialog --case import --repeat 3`. Команда `qwen-dialog --case ambiguous` проверяет вопрос о выборе помещения, `qwen-dialog --case team` проверяет делегирование аналитику, создание CSV с суммой по двум помещениям и возврат отчёта. Данные портала в тестах не участвуют.
 
-    Для возврата на Ollama с той же размерностью модели запустите `sudo python3 -I ~/texgroup-connect.py qwen4b`. Порядок сборки и обновления описан в DEPLOY.md версии 1.39.0.
+    Для возврата на Ollama с той же размерностью модели запустите `sudo python3 -I ~/texgroup-connect.py qwen4b`. Порядок сборки и обновления описан в DEPLOY.md версии 1.40.0.
 
 - id: app-integration
   parent: dev-start
@@ -587,7 +591,7 @@
   body: |
     ## Обновление 1.17 → 1.18
 
-    Для портала с уже подключённым Bambuddy на том же сервере соберите `sh ops/build-images.sh portal` и опубликуйте `docker push skabrits/texgroup-portal:1.39.0`. Перенесите свежий texgroup-connect.py на сервер. Выполните `sudo python3 -I ~/texgroup-connect.py portal`. Миграция 015 добавит таблицу коротких кодов оборудования и историю отправок. Выгрузка STL доступна сразу в [Оборудовании](#/equipment).
+    Для портала с уже подключённым Bambuddy на том же сервере соберите `sh ops/build-images.sh portal` и опубликуйте `docker push skabrits/texgroup-portal:1.40.0`. Перенесите свежий texgroup-connect.py на сервер. Выполните `sudo python3 -I ~/texgroup-connect.py portal`. Миграция 015 добавит таблицу коротких кодов оборудования и историю отправок. Выгрузка STL доступна сразу в [Оборудовании](#/equipment).
 
     ## Подключение принтера
 
@@ -614,7 +618,7 @@
   parent: data
   title: Допуски к ключам и документы вахты
   body: |
-    Для обновления с 1.22.0 потребуется также образ IAM 1.8.7 из инструкции в DEPLOY.md. Выполните `sh ops/build-images.sh portal` и `docker push skabrits/texgroup-portal:1.39.0`. Обновите на сервере `~/texgroup-connect.py` и запустите `sudo python3 -I ~/texgroup-connect.py portal`. Миграция 016 создаёт реестр. Миграция 017 переносит допуски с их идентификаторами, ревизиями и отзывами и добавляет привязку к IAM до первого входа в портал.
+    Для обновления с 1.22.0 потребуется также образ IAM 1.8.7 из инструкции в DEPLOY.md. Выполните `sh ops/build-images.sh portal` и `docker push skabrits/texgroup-portal:1.40.0`. Обновите на сервере `~/texgroup-connect.py` и запустите `sudo python3 -I ~/texgroup-connect.py portal`. Миграция 016 создаёт реестр. Миграция 017 переносит допуски с их идентификаторами, ревизиями и отзывами и добавляет привязку к IAM до первого входа в портал.
 
     ## Проверки прав
 

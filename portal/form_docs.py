@@ -10,7 +10,7 @@ from fastapi.responses import Response
 from io import BytesIO
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import iam, identity, participants, transfers, word_forms as word
+from . import iam, identity, participants, transfers, word_forms as word, word_preview
 from .access import from_row
 from .db import Problem, digest, now, pack, require, transaction, uid
 
@@ -216,9 +216,19 @@ def save_participant_bio(request: Request, ident: str, body: BioFields):
         return store_bio(s, a, bio_target(s, ident), body, team=True)
 
 
-def templates(s):
-    return [{**r, "fields": json.loads(r["fields"])} for r in
-            s.rows("SELECT id,title,fields FROM word_templates WHERE id<>? ORDER BY created DESC,id", (KEY_LIST,))]
+def templates(s, viewer=None):
+    rows = s.rows("""SELECT t.id,t.title,t.fields,t.creator FROM word_templates t
+                     WHERE t.id<>? AND NOT EXISTS (
+                       SELECT 1 FROM word_template_revisions v WHERE v.previous_id=t.id)
+                     ORDER BY t.created DESC,t.id""", (KEY_LIST,))
+    result = []
+    for row in rows:
+        owner = row.pop("creator")
+        row["fields"] = json.loads(row["fields"])
+        if viewer:
+            row["can_update"] = owner == viewer.id or viewer.chief
+        result.append(row)
+    return result
 
 
 def directory(s):
@@ -300,18 +310,19 @@ def home(request: Request):
                      ORDER BY d.updated DESC""", (a.id, KEY_LIST, a.key_manager))
         return {"labels":categories(s), "admin":iam.is_admin(a), "write":write, "mine":mine, "inbox":inbox,
                 "people":participants.choices(directory(s), a, documents=True) if write else [],
-                "templates":templates(s) if write else [],
+                "templates":templates(s, a) if write else [],
                 "hasVault":bool(s.one("SELECT account FROM personal_vaults WHERE account=?", (a.id,)))}
 
 
 @router.post("/templates")
-def add_template(request: Request, title: Label = Form(...), file: UploadFile = File(...)):
+def add_template(request: Request, title: Label = Form(...), file: UploadFile = File(...),
+                 previous: str = Form("", max_length=40)):
     with transaction() as s:
         visitor(s, request, True).action("document.save")
     require(title.strip() and len(title) <= 160 and (file.filename or "").lower().endswith(".docx"),
             "Укажите название и файл DOCX")
     source = word.load_template(file.file.read())
-    return register(request, title, source)
+    return register(request, title, source, previous)
 
 
 @router.post("/outline")
@@ -329,7 +340,7 @@ def outline(request: Request, body: Blueprint, download: bool = False):
     return register(request,body.title,source)
 
 
-def register(request, title, source):
+def register(request, title, source, previous=""):
     with transaction() as s:
         spec = word.scan(source, categories(s))
     # Validate the filled path, including signature placement, before publishing.
@@ -337,9 +348,19 @@ def register(request, title, source):
     with transaction() as s:
         a = visitor(s, request, True)
         a.action("document.save")
+        owner = a.id
+        if previous:
+            original, _ = template(s, previous)
+            require(previous != KEY_LIST and (original["creator"] == a.id or a.chief),
+                    "Обновить шаблон может его автор или глава техгруппы.", 403)
+            require(not s.one("SELECT 1 FROM word_template_revisions WHERE previous_id=?", (previous,)),
+                    "Уже загружена новая версия. Обновите список шаблонов.", 409)
+            owner = original["creator"]
         ident = uid()
-        s.run("INSERT INTO word_templates VALUES(?,?,?,?,?,?)", (ident, title.strip(), a.id, source, pack(spec), now()))
-        s.audit(a.id, "forms.template", ident)
+        s.run("INSERT INTO word_templates VALUES(?,?,?,?,?,?)", (ident, title.strip(), owner, source, pack(spec), now()))
+        if previous:
+            s.run("INSERT INTO word_template_revisions(previous_id,next_id) VALUES(?,?)", (previous,ident))
+        s.audit(a.id, "forms.template", ident, {"previous":previous} if previous else None)
         return {"id":ident, "fields":spec, "title":title}
 
 
@@ -347,6 +368,32 @@ def template(s, ident):
     row = s.one("SELECT * FROM word_templates WHERE id=?", (ident,))
     require(row, "Шаблон не найден", 404)
     return row, json.loads(row["fields"])
+
+
+def sample(source, spec, labels):
+    data = {"people":["sample"] if spec["person"] else [],
+            "values":{key:"{{ doc." + key + " }}" for key in spec["doc"]},
+            "rows":[{key:"{{ row." + key + " }}" for key in spec["row"]}]}
+    return word_preview.pages(source, data, {"sample":labels})
+
+
+@router.post("/templates/preview", include_in_schema=False)
+def inspect_upload(request: Request, file: UploadFile = File(...)):
+    with transaction() as s:
+        visitor(s, request, True).action("document.save")
+        labels = categories(s)
+    require((file.filename or "").lower().endswith(".docx"), "Выберите файл DOCX")
+    source = word.load_template(file.file.read())
+    return sample(source, word.scan(source, labels), labels)
+
+
+@router.get("/templates/{ident}/pages", include_in_schema=False)
+def inspect_template(request: Request, ident: str):
+    with transaction() as s:
+        visitor(s, request).action("document.save")
+        row, spec = template(s, ident)
+        labels = categories(s)
+    return sample(row["source"], spec, labels)
 
 
 @router.get("/templates/{ident}")
@@ -465,27 +512,79 @@ def detail(request: Request, ident: str):
         a.action("document.save")
         doc = draft(s, ident, a.id)
         check_list(s, a, doc)
-        form, _ = template(s, doc["template"])
+        form, spec = template(s, doc["template"])
         consents = s.rows("""SELECT c.account,c.decision,c.updated,p.name FROM word_consents c
                              JOIN principals p ON p.id=c.account WHERE c.draft=?""", (ident,))
         consents.extend(s.rows("""SELECT ref AS account,'invited' AS decision,'' AS updated,name
                                  FROM word_pending WHERE draft=?""", (ident,)))
-        return {**doc, **doc["body"], "decisions":consents, "preview":word.render(form["source"], doc["body"])}
+        return {**doc, **doc["body"], "decisions":consents, "preview":word.render(form["source"], doc["body"]),
+                "form":{"id":form["id"],"title":form["title"],"fields":spec}}
+
+
+def review_draft(s, a, ident):
+    row = s.one("SELECT decision FROM word_consents WHERE draft=? AND account=?", (ident,a.id))
+    require(row, "Запрос не найден", 404)
+    doc = draft(s, ident)
+    require(doc["phase"] in ("waiting","issued"), "Запрос закрыт", 409)
+    check_list(s, a, doc)
+    require(a.id in doc["body"]["people"], "Состав документа изменился.", 409)
+    return doc, row["decision"]
+
+
+def proof_names(data, people, labels):
+    return {key:{**labels, "fio":people[key].name if key in people else "Участник " + str(i)}
+            for i,key in enumerate(data["people"],1)}
+
+
+@router.post("/pages", include_in_schema=False)
+def unsaved_pages(request: Request, body: Document):
+    with transaction() as s:
+        a = visitor(s, request, True)
+        a.action("document.save")
+        require(body.template != KEY_LIST, "Откройте список в разделе «Ключи».", 403)
+        form, data, _, people = verified(s, body)
+        names = proof_names(data, people, categories(s))
+    return word_preview.pages(form["source"], data, names)
+
+
+@router.get("/drafts/{ident}/pages", include_in_schema=False)
+def author_pages(request: Request, ident: str, revision: int):
+    with transaction() as s:
+        a = visitor(s, request)
+        a.action("document.save")
+        doc = draft(s, ident, a.id)
+        check_list(s, a, doc)
+        require(revision == doc["revision"], "Обновите изменённый документ.", 409)
+        form, _ = template(s, doc["template"])
+        names = proof_names(doc["body"], participants.by_reference(directory(s)), categories(s))
+    return word_preview.pages(form["source"], doc["body"], names)
+
+
+@router.get("/inbox/{ident}/pages", include_in_schema=False)
+def signer_pages(request: Request, ident: str, binding: str, bio_revision: int | None = None):
+    with transaction() as s:
+        a = visitor(s, request)
+        doc, _ = review_draft(s, a, ident)
+        require(binding == doc["binding"], "Откройте текущую версию документа.", 409)
+        form, spec = template(s, doc["template"])
+        fields = {**categories(s), "fio":a.name}
+        if bio_revision is not None:
+            personal = bio_for(s, a.id)
+            require(personal["revision"] == bio_revision, "Анкета изменилась. Откройте её заново.", 409)
+            fields = {key:personal["values"].get(key, "") for key in spec["person"] if key != "signature"}
+    return word_preview.pages(form["source"], doc["body"], {a.id:fields}, participant=a.id,
+                              signature=bio_revision is not None and "signature" in spec["person"])
 
 
 @router.get("/inbox/{ident}")
 def review(request: Request, ident: str):
     with transaction() as s:
         a = visitor(s, request)
-        row = s.one("SELECT decision FROM word_consents WHERE draft=? AND account=?", (ident,a.id))
-        require(row, "Запрос не найден", 404)
-        doc = draft(s, ident)
-        require(doc["phase"] in ("waiting","issued"), "Запрос закрыт", 409)
-        check_list(s, a, doc)
+        doc, decision = review_draft(s, a, ident)
         form, spec = template(s, doc["template"])
         owner = s.one("""SELECT p.name,v.public_key FROM principals p LEFT JOIN personal_vaults v ON p.id=v.account
                          WHERE p.id=?""", (doc["author"],))
-        return {"title":doc["title"], "binding":doc["binding"], "phase":doc["phase"], "decision":row["decision"],
+        return {"title":doc["title"], "binding":doc["binding"], "phase":doc["phase"], "decision":decision,
                 "author":owner["name"], "public":owner["public_key"], "required":spec["person"],
                 "bio_only":doc["body"].get("bio_only", False),
                 "key_list":doc["template"] == KEY_LIST,

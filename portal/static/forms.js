@@ -1,5 +1,6 @@
 import {h, act, api, link, nav, panel, sectionHead, table, actions, session, asyncButton, notice, empty, when, modal, closeDialog, refresh} from "./ui.js";
 import {unlock, saveProfile, prepareMigration, signatureImage, seal, contribution, completedFile} from "./private-doc.js";
+import {pageViewer} from "./word-preview.js";
 
 let suggestion;
 export function openSuggestion(result) {
@@ -29,7 +30,7 @@ export function preview(rows, values={}, names={}) {
         return line.split(/(⟦[a-z][a-z0-9_]*⟧)/).map(part=>{
             if (!part.startsWith("⟦") || !part.endsWith("⟧")) return part;
             const key=part.slice(1,-1);
-            if (!Object.hasOwn(values,key)) return h("strong",{},names[key]||key);
+            if (!Object.hasOwn(values,key)) return h("strong",{},key==="signature"?"Подпись":names[key]||key);
             if (key==="signature" && values[key]) return picture(values[key]);
             return values[key] || "—";
         });
@@ -267,36 +268,72 @@ export async function personalPanel(view) {
     return stack(bioEditor(bio),bio.documents && signatureEditor(bio),
         bio.admin && panel("Поля анкеты",categoryEditor(bio.labels)));
 }
-function templates(data) {
+function uploader(previous) {
     const file=input("",{type:"file",accept:".docx"});
-    const title=input("",{maxLength:160,placeholder:"Например, выдача ключей"});
-    file.onchange=()=>{if (!title.value) title.value=file.files[0]?.name.replace(/\.docx$/i,"")||"";};
-    return stack(panel("Шаблоны Word",stack(
-        data.templates.map(t=>h("div",{class:"drive-row"},stack(h("strong",{},t.title),
-            hint([t.fields.doc.length+" общих полей",t.fields.person.length+" полей участника",t.fields.row.length+" столбцов"].join(" · "))),
-            actions(asyncButton("Скачать DOCX",async()=>{
-                const file=await api(root+"/templates/"+t.id,{download:true});
+    const title=input(previous?.title||"",{maxLength:160,placeholder:"Например, выдача ключей"});
+    const stage=stack();
+    file.onchange=()=>{
+        stage.replaceChildren();
+        if (!title.value) title.value=file.files[0]?.name.replace(/\.docx$/i,"")||"";
+    };
+    function selected() {
+        if (!file.files.length) throw Error("Выберите файл DOCX.");
+        const form=new FormData();
+        form.append("file",file.files[0]);
+        return form;
+    }
+    function inspect() {
+        const form=selected();
+        stage.replaceChildren(pageViewer(()=>post("/templates/preview",form)));
+    }
+    async function upload() {
+        const form=selected();
+        form.append("title",title.value);
+        if (previous) form.append("previous",previous.id);
+        const result=await post("/templates",form);
+        nav("documents","wf-new-"+result.id);
+    }
+    return stack(hint(previous?
+        "Новая версия появится в списке шаблонов. У созданных документов и черновиков останется прежняя версия.":
+        "Шаблон виден авторам документов. Уберите реальные подписи и личные данные. Сохраните в Word или LibreOffice как DOCX. Примите или отклоните исправления перед загрузкой."),
+        grid(field("Файл Word",file),field("Название шаблона",title)),
+        actions(asyncButton("Предпросмотр",inspect),asyncButton(previous?"Обновить и заполнить":"Загрузить и заполнить",upload,"primary")),
+        stage);
+}
+function templateRow(t) {
+    const url=root+"/templates/"+t.id;
+    const update=t.can_update && uploader(t);
+    if (update) update.hidden=true;
+    return stack(h("div",{class:"wf-template-row"},stack(h("strong",{},t.title),
+        hint([t.fields.doc.length+" общих полей",t.fields.person.length+" полей участника",t.fields.row.length+" столбцов"].join(" · "))),
+        actions(act("Предпросмотр",()=>modal(t.title,pageViewer(()=>api(url+"/pages")),true),"small"),
+            asyncButton("Скачать DOCX",async()=>{
+                const file=await api(url,{download:true});
                 const href=URL.createObjectURL(file);
                 h("a",{href,download:t.title+".docx"}).click();
                 setTimeout(()=>URL.revokeObjectURL(href),30000);
-            },"small"),page("Заполнить","new-"+t.id,"btn")))),
-        h("details",{class:"wf-help",open:!data.templates.length},h("summary",{},"Загрузить шаблон DOCX"),
-            stack(hint("Шаблон виден авторам документов. Удалите реальные подписи и личные данные. Используйте обычные абзацы и таблицы Word без ссылок, рисунков, макросов и колонтитулов."),
-                grid(field("Файл Word",file),field("Название шаблона",title)),
-                actions(asyncButton("Загрузить и заполнить",async()=>{
-                    if (!file.files.length) throw Error("Выберите файл DOCX.");
-                    const form=new FormData();
-                    form.append("title",title.value);
-                    form.append("file",file.files[0]);
-                    const result=await post("/templates",form);
-                    nav("documents","wf-new-"+result.id);
-                },"primary")))))),
+            },"small"),update && act("Загрузить версию",e=>{
+                update.hidden=!update.hidden;
+                e.currentTarget.setAttribute("aria-expanded",String(!update.hidden));
+                e.currentTarget.textContent=update.hidden?"Загрузить версию":"Свернуть";
+            },"small"),page("Заполнить","new-"+t.id,"btn"))),update);
+}
+function templates(data) {
+    return stack(panel("Шаблоны Word",stack(
+        data.templates.map(templateRow),
+        h("details",{class:"wf-help",open:!data.templates.length},h("summary",{},"Загрузить шаблон DOCX"),uploader()))),
         panel("Поля и таблицы",stack(
             h("p",{},"Введите в Word ",h("code",{},"{{ doc.year }}")," для года или придумайте другое имя латиницей. Для необязательного блока поместите ",h("code",{},"{% if doc.address %}")," и ",h("code",{},"{% endif %}")," отдельными абзацами вокруг текста."),
             h("p",{},"В таблице создайте строку-образец. Поставьте ",h("code",{},"{{ loop.index }}")," для номера и поля участника в соседние ячейки. Для перечня вещей используйте отдельную строку с ",h("code",{},"{{ row.title }}")," и ",h("code",{},"{{ row.qty }}"),". Строки повторяются автоматически."),
             hint("Подписи нужна отдельная ячейка или абзац. Личные поля вне таблицы допускают одного участника. Нажмите на поле для копирования."),
             h("div",{class:"wf-tags"},Object.entries({...data.labels,signature:"Подпись"}).map(([k,label])=>
                 asyncButton(label+" · "+personal(k),async()=>{await navigator.clipboard.writeText(personal(k));notice("Поле скопировано");},"small"))))));
+}
+function authorPreview(data,doc) {
+    return pageViewer(()=>api(root+"/drafts/"+doc.id+"/pages?revision="+doc.revision),{
+        text:preview(doc.preview,{},data.labels),
+        note:doc.people.length?"Здесь показаны имена из списка участников. Согласованные поля и подписи появятся в итоговом DOCX.":""
+    });
 }
 function draftEditor(data,form,doc={}) {
     const spec=form.fields;
@@ -308,7 +345,7 @@ function draftEditor(data,form,doc={}) {
     function addRow(initial={}) {
         const refs=Object.fromEntries(spec.row.map(k=>[k,input(initial[k],{maxLength:3000})]));
         const line=grid(Object.entries(refs).map(([k,c])=>field(keyLabel(k),c)),act("Убрать строку",()=>{
-            rows.splice(rows.indexOf(refs),1); line.remove();
+            rows.splice(rows.indexOf(refs),1); line.remove(); result.replaceChildren();
         },"small"));
         rowBox.append(line);
         rows.push(refs);
@@ -366,14 +403,26 @@ function draftEditor(data,form,doc={}) {
                 feedback.replaceChildren();instruction.value="";result.replaceChildren();
             },"primary small"):null,act("Закрыть",()=>feedback.replaceChildren(),"small")));
     }
+    function inspect() {
+        const current=body();
+        result.replaceChildren(pageViewer(()=>post("/pages",current),{
+            note:current.people.length?"Имена взяты из списка участников. На месте личных данных показаны названия полей.":""
+        }));
+        result.scrollIntoView({block:"nearest"});
+    }
     async function save() {
         const current=body();
         const saved=await post("/drafts",current);
+        const changed=JSON.stringify(current)!==JSON.stringify(body());
         id=saved.id;
         revision=saved.revision;
-        const snap=JSON.stringify(body());
         if (!doc.id) history.replaceState(null,"","#/documents/wf-edit-"+id);
-        result.replaceChildren(h("strong",{},"Черновик сохранён"),preview(saved.preview,{},data.labels),
+        if (changed) {
+            result.replaceChildren(hint("Во время сохранения поля изменились. Сохраните черновик ещё раз."));
+            return;
+        }
+        const snap=JSON.stringify(body());
+        result.replaceChildren(h("strong",{},"Черновик сохранён"),authorPreview(data,{...current,...saved}),
             hint("После подтверждения текст и состав фиксируются. Для исправлений создайте копию и запросите согласия заново."),
             actions(asyncButton(current.people.length?(spec.person.includes("signature")?"Отправить на подпись":"Запросить согласие"):"Подтвердить выпуск",async()=>{
                 if (snap!==JSON.stringify(body())) throw Error("Сохраните изменения перед отправкой.");
@@ -383,9 +432,11 @@ function draftEditor(data,form,doc={}) {
         result.scrollIntoView({block:"nearest"});
     }
     const agent=session.me.agent;
-    return panel(form.title,stack(field("Название документа",title),
+    const editor=stack(field("Название документа",title),
         spec.doc.length?grid(Object.entries(fields).map(([k,c])=>field(keyLabel(k),c))):null,
-        spec.row.length?stack(h("strong",{},"Строки таблицы"),rowBox,actions(act("Добавить строку",()=>addRow(),"small"))):null,
+        spec.row.length?stack(h("strong",{},"Строки таблицы"),rowBox,actions(act("Добавить строку",()=>{
+            addRow(); result.replaceChildren();
+        },"small"))):null,
         spec.person.length?stack(h("strong",{},spec.single?"Один участник":"Участники"),
             hint("Запрашиваются "+spec.person.map(k=>data.labels[k]||"подпись").join(", ")),
             h("div",{class:"wf-people"},attendees.map(({person:p,box})=>h("label",{},box,p.name))),
@@ -394,13 +445,18 @@ function draftEditor(data,form,doc={}) {
             h("details",{class:"wf-help"},h("summary",{},"Заполнить с помощником"),stack(
                 hint("Помощнику передаются общие поля и строки предметов. Вопросы о личных данных участник решает сам."),
                 instruction,actions(asyncButton("Предложить заполнение",fill)),feedback)):null,
-        actions(asyncButton("Сохранить и проверить",save,"primary"),page("К черновикам","mine")),result));
+        actions(act("Предпросмотр",inspect),asyncButton("Сохранить и проверить",save,"primary"),page("К черновикам","mine")));
+    editor.addEventListener("input",event=>{
+        if (event.target!==instruction) result.replaceChildren();
+    });
+    return panel(form.title,stack(editor,result));
 }
 
 function review(data,id,doc) {
     const pass=password();
     const signing=doc.required.includes("signature");
-    const stage=stack(preview(doc.preview,{},data.labels));
+    const pages=root+"/inbox/"+id+"/pages?binding="+encodeURIComponent(doc.binding);
+    const stage=stack(pageViewer(()=>api(pages),{text:preview(doc.preview,{},data.labels)}));
     const choice=async payload=>{
         await post("/inbox/"+id,{...payload,binding:doc.binding});
         pass.value="";
@@ -421,11 +477,17 @@ function review(data,id,doc) {
         if (!signing && !bio.revision) throw Error("Сначала сохраните анкету в разделе «Мои данные».");
         profile.values=bio.revision?bio.values:(profile.values || {});
         const values=contribution(doc,profile);
-        if (doc.key_list && (!values.fio?.trim() || !values.signature)) {
-            throw Error("Заполните ФИО и загрузите подпись в «Мои данные».");
-        }
+        if (signing && !values.signature) throw Error("Загрузите подпись в «Мои данные».");
+        if (doc.key_list && !values.fio?.trim()) throw Error("Заполните ФИО в разделе «Мои данные».");
         const consent=input("",{type:"checkbox"});
-        stage.replaceChildren(preview(doc.preview,values,data.labels),
+        const local=preview(doc.preview,values,data.labels);
+        const shared=h("div",{class:"wf-share"},doc.required.map(key=>
+            stack(hint(key==="signature"?"Подпись":data.labels[key]||key),
+                key==="signature" && values[key]?picture(values[key]):h("span",{},values[key]||"—"))));
+        const legacy=!bio.revision && Object.keys(profile.values).length>0;
+        stage.replaceChildren(legacy?local:pageViewer(()=>api(pages+"&bio_revision="+bio.revision),
+            {text:local,signature:values.signature}),
+            shared,
             hint("Автор получит заполненный DOCX и сможет сохранить показанные данные"+(signing?" и изображение подписи.":".")+" Отозвать согласие можно до первого выпуска."),
             h("label",{},consent," Разрешаю передать эти поля"+(signing?" и поставить мою подпись":"")+" в этой версии документа"),
             actions(asyncButton(signing?"Подписать документ":"Подтвердить передачу",async()=>{
@@ -464,7 +526,7 @@ function completed(data,doc) {
         doc.decisions.length?table(["Участник","Решение"],doc.decisions.map(d=>[d.name,phases[d.decision]])):null,
         ready?stack(encrypted?field("Парольная фраза автора",pass):null,actions(asyncButton("Скачать DOCX",issue,"primary"))):
             doc.phase==="waiting" && hint("Скачать документ можно после согласия всех участников."),
-        preview(doc.preview,{},data.labels),actions(doc.key_list ? link("К ключам помещений","room-keys") : page("Создать копию","copy-"+doc.id),
+        authorPreview(data,doc),actions(doc.key_list ? link("К ключам помещений","room-keys") : page("Создать копию","copy-"+doc.id),
             doc.phase==="waiting" && asyncButton("Отозвать запрос",async()=>{
                 if (!confirm("Закрыть эту версию и удалить зашифрованные ответы участников?")) return;
                 await post("/cancel/"+doc.id,{binding:doc.binding});
@@ -488,7 +550,7 @@ export async function formsPage(route) {
     else if (data.write && ["new","edit","view","copy"].includes(view)) {
         active="mine";
         const doc=view==="new"?{}:await api(root+"/drafts/"+id);
-        const form=data.templates.find(t=>t.id===(doc.template||id));
+        const form=data.templates.find(t=>t.id===(doc.template||id))||doc.form;
         if (!form && !(doc.key_list && view === "view")) throw Error("Шаблон недоступен");
         if (view==="new" && suggestion) {
             if (suggestion.account===session.me.id && suggestion.form===id) {

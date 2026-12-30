@@ -83,4 +83,4 @@ def layout(digital):
     line(doc.add_paragraph(), "Дата подписания   «_____» ________________________ 20____ г.", size=10)
     stream = BytesIO()
     doc.save(stream)
-    return word_forms.load_template(stream.getvalue())
+    return word_forms.load_template(stream.getvalue(), builtin=True)

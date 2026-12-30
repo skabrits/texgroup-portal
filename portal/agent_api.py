@@ -49,6 +49,8 @@ def business_allowed(actor, op):
 
 
 def allowed(actor, method, path):
+    if path.endswith("/pages") and path.startswith(("/forms/", "/room-keys/")):
+        return False
     if any(path == p or path.startswith(p + "/") for p in PRIVATE):
         return False
     if path.endswith(("/download", "/export", "/code")) or "/download/" in path:

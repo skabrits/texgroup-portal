@@ -7,7 +7,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import Response
 from pydantic import Field
 
-from . import form_docs, identity, key_sheet, participants, word_forms
+from . import form_docs, identity, key_sheet, participants, word_forms, word_preview
 from .access import can_read, readable
 from .config import cfg
 from .db import digest, now, pack, require, transaction, uid
@@ -300,6 +300,18 @@ def preview(request: Request, body: Selection):
             a.action("document.save")
         data, source, stamp = sheet(s, a, body)
         return {"stamp": stamp, "preview": word_forms.render(source, data)}
+
+
+@router.post("/pages", include_in_schema=False)
+def pages(request: Request, body: Selection, stamp: str):
+    with transaction() as s:
+        a = visitor(s, request, write=True)
+        if body.signer:
+            a.action("document.save")
+        data, source, current = sheet(s, a, body)
+        require(stamp == current, "Допуски изменились. Проверьте список заново.", 409)
+        names = form_docs.proof_names(data, participants.by_reference(participants.directory(s)), {})
+    return word_preview.pages(source, data, names)
 
 
 @router.post("/document")
