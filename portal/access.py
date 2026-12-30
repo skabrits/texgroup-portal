@@ -50,7 +50,11 @@ class Actor:
 
     @property
     def key_manager(self):
-        return (self.human and self.channel == "web" and self.scope is None and self.allows_kind("rooms")
+        return self.channel == "web" and self.key_role
+
+    @property
+    def key_role(self):
+        return (self.human and self.scope is None and self.allows_kind("rooms")
                 and (self.chief or KEY_MANAGER in self.groups)
                 and (LIMIT not in self.groups or LIMIT + "room.keys" in self.groups))
 

@@ -15,11 +15,12 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from . import account_removal, dialog_memory, personal_apps, machines, permissions, commands, events, files, iam, identity, sources, stock, telegram, wiki
 from . import apps, assistant, agent, registry, access_help, access_preview, workspace, drive, transfers, form_docs, qr_print, room_keys, roster
-from .access import can_read, readable, present, from_row
+from . import participants
+from .access import can_read, readable, present
 from .config import SOURCE_OPERATIONS, source_limits, cfg, demo, data_dir, enabled, secret, base_url, check_runtime
 from .db import transaction, Problem, require, digest, uid, now, pack, epoch
 
-app=FastAPI(title="Техгруппа физфака",version="1.37.0",docs_url=None,redoc_url=None,openapi_url="/api/v1/openapi.json",
+app=FastAPI(title="Техгруппа физфака",version="1.38.0",docs_url=None,redoc_url=None,openapi_url="/api/v1/openapi.json",
     description="Права владельца и области программного ключа проверяются для каждой команды. Все интервалы — ISO 8601 с часовым поясом.")
 STATIC=Path(__file__).with_name("static")
 app.mount("/static",StaticFiles(directory=STATIC),name="static")
@@ -433,7 +434,7 @@ def people(request:Request):
     with transaction() as s:
         a=identity.actor(s,request)
         require(a.team and a.scope is None,"Требуется членство в команде",403)
-        return [{"id":r["id"],"name":r["name"]} for r in s.rows("SELECT * FROM principals WHERE active=1") if from_row(r).team]
+        return participants.choices(participants.selectable(s, team=True), a, team=True)
 
 
 @app.get("/api/v1/people/{purpose}",tags=["Заявки"])
@@ -442,8 +443,8 @@ def candidates(purpose:str, request:Request):
         a=identity.actor(s,request)
         require(a.scope is None and purpose in {"readers", "owners"}, "Выбор недоступен", 403)
         a.operation("request.create" if purpose=="readers" else "equipment.save")
-        people = [from_row(row) for row in s.rows("SELECT * FROM principals WHERE active=1 ORDER BY name")]
-        return [{"id":p.id, "name":p.name} for p in people if p.human and (purpose=="owners" or p.team)]
+        readers = purpose == "readers"
+        return participants.choices(participants.selectable(s, team=readers), a, team=readers)
 
 
 @app.get("/api/v1/calendar",tags=["Календарь"])

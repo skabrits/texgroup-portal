@@ -395,6 +395,7 @@ def reconcile(auth, vault, snapshot):
         m.check(live and live["installation"] == portal["installation"], "Сменилась база портала.")
         for key in collections:
             live["desired"]["collections"].setdefault(key, "")
+        iam.pin_invitations(s, live, observed)
         s.run("""UPDATE iam_state SET observed=?, desired=?, published=?, completed=?, checked=?, failure=''
                  WHERE id=1""", (pack(observed), pack(live["desired"]), pack(wanted), revision, epoch()))
         if snapshot["completed"] != revision or snapshot["observed"] != observed or snapshot["failure"]:

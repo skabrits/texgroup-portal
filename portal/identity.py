@@ -201,12 +201,12 @@ def fresh_person(s,person,force=False,*,allow_pending=False,service=False):
                 require(not row["iam_uuid"] or row["iam_uuid"] == user["uuid"], "Сменилась учётная запись", 403)
         except (httpx.HTTPError,KeyError,ValueError,TypeError):
             raise Problem(503,"Не удалось подтвердить актуальные права") from None
-        first_binding = managed and not row["iam_uuid"] and iam.MEMBER in groups and user["is_active"]
         s.run("UPDATE principals SET groups_json=?,active=?,checked=?,account_type=?,iam_uuid=? WHERE id=?",
               (pack(groups),int(user["is_active"]),epoch(),current_type,user.get("uuid",""),person))
-        if first_binding:
-            from .participants import claim_bio
-            claim_bio(s, person)
+        if managed and iam.MEMBER in groups and user["is_active"] and not s.one(
+                "SELECT 1 FROM participant_accounts WHERE account=?", (person,)):
+            from .participants import claim
+            claim(s, person)
         row=s.one("SELECT * FROM principals WHERE id=?",(person,))
     require(row["active"],"Доступ отозван",403)
     if managed:

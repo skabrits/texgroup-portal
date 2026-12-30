@@ -1,6 +1,7 @@
 from datetime import datetime
 from . import stock, links, transfers
-from .access import can_read, readable, source_access, from_row
+from . import participants
+from .access import can_read, readable, source_access
 from .config import cfg
 from .db import require, uid, now, epoch, pack
 from .fields import directions, expect, interval, name, short, stamp
@@ -59,12 +60,7 @@ def change_request(s,a,op,p):
     if op=="request.create":
         v=proposal(s,a,p,draft=True)
         key=uid()
-        readers=p.get("readers",[])
-        require(isinstance(readers,list) and all(isinstance(i,str) for i in readers),
-                "Некорректный список допущенных сотрудников")
-        for ident in readers:
-            person=s.one("SELECT * FROM principals WHERE id=? AND active=1", (ident,))
-            require(person and from_row(person).team and from_row(person).human, "Выберите участника техгруппы")
+        readers = participants.select_ids(s, p.get("readers", []))
         row=s.put("requests",{**data_fields(v),"readers":readers,"change_type":"initial","event":"","base_version":0},
             title=v["title"],directions=v["directions"],owner=a.id,project=key,key=key,status="draft")
     else:

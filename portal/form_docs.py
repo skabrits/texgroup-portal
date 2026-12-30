@@ -184,20 +184,16 @@ def save_bio(request: Request, body: Bio):
 @router.get("/bio/team")
 def team_bios(request: Request):
     with transaction() as s:
-        bio_visitor(s, request, team=True)
+        a = bio_visitor(s, request, team=True)
         people = participants.directory(s)
         filled = {row["account"] for row in s.rows("SELECT account FROM participant_bios WHERE fields_json<>'{}'")}
         return {"labels": categories(s), "people": [
             {"id": ident, "name": name, "filled": ident in filled}
-            for ident, name in participants.labels(people).items()]}
+            for ident, name in participants.labels(people, a).items()]}
 
 
 def bio_target(s, ident):
-    people = participants.directory(s)
-    person = people.get(ident)
-    if not person and ident.startswith("iam-"):
-        # The participant may have logged in since the editor was opened.
-        person = next((p for p in people.values() if p.iam_ref == ident), None)
+    person = participants.by_reference(participants.directory(s)).get(ident)
     require(person, "Анкета недоступна", 404)
     return person.id
 
@@ -226,8 +222,7 @@ def templates(s):
 
 
 def directory(s):
-    return [{"id": p["id"], "name": p["name"]} for p in s.rows("SELECT * FROM principals WHERE active=1 ORDER BY name,id")
-            if member(from_row(p))]
+    return {key:p for key,p in participants.directory(s).items() if not p.actor or member(p.actor)}
 
 
 @router.get("/fields")
@@ -294,7 +289,8 @@ def home(request: Request):
         write = "document.save" in a.actions()
         mine = s.rows("""SELECT d.id,d.title,d.phase,d.updated,d.revision,t.title AS form,
                   (SELECT count(*) FROM word_consents WHERE draft=d.id AND decision='approve') AS signed,
-                  (SELECT count(*) FROM word_consents WHERE draft=d.id) AS total
+                  (SELECT count(*) FROM word_consents WHERE draft=d.id)
+                    + (SELECT count(*) FROM word_pending WHERE draft=d.id) AS total
                   FROM word_drafts d JOIN word_templates t ON d.template=t.id
                   WHERE d.author=? AND (d.template<>? OR ?) ORDER BY d.updated DESC,d.id""",
                       (a.id, KEY_LIST, a.key_manager)) if write else []
@@ -303,7 +299,8 @@ def home(request: Request):
                      WHERE c.account=? AND d.phase IN ('waiting','issued') AND (d.template<>? OR ?)
                      ORDER BY d.updated DESC""", (a.id, KEY_LIST, a.key_manager))
         return {"labels":categories(s), "admin":iam.is_admin(a), "write":write, "mine":mine, "inbox":inbox,
-                "people":directory(s) if write else [], "templates":templates(s) if write else [],
+                "people":participants.choices(directory(s), a, documents=True) if write else [],
+                "templates":templates(s) if write else [],
                 "hasVault":bool(s.one("SELECT account FROM personal_vaults WHERE account=?", (a.id,)))}
 
 
@@ -379,14 +376,17 @@ def draft(s, ident, author=None):
     row = s.one("SELECT * FROM word_drafts WHERE id=?", (ident,))
     require(row and (author is None or author == row["author"]), "Документ не найден", 404)
     row["body"] = json.loads(row["body"])
+    row["body"]["people"] = [s.participant_id(key) for key in row["body"]["people"]]
     return row
 
 
 def verified(s, body):
     form, fields = template(s, body.template)
     data = body.model_dump(include={"values", "people", "rows"})
-    require(len(set(body.people)) == len(body.people) and
-            set(body.people) <= {p["id"] for p in directory(s)}, "Проверьте список участников")
+    choices = participants.by_reference(directory(s)) if body.people else {}
+    require(set(body.people) <= choices.keys(), "Проверьте список участников")
+    data["people"] = [choices[key].id for key in body.people]
+    require(len(set(data["people"])) == len(body.people), "Участник указан несколько раз")
     require(not body.people or fields["person"], "В шаблоне нет полей участника")
     require(not fields["single"] or len(body.people) <= 1, "Для нескольких участников перенесите личные поля в таблицу")
     require(set(body.values) <= set(fields["doc"]) and all(set(r) <= set(fields["row"]) for r in body.rows)
@@ -396,7 +396,7 @@ def verified(s, body):
     if body.send:
         require(not fields["person"] or body.people, "Добавьте участников")
         require(not fields["row"] or body.rows, "Добавьте строки таблицы")
-    return form, data, fields
+    return form, data, fields, choices
 
 
 @router.post("/drafts")
@@ -410,7 +410,7 @@ def save(request: Request, body: Document):
 def persist(s, a, body, *, key_list=None):
     require((body.template == KEY_LIST) == (key_list is not None),
             "Сформируйте список для вахты в разделе «Ключи»", 403)
-    form, data, fields = verified(s, body)
+    form, data, fields, choices = verified(s, body)
     if key_list is not None:
         data["key_list"] = key_list
     ident = body.id or uid()
@@ -438,8 +438,12 @@ def persist(s, a, body, *, key_list=None):
              body=excluded.body,binding=excluded.binding,updated=excluded.updated""",
           (ident, body.title, a.id, body.template, revision, phase, pack(data), binding, now()))
     if body.send:
-        for person in body.people:
-            s.run("INSERT INTO word_consents VALUES(?,?,?,?,?)", (ident,person,"pending","",now()))
+        for key in data["people"]:
+            person = choices[key]
+            if person.account:
+                s.run("INSERT INTO word_consents VALUES(?,?,?,?,?)", (ident,key,"pending","",now()))
+            else:
+                s.run("INSERT INTO word_pending(draft,ref,name) VALUES(?,?,?)", (ident,key,person.name))
     s.audit(a.id, "forms.send" if body.send else "forms.save", ident, {"revision":revision})
     return {"id":ident, "revision":revision, "phase":phase, "preview":preview}
 
@@ -464,6 +468,8 @@ def detail(request: Request, ident: str):
         form, _ = template(s, doc["template"])
         consents = s.rows("""SELECT c.account,c.decision,c.updated,p.name FROM word_consents c
                              JOIN principals p ON p.id=c.account WHERE c.draft=?""", (ident,))
+        consents.extend(s.rows("""SELECT ref AS account,'invited' AS decision,'' AS updated,name
+                                 FROM word_pending WHERE draft=?""", (ident,)))
         return {**doc, **doc["body"], "decisions":consents, "preview":word.render(form["source"], doc["body"])}
 
 
@@ -529,6 +535,7 @@ def cancel(request: Request, ident: str, body: dict):
                 "Запрос уже закрыт",409)
         s.run("UPDATE word_drafts SET phase='cancelled',updated=? WHERE id=?",(now(),ident))
         s.run("UPDATE word_consents SET envelope='' WHERE draft=?",(ident,))
+        s.run("DELETE FROM word_pending WHERE draft=?", (ident,))
         s.audit(a.id,"forms.cancel",ident)
         return {"phase":"cancelled"}
 

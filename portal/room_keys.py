@@ -78,12 +78,15 @@ def visitor(s, request, *, write=False):
 
 
 def can_sign(person):
-    return bool(person and person.actor and person.actor.key_manager and form_docs.member(person.actor))
+    if not person:
+        return False
+    candidate = person.eligibility
+    return candidate.key_role and form_docs.member(candidate)
 
 
-def choices(people):
+def choices(people, viewer):
     return {key: {"name": people[key].name, "label": label, "signer": can_sign(people[key])}
-            for key, label in participants.labels(people).items()}
+            for key, label in participants.labels(people, viewer).items()}
 
 
 def rooms_for(s, a):
@@ -130,7 +133,7 @@ def listing(request: Request):
             entry["status"] = status(entry, day) if entry["person"] in people else "disabled"
         if not a.key_manager:
             return {"manage": False, "today": day, "grants": [r for r in records if r["status"] != "expired"]}
-        return {"manage": True, "today": day, "grants": records, "people": choices(people),
+        return {"manage": True, "today": day, "grants": records, "people": choices(people, a),
                 "can_send": form_docs.member(a) and "document.save" in a.actions(),
                 "has_vault": bool(s.one("SELECT account FROM personal_vaults WHERE account=?", (a.id,)))}
 
@@ -149,8 +152,7 @@ def grant_in_session(s, a, body, people):
     require(available(a) and a.key_manager, "Нужно право на управление ключами помещений", 403)
     check_term(body)
     # An IAM participant may have signed in while the dialog was open.
-    recipients = {p.iam_ref:p for p in people.values() if p.iam_ref}
-    recipients.update(people)
+    recipients = participants.by_reference(people)
     require(set(body.people) <= recipients.keys(), "Состав участников изменился. Обновите список получателей")
     targets = {recipients[key].id: recipients[key] for key in body.people}
     require(len(targets) * len(set(body.rooms)) <= 500, "Выберите до 500 сочетаний людей и помещений")
@@ -238,11 +240,24 @@ def sheet(s, a, selection, author=None):
     current = [r for r in grants(s, rooms, people, document=True) if r["id"] in chosen and r["person"] in people
                and status(r, selection.day) == "active" and status(r, day) != "expired"]
     require(len(current) == len(chosen), "Допуски или состав команды изменились. Заново выберите строки списка", 409)
-    current.sort(key=lambda r: (people[r["person"]].name.casefold(), r.get("stable_person", r["person"]),
-                                rooms[r["room"]].get("building", ""), rooms[r["room"]]["title"], r["room"]))
+    signer_name = None
     if selection.signer:
-        require(can_sign(people.get(selection.signer)),
+        signer = participants.by_reference(people).get(selection.signer)
+        require(can_sign(signer),
                 "Ответственный должен иметь доступ к реестру ключей и документам", 409)
+        signer_name = signer.iam_ref if selection.signer == signer.iam_ref else signer.name
+    # The signer verifies the author's selection. Legacy lists used the directory name only.
+    creator = people[author].actor if author else a
+    names = {}
+    for key in {r["person"] for r in current}:
+        person = people[key]
+        fio = ""
+        if person.invitation_name is not None and creator and creator.roster_reader:
+            fio = form_docs.bio_for(s, key)["values"].get("fio", "")
+        require(fio or person.named, "Укажите имя в приглашении перед печатью списка для вахты · " + person.name, 409)
+        names[key] = fio or person.invitation_name or person.name
+    current.sort(key=lambda r: (names[r["person"]].casefold(), r.get("stable_person", r["person"]),
+                                rooms[r["room"]].get("building", ""), rooms[r["room"]]["title"], r["room"]))
     by_term = {}
     for grant in current:
         room = rooms[grant["room"]]
@@ -252,7 +267,7 @@ def sheet(s, a, selection, author=None):
     for (person, start, end, note), labels in by_term.items():
         period = "с " + ru_date(start)
         period += " по " + ru_date(end) if end else " бессрочно"
-        rows.append({"name": people[person].name, "room":"\n".join(labels),
+        rows.append({"name": names[person], "room":"\n".join(labels),
                      "term": "\n".join(filter(None, (period, note)))})
     require(all(len(row["room"]) <= 3000 for row in rows), "Слишком много помещений в строке. Разделите список")
     values = {"recipient": selection.recipient, "date": "Список на " + ru_date(selection.day),
@@ -266,7 +281,6 @@ def sheet(s, a, selection, author=None):
     # The first portal login must not invalidate an otherwise unchanged signed list.
     for entry in current:
         entry["person"] = entry.pop("stable_person", entry["person"])
-    signer_name = people[selection.signer].name if selection.signer else None
     stamp = digest(pack([current, data, signer_name, digest(source)]))
     return data, source, stamp
 

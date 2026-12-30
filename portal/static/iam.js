@@ -9,7 +9,10 @@ const muted = (str) => h("p", { class: "iam-hint" }, str);
 const badge = (text, kind = "") => h("span", { class: "iam-badge " + kind }, text);
 const tags = (labels) => h("div", { class: "iam-tags" }, labels.length ? labels.map(x => badge(x)) : small("Нет назначений"));
 const collection = (data, key) => data.collections[key] || "Коллекция " + key.slice(0, 8);
-const account = (data, key) => data.observed.people[key] || {};
+function account(data, key) {
+    const user = data.observed.people[key] || {};
+    return user.name ? user : {...user, name:data.people[key]?.name};
+}
 const initials = (name) => name.split(/\s+/).slice(0, 2).map(s => s[0]).join("").toUpperCase();
 const groupChoices = (data, allowed) => Object.fromEntries(sorted(data.groups, ([, g]) => g.name)
     .filter(([key]) => !allowed || allowed.includes(key)).map(([key, g]) => [key, g.name]));
@@ -51,8 +54,17 @@ function groupsField(data, selected = [], action = "invite") {
     return {...picker, preview};
 }
 
+function invitationName(value = "") {
+    const name = field("Имя в списках", "text", value, {
+        wide: true, placeholder: "Например, Иван Петров", hint: "Необязательно. Коллеги увидят это имя при выборе участника."
+    });
+    name.control.maxLength = 100;
+    return name;
+}
+
 function invite(data) {
     const mail = field("Адрес OAuth", "email", "", {required: true, placeholder: "name@gmail.com"});
+    const name = invitationName();
     const manual = field("Вход через", "select", "", {
         required: true, choices: {"": "Выберите сервис", ...Object.fromEntries(data.providers.map(name => [name, name]))}
     });
@@ -77,12 +89,13 @@ function invite(data) {
     resolveProvider();
     const groups = groupsField(data);
     formDialog("Пригласить участника", [
-        grid(mail, provider, groups), groups.preview,
+        grid(mail, provider, name, groups), groups.preview,
         muted("Группы назначаются сразу. Портал также создаст приглашение в организацию Vaultwarden, даже если коллекции не выбраны. Вход через выбранный сервис действует до отзыва приглашения. Отправьте человеку адрес портала."),
         data.delegation && muted("Выберите хотя бы одну из порученных вам групп.")
     ], key => {
         resolveProvider();
         const body = {email: mail.read().trim(), groups: groups.read()};
+        if (name.read().trim()) body.name = name.read().trim();
         if (manual.read()) body.source = manual.read();
         return save(data, "invite", body, key);
     },
@@ -121,18 +134,22 @@ async function reviewRemoval(data, id, page) {
 
 function editPerson(data, id, page) {
     const person = data.people[id], user = account(data, id);
+    const name = !user.uuid && !data.delegation && invitationName(person.name);
     const groups = groupsField(data, person.groups, "membership");
     const details = [person.email, person.source, "ID " + id.slice(0, 8)].filter(Boolean);
     const direct = directRights(user);
     formDialog(user.name || "Приглашение", [
-        muted(details.join(" · ")), groups.el, groups.preview,
+        muted(details.join(" · ")), name && name.el, groups.el, groups.preview,
         direct && muted("Отдельные права Vaultwarden · " + direct),
         (!data.delegation || person.pending_actions.includes("access")) &&
         act(person.enabled ? (user.uuid ? "Приостановить доступ" : "Отозвать приглашение") : "Возобновить доступ",
             () => confirmAccess(data, id, page), "iam-text"),
         !data.delegation && !data.demo && asyncButton("Удалить навсегда…", () => reviewRemoval(data, id, page), "iam-text danger")
-    ], key => save(data, "membership", {id, groups: groups.read()}, key), "Сохранить группы",
-    {after: after(data, page)});
+    ], key => {
+        const body = {id, groups: groups.read()};
+        if (name && name.read().trim() !== (person.name || "")) body.name = name.read().trim();
+        return save(data, "membership", body, key);
+    }, name ? "Сохранить" : "Сохранить группы", {after: after(data, page)});
 }
 
 function confirmAccess(data, id, page) {
@@ -494,7 +511,8 @@ function personRow(data, [id, person], page) {
     if (job && job.phase !== "blocked") {
         manage = badge("Удаление…");
     } else if (!data.delegation || person.pending_actions.includes("membership")) {
-        manage = act("Группы", () => editPerson(data, id, page), "small", "edit");
+        const label = !user.uuid && !data.delegation ? "Имя и группы" : "Группы";
+        manage = act(label, () => editPerson(data, id, page), "small", "edit");
     } else if (person.pending_actions.includes("access")) {
         manage = act("Отозвать", () => confirmAccess(data, id, page), "small iam-text");
     }
@@ -657,7 +675,7 @@ export async function iamPage(tab) {
         services: "Для автоматизации создайте учётку, назначьте группы и выпустите отдельный ключ для каждой интеграции.",
         pending: data.delegation
             ? "Показаны приглашения в порученные вам группы. Доступные действия зависят от назначений."
-            : "Группы назначены при приглашении. До первого входа их можно изменить или отозвать приглашение.",
+            : "Приглашённых уже можно выбирать для задач, документов и выдачи ключей. До регистрации можно изменить имя, группы или отозвать приглашение.",
         collections: "Названия коллекций зашифрованы. Задайте подписи по UUID, затем настройте доступ в разделе «Группы».",
         groups: "В состав группы можно сразу включить участников и приглашённых. Права на коллекции наследуются от группы."
     }[tab];
@@ -685,6 +703,6 @@ export async function iamPage(tab) {
                 h("a", {href:url("guide","access-apps")}, icon("help"), "Как настроить доступ")), list)
             : h("section", {class: "panel iam-panel"},
                 h("div", {class: "panel-head"}, h("h2", {}, name),
-                    tab === "people" && session.me.registries?.roster &&
+                    (tab === "people" || tab === "pending") && session.me.registries?.roster &&
                         h("a", {href:url("roster"), class:"btn small"}, "Состав"), search), hint && muted(hint), list)];
 }

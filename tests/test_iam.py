@@ -406,11 +406,40 @@ class PortalIAM(unittest.TestCase):
 
     def test_recent_pending_removal(self):
         self.removal_fixture(joined=False)
-        self.confirm_removal(self.preview_removal())
+        with patch.object(iam, "managed", return_value=True):
+            rows = self.client.get("/api/v1/forms/roster?edit=true").json()["people"]
+            person = next(r for r in rows if r["email"] == self.address)
+            self.assertTrue(person["invited"])
+            previous = self.preview_removal()
+            response = self.client.post("/api/v1/forms/bio/team/"+person["id"],
+                                        headers={"X-Portal-Actor":self.admin.id},
+                                        json={"revision":0,"values":{"course":"2"}})
+            self.assertEqual(response.status_code, 200, response.text)
+            self.confirm_removal(previous,409)
+        preview = self.preview_removal()
+        self.assertTrue(preview["counts"]["bio"])
+        self.confirm_removal(preview)
         self.sync()
         account_removal.purge_files()
         self.assertNotIn(self.member, self.vw.users)
         self.assertNotIn(self.address, self.auth.policy["expression"])
+        self.edit("invite", email=self.address, groups=[self.group])
+        with patch.object(iam, "managed", return_value=True):
+            rows = self.client.get("/api/v1/forms/roster?edit=true").json()["people"]
+            current = next(r for r in rows if r["email"] == self.address)
+            self.assertNotEqual(current["id"], person["id"])
+            self.assertFalse(current["filled"])
+            with db.transaction() as s:
+                self.assertIsNone(s.one("SELECT 1 FROM pending_bios"))
+
+    def test_pending_removal_detects_linked_work(self):
+        self.removal_fixture(joined=False)
+        with patch.object(iam, "managed", return_value=True):
+            rows = self.client.get("/api/v1/forms/roster?edit=true").json()["people"]
+            key = next(r["id"] for r in rows if r["email"] == self.address)
+        with db.transaction() as s:
+            task = s.put("tasks", {"assignees":[key]}, title="Назначение")
+        self.assertIn(task["id"], str(self.preview_removal()["blockers"]))
 
     def test_mail_profile_and_policy_codes(self):
         import textwrap
@@ -663,6 +692,140 @@ class PortalIAM(unittest.TestCase):
         self.assertEqual(client.post(path+"/grant",json={"rooms":["hall"],"people":[person],
                                                          "starts":listing["today"]}).status_code,403)
 
+    def portal_login(self):
+        issuer = "https://id.example.test/application/o/texgroup/"
+        self.enterContext(patch.dict(os.environ, OIDC_ISSUER=issuer))
+        self.enterContext(patch.object(iam, "managed", return_value=True))
+
+        def directory(url, **kwargs):
+            pk = int(url.rstrip("/").split("/")[-1])
+            user = next(person for person in self.auth.users.values() if person["pk"] == pk)
+            return httpx.Response(200, json=dict(user, groups_obj=[]), request=httpx.Request("GET",url))
+
+        def login(user, *, waiting=False):
+            with db.transaction() as s:
+                key = identity.upsert(s,issuer,user["uuid"],str(user["pk"]),user["name"],[])["id"]
+                if waiting:
+                    identity.fresh_person(s, key, True, allow_pending=True)
+                token = identity.session(s, key)
+            client = self.enterContext(TestClient(app, headers={"origin":"http://testserver","X-Portal-Actor":key}))
+            client.cookies.set("portal_session", token)
+            if not waiting:
+                self.assertEqual(client.get("/api/v1/me").status_code, 200)
+            return client, key
+
+        self.enterContext(patch.object(identity.httpx, "get", side_effect=directory))
+        return login
+
+    def test_invitation_before_role_assignment(self):
+        self.start()
+        self.edit("group", id=self.group, name="Команда", roles=["tg-chief","tg-team","tg-verified"], collections=[])
+        self.sync()
+        login = self.portal_login()
+        chief, _ = login(self.auth.users[self.ak])
+        email = "invited@gmail.com"
+        policy = self.edit("invite", email=email, groups=[])
+        member = p.lookup(policy["people"], email)
+        self.sync()
+        base = "/api/v1/"
+        def candidate():
+            return next(row for row in chief.get(base+"people").json() if email in row["name"])
+
+        key = candidate()["id"]
+        self.assertIn("нужна роль", candidate()["name"])
+        self.assertFalse(chief.get(base+"room-keys").json()["people"][key]["signer"])
+        self.assertIn(key, [p["id"] for p in chief.get(base+"forms").json()["people"]])
+        task = chief.post(base+"commands/task.save", json={"title":"Подготовка", "assignees":[key]}).json()["id"]
+        self.edit("membership", id=member, groups=[], name="Имя для списка")
+        self.assertIn("Имя для списка", candidate()["name"])
+        self.assertEqual(candidate()["id"], key)
+        self.sync()
+        user = self.auth.users[self.auth.register(email)]
+        self.sync()
+        visitor, account = login(user)
+        self.assertNotEqual(visitor.get(base+"tasks/"+task).status_code, 200)
+        self.assertEqual(visitor.get(base+"forms").status_code, 403)
+        with self.assertRaises(db.Problem):
+            self.edit("membership", id=member, groups=[], name="Другое имя")
+        self.edit("membership", id=member, groups=[self.group])
+        self.sync()
+        self.assertEqual(visitor.get(base+"tasks/"+task).json()["assignees"], [account])
+
+    def test_invitation_assignments_survive_waiting_session_and_registration(self):
+        self.start()
+        self.edit("group", id=self.group, name="Команда", roles=["tg-team","tg-chief","tg-verified"], collections=[])
+        self.sync()
+        login = self.portal_login()
+        chief, chief_id = login(self.auth.users[self.ak])
+        base = "/api/v1/"
+        def post(path, body, status=200):
+            reply = chief.post(base+path, json=body)
+            self.assertEqual(reply.status_code, status, reply.text)
+            return reply.json()
+
+        email = "new.person@gmail.com"
+        policy = self.edit("invite", email=email, groups=[self.group], name="Ирина Петрова")
+        member = p.lookup(policy["people"], email)
+        listing = chief.get(base+"forms/roster?edit=true").json()["people"]
+        row = next(r for r in listing if r["email"] == email)
+        key = row["id"]
+        self.assertEqual(row["fio"], "Ирина Петрова")
+        self.assertTrue(row["invited"])
+        for path in ("people", "people/owners", "people/readers"):
+            self.assertIn(key, {r["id"] for r in chief.get(base+path).json()})
+        bio = {"fio":"Петрова Ирина Николаевна","course":"1"}
+        post("forms/bio/team/"+key, {"revision":0, "values":bio})
+        room = chief.get(base+"room-keys").json()
+        self.assertTrue(room["people"][key]["signer"])
+        grant = {"people":[key],"rooms":["hall"],"starts":room["today"]}
+        ids = post("room-keys/grant", grant)["created"]
+        selection = {"grants":ids,"day":room["today"],"recipient":"Вахта","signer":key}
+        preview = post("room-keys/preview", selection)
+        self.assertIn(bio["fio"], str(preview))
+        self.assertNotIn(email, str(preview))
+        with db.transaction() as s:
+            s.run("INSERT INTO personal_vaults VALUES(?,1,'public','{}')", (chief_id,))
+        sheet = post("room-keys/document", dict(selection,stamp=preview["stamp"],nonce="test-keys"))["id"]
+        task = post("commands/task.save", {"title":"Проверка", "assignees":[key]})["id"]
+        req = post("commands/request.create", {"title":"Репетиция","readers":[key]})["id"]
+        item = post("commands/equipment.save", {"title":"Камера","room":"hall","category":"personal","owner_id":key})["id"]
+        template = post("forms/outline", {"title":"Заявка","body":"Имя {{ person.fio }}"})["id"]
+        doc = dict(template=template, people=[key], title="Подтверждение", send=True)
+        draft = post("forms/drafts", doc)["id"]
+        before = chief.get(base+"forms/drafts/"+draft).json()
+        self.assertEqual(before["decisions"][0]["decision"], "invited")
+        post("forms/issue/"+draft, {}, 409)
+        self.assertTrue(all(d["total"] == 1 for d in chief.get(base+"forms").json()["mine"]))
+        self.edit("access", id=member, enabled=False)
+        self.assertNotIn(key, chief.get(base+"room-keys").json()["people"])
+        post("commands/task.save", {"title":"Ещё", "assignees":[key]}, 422)
+        post("room-keys/grant", grant, 422)
+        post("forms/drafts", doc, 422)
+        self.edit("access", id=member, enabled=True)
+        self.sync()
+        user = self.auth.users[self.auth.register(email)]
+        owner, account = login(user, waiting=True)
+        with db.transaction() as s:
+            self.assertFalse(s.one("SELECT 1 FROM word_consents WHERE account=?", (account,)))
+        self.sync()
+        self.assertEqual(owner.get(base+"forms/bio").json()["values"], bio)
+        self.assertEqual(owner.get(base+"tasks/"+task).json()["assignees"], [account])
+        equipment = owner.get(base+"equipment/"+item).json()
+        self.assertTrue(equipment["my_equipment"])
+        self.assertEqual(equipment["owner_name"], user["name"])
+        with db.transaction() as s:
+            self.assertEqual(s.get(req)["readers"], [account])
+            self.assertFalse(s.one("SELECT 1 FROM word_pending WHERE ref=?", (key,)))
+        self.assertEqual(post("room-keys/grant",grant)["created"], [])
+        self.assertEqual(post("room-keys/preview",selection), preview)
+        self.assertEqual(owner.get(base+"forms/inbox/"+sheet).status_code, 200)
+        review = owner.get(base+"forms/inbox/"+draft).json()
+        self.assertEqual(review["binding"], before["binding"])
+        decision = {"binding":review["binding"], "choice":"approve", "bio_revision":1}
+        self.assertEqual(owner.post(base+"forms/inbox/"+draft, json=decision).status_code, 200)
+        self.assertEqual(post("forms/issue/"+draft, {})["rows"], [{"account":account,"values":{"fio":bio["fio"]}}])
+        self.assertEqual(post("commands/task.save", {"title":"Старая форма","assignees":[key, account]})["assignees"], [account])
+
     def test_key_directory_includes_active_iam_people_before_first_portal_login(self):
         self.start()
         self.edit("group", id=self.group, name="Команда", roles=["tg-team","tg-chief","tg-verified"], collections=[])
@@ -674,32 +837,15 @@ class PortalIAM(unittest.TestCase):
         for index, user in enumerate(users):
             user["name"] = f"Участник {index}"
         self.sync()
-        issuer = "https://id.example.test/application/o/texgroup/"
-        self.enterContext(patch.dict(os.environ, OIDC_ISSUER=issuer))
-        self.enterContext(patch.object(iam, "managed", return_value=True))
-
-        def directory(url, **kwargs):
-            pk = int(url.rstrip("/").split("/")[-1])
-            user = next(person for person in self.auth.users.values() if person["pk"] == pk)
-            return httpx.Response(200, json=dict(user, groups_obj=[]), request=httpx.Request("GET",url))
-
-        def login(user):
-            with db.transaction() as s:
-                key = identity.upsert(s,issuer,user["uuid"],str(user["pk"]),user["name"],[])["id"]
-                token = identity.session(s, key)
-            client = self.enterContext(TestClient(app, headers={"origin":"http://testserver","X-Portal-Actor":key}))
-            client.cookies.set("portal_session", token)
-            self.assertEqual(client.get("/api/v1/me").status_code, 200)
-            return client, key
-
-        self.enterContext(patch.object(identity.httpx, "get", side_effect=directory))
+        login = self.portal_login()
         chief, _ = login(self.auth.users[self.ak])
         for user in users[:2]:
             login(user)
         path = "/api/v1/room-keys"
         data = chief.get(path).json()
-        self.assertCountEqual([v["name"] for v in data["people"].values()], ["Example"]+[u["name"] for u in users])
-        self.assertNotIn("@", str(data["people"]))
+        registered = [v["name"] for v in data["people"].values() if "приглашение" not in v["label"]]
+        self.assertCountEqual(registered, ["Example"]+[u["name"] for u in users])
+        self.assertTrue(any("wait@vk.com" in v["label"] for v in data["people"].values()))
         self.assertNotIn(self.pending, data["people"])
         with db.transaction() as s:
             self.assertEqual(len(s.rows("SELECT id FROM principals")), 3)
@@ -710,7 +856,8 @@ class PortalIAM(unittest.TestCase):
         def roster():
             return {row["email"]:row for row in chief.get("/api/v1/forms/roster").json()["people"]}
         before_login = roster()
-        self.assertEqual(len(before_login), 6)
+        self.assertEqual(len(before_login), 7)
+        self.assertTrue(before_login["wait@vk.com"]["invited"])
         self.assertEqual(before_login[emails[-1]]["fio"], users[-1]["name"])
         self.assertEqual(before_login[emails[-1]]["rooms"], [chief.get("/api/v1/rooms/hall").json()["title"]])
         sheet = dict(grants=ids,day=data["today"],recipient="Вахта")
@@ -733,7 +880,7 @@ class PortalIAM(unittest.TestCase):
         with db.transaction() as s:
             self.assertIsNone(s.one("SELECT 1 FROM pending_bios"))
         listing = chief.get(path).json()
-        self.assertEqual(len(listing["people"]),6)
+        self.assertEqual(len(listing["people"]),7)
         self.assertEqual(listing["grants"][0]["person"],key)
         self.assertEqual(chief.post(path+"/grant",json=dict(body,people=[key])).json()["created"],[])
         self.assertEqual(chief.post(path+"/grant",json=body).json()["created"],[])

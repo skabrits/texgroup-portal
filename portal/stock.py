@@ -3,7 +3,7 @@ import unicodedata
 from datetime import datetime, timedelta
 
 from .access import can_read, from_row, readable
-from . import identity, links, transfers
+from . import identity, links, participants, transfers
 from .config import cfg
 from .db import Problem, require, now, uid, unpack
 from .fields import display, expect, interval, name, number, short, urls
@@ -45,7 +45,7 @@ def withdraw_automatic(s, actor, item):
 def auto_enabled(item):
     """A missing choice inherits the default. A stored null is an explicit stop."""
     owner = item.get("owner_id")
-    if not owner or item.get("source") or cfg().categories[item["category"]].approval != "owner":
+    if not owner or owner.startswith("iam-") or item.get("source") or cfg().categories[item["category"]].approval != "owner":
         return False
     return "auto_approval" not in item or (item["auto_approval"] or {}).get("owner") == owner
 
@@ -135,10 +135,10 @@ def item_save(s,a,p):
         owner_id = v.get("owner_id", "")
         require(isinstance(owner_id, str), "Выберите владельца оборудования")
         if owner_id:
-            owner = s.one("""SELECT name FROM principals WHERE id=? AND active=1
-                             AND account_type IN ('internal','external')""", (owner_id,))
-            require(owner, "Выберите действующую учётную запись владельца")
-            values["owner_name"] = owner["name"]
+            owner = participants.by_reference(participants.directory(s)).get(owner_id)
+            require(owner, "Выберите действующего участника или приглашение владельца")
+            owner_id = owner.id
+            values["owner_name"] = owner.name
         values["owner_id"] = owner_id
     else:
         values["owner_type"] = nonpersonal_owner(row, p, category)

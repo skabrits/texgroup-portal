@@ -47,6 +47,35 @@ class Store:
     def __init__(self, conn, pg):
         self.conn, self.pg = conn, pg
         self.batch, self.dirty = uid(), False
+        self.participant_accounts = None
+
+    def registered_participant(self, ident):
+        if not isinstance(ident, str) or not ident.startswith("iam-"):
+            return None
+        if self.participant_accounts is None:
+            rows = self.rows("""SELECT a.ref,a.account,p.name FROM participant_accounts a
+                                JOIN principals p ON p.id=a.account""")
+            self.participant_accounts = {row["ref"]:row for row in rows}
+        return self.participant_accounts.get(ident)
+
+    def participant_id(self, ident):
+        person = self.registered_participant(ident)
+        return person["account"] if person else ident
+
+    def record(self, row):
+        # Resolve structured references, never rewrite history, arbitrary text or signed payloads.
+        item = unpack(row)
+        if item["kind"] == "equipment" and item.get("owner_id"):
+            owner = self.registered_participant(item["owner_id"])
+            if owner:
+                item["owner_id"] = owner["account"]
+                item["owner_name"] = owner["name"] or item.get("owner_name", "")
+        if item["kind"] in ("tasks", "documents", "requests", "series"):
+            data = item.get("pattern", {}) if item["kind"] == "series" else item
+            for field in ("assignees", "readers"):
+                if isinstance(data.get(field), list):
+                    data[field] = [self.participant_id(key) for key in data[field]]
+        return item
 
     def run(self, query, args=()):
         return self.conn.execute(query.replace("?", "%s") if self.pg else query, args)
@@ -64,7 +93,7 @@ class Store:
             if required:
                 raise Problem(404, "Запись не найдена")
             return None
-        return unpack(row)
+        return self.record(row)
 
     def all(self, kind, project=None):
         query = "SELECT * FROM records WHERE kind=?"
@@ -72,7 +101,7 @@ class Store:
         if project is not None:
             query += " AND project=?"
             args.append(project)
-        return [unpack(r) for r in self.rows(query + " ORDER BY updated DESC,id", args)]
+        return [self.record(r) for r in self.rows(query + " ORDER BY updated DESC,id", args)]
 
     def put(self, kind, data, *, owner="", project="", directions=(), title="", status="active", source="", key=None):
         key = key or uid()

@@ -76,6 +76,29 @@ def member_ref(issuer, installation, key, uuid, pk):
     return "iam-" + digest(pack([issuer, installation, key, uuid, str(pk)]))
 
 
+def participant_ref(issuer, installation, key, uuid, pk, binding):
+    """Keep the original invitation reference only for the identity that accepted it."""
+    if binding:
+        require(binding["iam_uuid"] == uuid and binding["auth_pk"] == str(pk),
+                "Изменилась привязка приглашения. Проверьте сверку IAM.", 409)
+    if binding or not uuid:
+        return member_ref(issuer, installation, key, "", "")
+    return member_ref(issuer, installation, key, uuid, pk)
+
+
+def pin_invitations(s, state, observed):
+    """Record the first verified pairing in the same transaction as publication."""
+    # iam-update can be installed independently, before the portal migration.
+    if not s.one("SELECT 1 FROM schema_migrations WHERE name='023_invited_participants.sql'"):
+        return
+    for key, person in observed["people"].items():
+        if not person.get("uuid") or state["observed"]["people"].get(key, {}).get("uuid"):
+            continue
+        s.run("""INSERT INTO iam_invite_bindings(installation,member,iam_uuid,auth_pk)
+                 VALUES(?,?,?,?) ON CONFLICT(installation,member) DO NOTHING""",
+              (state["installation"], key, person["uuid"], str(person["pk"])))
+
+
 def bootstrap():
     return os.getenv("IAM_ADMIN_UUID", "").strip().lower()
 
@@ -335,6 +358,13 @@ def name_field(data):
     return value.strip()
 
 
+def invitation_name(data):
+    label = name_field(data)
+    require("@" not in label and not any(mark in label for mark in "⟦⟧"),
+            "В имени для списков укажите имя человека без адреса почты")
+    return label
+
+
 def group_plan(state, entries, applications):
     """Validate explicit names and role assignments against the live IAM catalog."""
     require(state, "Сначала завершите настройку IAM.", 503)
@@ -374,8 +404,8 @@ def group_plan(state, entries, applications):
 
 COMMAND_FIELDS = {
     "group": {"id", "name", "roles", "people", "collections", "operations", "resources", "delegation"},
-    "alias": {"id", "name"}, "invite": {"email", "source", "groups"},
-    "membership": {"id", "groups"}, "access": {"id", "enabled"},
+    "alias": {"id", "name"}, "invite": {"email", "source", "groups", "name"},
+    "membership": {"id", "groups", "name"}, "access": {"id", "enabled"},
 }
 
 
@@ -453,11 +483,20 @@ def change(policy, observed, action, data, *, applications=None, roles_only=Fals
         key = str(uuid.uuid4())
         people[key] = {"email": email, "source": source, "enabled": True,
                        "groups": selection(data.get("groups"), groups)}
+        if data.get("name", "") != "":
+            people[key]["name"] = invitation_name(data)
         return "Приглашение · " + source
     require(key in people, "Участник не найден")
     if action == "membership":
+        if "name" in data:
+            require(not observed["people"].get(key, {}).get("uuid"), "Участник уже зарегистрирован", 409)
+            if data["name"] == "":
+                people[key].pop("name", None)
+            else:
+                people[key]["name"] = invitation_name(data)
         people[key]["groups"] = selection(data.get("groups"), groups)
-        return "Состав групп · " + key[:8]
+        label = "Приглашение" if "name" in data else "Состав групп"
+        return label + " · " + key[:8]
     require(action == "access" and type(data.get("enabled")) is bool, "Неизвестная команда")
     account = observed["people"].get(key, {})
     require(not bootstrap() or account.get("uuid") != bootstrap(), "Выбран администратор установки", 403)
@@ -481,6 +520,7 @@ def submit(s, actor, action, data, revision, key):
     require(state and revision == state["revision"], "Список изменился. Обновите страницу.", 409)
     if not admin:
         check_delegated(state, scopes, action, data)
+        require(action != "membership" or "name" not in data, "Редактировать имя может администратор доступа", 403)
     policy = copy.deepcopy(state["desired"])
     applications = registry.catalog(s)
     if action == "groups.create":
@@ -506,6 +546,8 @@ def submit(s, actor, action, data, revision, key):
             grants = human_grants({"desired":policy, "published":policy}, person["groups"])
             s.run("UPDATE principals SET groups_json=?, active=? WHERE id=? AND issuer='local-demo'",
                   (pack(sorted(grants | {MEMBER})), int(person["enabled"]), ident))
+    if action in ("invite", "membership") and "name" in data:
+        data = {k:v for k,v in data.items() if k != "name"}
     event(s, actor.id, action, label, revision, data, key, fingerprint)
     s.audit(actor.id, "iam." + action, key, {"revision": revision})
     # Cached portal permissions must be rechecked on the next request.

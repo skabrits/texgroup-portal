@@ -52,17 +52,24 @@ def inspect_data(s, target):
     """Collect counts and a revision fingerprint without exposing file names, Bio or signature."""
     blocked = []
     report = dict(files=0, folders=0, versions=0, bytes=0, bio=False, signature=False, tokens=0)
-    if target["uuid"]:
+    ref = target.get("participant_ref")
+    if ref:
+        for table, column, label in (("records", "data_json", "Записи портала"),
+                                     ("history", "data_json", "История записей"),
+                                     ("word_drafts", "body", "Документы")):
+            related(blocked, label, s.rows(f"SELECT id AS ref FROM {table} WHERE {column} LIKE ?", ("%"+ref+"%",)))
+    elif target["uuid"]:
         ref = iam.member_ref(target["issuer"], target["installation"], target["key"], target["uuid"], target["pk"])
+    if ref:
         related(blocked, "Ключи помещений", s.rows("SELECT id AS ref FROM room_key_grants WHERE iam_ref=?", (ref,)))
     local = local_account(s, target)
     require((local and local["id"]) == target["local"], "Изменилась привязка профиля.", 409)
+    pending = None
+    if target.get("bio_ref"):
+        pending = s.one("SELECT revision FROM pending_bios WHERE account=?", (target["bio_ref"],))
+        report["bio"] = bool(pending)
     if not local:
-        if target.get("bio_ref"):
-            bio = s.one("SELECT revision FROM pending_bios WHERE account=?", (target["bio_ref"],))
-            report["bio"] = bool(bio)
-            return blocked, report, digest(pack(bio)), []
-        return blocked, report, "", []
+        return blocked, report, digest(pack(pending)) if target.get("bio_ref") else "", []
     user = local["id"]
     references = [
         ("Записи портала", "records", "kind || ' · ' || id", "owner=? OR data_json LIKE ?"),
@@ -115,8 +122,11 @@ def inspect_data(s, target):
     tokens = [row["id"] for row in s.rows("SELECT id FROM tokens WHERE owner=? ORDER BY id", (user,))]
     files = sum(e["kind"] == "file" for e in entries)
     report.update(files=files, folders=len(entries)-files, versions=len(versions),
-                  bytes=sum(v["bytes"] for v in versions), bio=bool(bio), signature=bool(vault), tokens=len(tokens))
-    return blocked, report, digest(pack([entries, versions, bio, vault, tokens, local["telegram_id"]])), blobs
+                  bytes=sum(v["bytes"] for v in versions), bio=bool(bio or pending), signature=bool(vault), tokens=len(tokens))
+    mark = [entries, versions, bio, vault, tokens, local["telegram_id"]]
+    if pending:
+        mark.append(pending)
+    return blocked, report, digest(pack(mark)), blobs
 
 
 def preview(s, actor, key, issuer):
@@ -134,8 +144,10 @@ def preview(s, actor, key, issuer):
     target = dict(installation=state["installation"], key=key, uuid=ak, pk=account["pk"], mid=account["mid"],
                   issuer=issuer, joined=stamp, person={**person, "enabled": False})
     target["local"] = (local_account(s, target) or {}).get("id")
-    if ak and not target["local"]:
-        target["bio_ref"] = iam.member_ref(issuer, state["installation"], key, ak, account["pk"])
+    binding = s.one("SELECT * FROM iam_invite_bindings WHERE installation=? AND member=?", (state["installation"], key))
+    ref = iam.participant_ref(issuer, state["installation"], key, ak, account["pk"], binding)
+    target["participant_ref"] = ref
+    target["bio_ref"] = ref
     blocked, counts, mark, _ = inspect_data(s, target)
     if not stamp:
         blocked.append("Отсутствует подтверждённая дата создания.")
@@ -198,6 +210,10 @@ def verify(s, state, target):
 
 def finish(s, state, target, blobs, job):
     key, user = target["key"], target["local"]
+    if target.get("participant_ref"):
+        s.run("DELETE FROM iam_invite_bindings WHERE installation=? AND member=?", (target["installation"], key))
+        if user:
+            s.run("DELETE FROM participant_accounts WHERE account=?", (user,))
     if target.get("bio_ref"):
         s.run("DELETE FROM pending_bios WHERE account=?", (target["bio_ref"],))
     if user:
@@ -219,6 +235,7 @@ def finish(s, state, target, blobs, job):
         detail = json.loads(row["detail"])
         if str(detail.get("email", "")).strip().casefold() == target["person"]["email"].casefold():
             detail.pop("email")
+            detail.pop("name", None)
             s.run("UPDATE iam_events SET detail=? WHERE id=?", (pack(detail), row["id"]))
     s.run("UPDATE iam_removals SET phase='files',target=?,error='' WHERE person=?", (pack(blobs), key))
     iam.event(s, job["actor"], "removal.accounts", "Связки IAM и профиль удалены", revision, {"id": key})

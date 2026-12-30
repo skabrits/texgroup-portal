@@ -11,7 +11,7 @@ export function openSuggestion(result) {
 }
 const root="/api/v1/forms";
 const labels={year:"Год",recipient:"Адресат",rooms:"Помещения",greeting:"Обращение",address:"Адрес",deputy:"Инициалы и фамилия",title:"Название",qty:"Количество",inventory:"Инвентарный номер",route:"Откуда и куда",date:"Дата"};
-const phases={cancelled:"Запрос отозван",draft:"Черновик",waiting:"На согласовании",issued:"Выдан",pending:"Ожидает решения",approve:"Подтверждено",decline:"Отклонено",withdraw:"Отозвано"};
+const phases={cancelled:"Запрос отозван",draft:"Черновик",waiting:"На согласовании",issued:"Выдан",pending:"Ожидает решения",invited:"Ожидает первого входа",approve:"Подтверждено",decline:"Отклонено",withdraw:"Отозвано"};
 const input=(value="",attrs={})=>h("input",{type:"text",value,maxLength:500,...attrs});
 const password=()=>input("",{type:"password",autocomplete:"off",maxLength:256});
 const field=(text,control)=>h("label",{class:"wf-field"},text,control);

@@ -1,6 +1,6 @@
 from datetime import date
 from decimal import Decimal, InvalidOperation
-from . import stock, links
+from . import stock, links, participants
 from .access import readable, from_row
 from .workspace import task_access
 from .config import cfg
@@ -24,8 +24,7 @@ def task(s,a,op,p):
             x.get("task")==row["id"] for kind in ("bookings","purchases") for x in s.all(kind)),
             "Нельзя сменить проект задачи со связанными записями",409)
     for ident in v.get("equipment",[]): readable(s,a,ident,"equipment")
-    for ident in v.get("assignees",[]):
-        require(s.one("SELECT id FROM principals WHERE id=?",(ident,)),"Исполнитель не найден")
+    assignees = participants.select_ids(s, v.get("assignees", []), previous=row.get("assignees", []))
     status=v.get("status","todo")
     require(status in {"todo","doing","done","blocked"},"Неизвестный статус задачи")
     priority=v.get("priority","normal")
@@ -44,7 +43,7 @@ def task(s,a,op,p):
             clean.append({"text":name(item.get("text",item.get("title")),"Пункт",500),"done":bool(item.get("done"))})
         lists[key]=clean
     values=dict(visibility=visibility, visibility_groups=groups,
-        description=short(v.get("description","")),equipment=v.get("equipment",[]),assignees=v.get("assignees",[]),
+        description=short(v.get("description","")),equipment=v.get("equipment",[]),assignees=assignees,
         priority=priority,start=start,end=end,links=urls(v.get("links",[])),comments=row.get("comments",[]),**lists)
     meta=dict(title=name(v.get("title")),project=project,directions=dirs,status=status)
     if row:

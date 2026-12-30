@@ -41,7 +41,10 @@ class PrivateDocuments(PortalFixture):
         self.post("bio", {"values":values, "revision":0}, "rookie")
         with patch.dict(os.environ, BAMBUDDY_URL="https://bb.example.org", FUSION_URL=""):
             entries = self.get("chief", "forms/roster")["people"]
-        self.assertNotIn("pending1@example.org", str(entries))
+        invited, = [v for v in entries if v["email"] == "pending1@example.org"]
+        self.assertTrue(invited["invited"])
+        self.assertEqual(invited["groups"], ["Звуковая группа"])
+        self.assertEqual(invited["applications"], [])
         entry, = [v for v in entries if v["email"] == "rookie@example.org"]
         self.assertEqual(entry, dict(fio="Иван Иванов", phone="123-45", course="2, магистратура",
             direction="Физика", workplace="Техгруппа", groups=["Звуковая группа"], email="rookie@example.org",

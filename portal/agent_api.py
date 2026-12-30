@@ -25,13 +25,15 @@ SENSITIVE = re.compile(r"password|passphrase|secret|cookie|bearer|token|authoriz
 IAM_DATA = {
     "group": "id при изменении, name, roles[], people[], collections[], operations[], resources[], delegation",
     "groups.create": "entries: массив {name, roles: массив кодов}. До 15 групп. Коды и имена в GET /iam.",
-    "membership": "id участника, groups: полный список id групп",
+    "membership": "id участника, groups: полный список id групп. До регистрации администратор может изменить name.",
     "access": "id участника, enabled: boolean",
-    "invite": "email, groups: массив id, source при необходимости",
+    "invite": "email, groups: массив id, source при необходимости, name: необязательное имя в списках",
     "alias": "id, name",
     "service.save": "name, groups[], enabled, при изменении id и version",
 }
 HINTS = {
+    "/people": "Исполнители, включая приглашённых. Бери id непосредственно из списка.",
+    "/people/{purpose}": "Допущенные к заявке (readers) или владельцы оборудования (owners), включая приглашённых.",
     "/task-directions": "name, groups: массив id групп. Для правки добавь id и version.",
     "/drive/change": "action: folder(name,parent), rename(id,version,name), move(id,version,parent), "
                      "trash или restore(id,version), revert(id,version,revision), share(id,version,readers[],editors[]).",

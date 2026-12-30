@@ -26,7 +26,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import UUID
 
-VERSION = "1.37.0"
+VERSION = "1.38.0"
 BASE = Path("/home/texgroup")
 ROOT = BASE / "texgroup-portal"
 VAULT = BASE / "vault"
@@ -46,7 +46,7 @@ OLD = "vault-vw-iam-autosync"
 PORTAL = "skabrits/texgroup-portal:" + VERSION
 IMAGES = {
     "PORTAL_IMAGE": PORTAL,
-    "IAM_IMAGE": "skabrits/texgroup-iam:1.8.5",
+    "IAM_IMAGE": "skabrits/texgroup-iam:1.8.6",
     "POSTGRES_IMAGE": "skabrits/texgroup-postgres:16-1.2.0",
     "RUNNER_IMAGE": "skabrits/texgroup-runner:1.9.1",
     "ADAPTER_IMAGE": "skabrits/texgroup-adapter:1.2.0",
@@ -189,6 +189,12 @@ PRIOR_126 = {
     "compose.yaml": "e8b56748c4ec847429737bb7e622ca7b3ebe22384ebe264c5dc3255fc7772bf6",
     "compose.telegram.yaml": "7d0bf2eb806313689f5ee07b238a98d3364cb3c9702aa91ded1efb24b8412141",
     ".env.example": "d46ebf0d1f10dadee639dbd1f1a6062777d0feba0fbb8b5ccc80fffd2aef1a58"
+}
+PRIOR_137 = {
+    ".env.example": "db389902ad114d850aec3d666e30bd56e4c9bc87789a94a18b9ea21aa47807b1",
+    "compose.yaml": "f7086fe9d369a5ce780e9d3461d89178d0d1abb5910e596a0bb7ad06e258d36b",
+    "compose.telegram.yaml": "0436788d3aa75c6d3991cd84033ef9b9254a1c744b1254e4e8a9641787f8e792",
+    "compose.iam.yaml": "7a558014d46099c99c946850c2555e1a68dd2e8fd0a10694431c0c67ffa21780",
 }
 PRIOR_136 = {
     ".env.example": "254cc20e844c50eed76fc38abc03c889d7d5fd18232cfd0d1064070f9610031a",
@@ -1236,7 +1242,7 @@ print(json.dumps(data))
             previous = hashlib.sha256(path.read_text().encode()).hexdigest()
             if previous in (IAM_181_TEMPLATES.get(name), PRIOR_129.get(name), PRIOR_130.get(name),
                             PRIOR_131.get(name), PRIOR_133.get(name), PRIOR_134.get(name), PRIOR_135.get(name),
-                            PRIOR_136.get(name)):
+                            PRIOR_136.get(name), PRIOR_137.get(name)):
                 continue
             need(
                 previous in (PREVIOUS.get(name), PRIOR_171.get(name), PRIOR_172.get(name), PRIOR_180.get(name), PRIOR_110.get(name), PRIOR_111.get(name), PRIOR_112.get(name), PRIOR_113.get(name), PRIOR_114.get(name), PRIOR_115.get(name), PRIOR_116.get(name), PRIOR_117.get(name), PRIOR_118.get(name), PRIOR_1181.get(name), PRIOR_119.get(name), PRIOR_120.get(name), PRIOR_1201.get(name), PRIOR_121.get(name), PRIOR_122.get(name), PRIOR_124.get(name), PRIOR_1241.get(name), PRIOR_1242.get(name), PRIOR_1243.get(name), PRIOR_1244.get(name), PRIOR_125.get(name), PRIOR_126.get(name)),
@@ -1335,14 +1341,16 @@ def config_for(pack, network, runner):
                     default.replace(VERSION, "1.34.0"),
                     default.replace(VERSION, "1.35.0"),
                     default.replace(VERSION, "1.36.0"),
-                    default.replace("texgroup-iam:1.8.5", "texgroup-iam:1.8.4"),
-                    default.replace("texgroup-iam:1.8.5", "texgroup-iam:1.8.3"),
-                    default.replace("texgroup-iam:1.8.5", "texgroup-iam:1.8.2"),
-                    default.replace("texgroup-iam:1.8.5", "texgroup-iam:1.8.1"),
-                    default.replace("texgroup-iam:1.8.5", "texgroup-iam:1.8.0"),
-                    default.replace("texgroup-iam:1.8.5", "texgroup-iam:1.7.2"),
-                    default.replace("texgroup-iam:1.8.5", "texgroup-iam:1.7.1"),
-                    default.replace("texgroup-iam:1.8.5", "texgroup-iam:1.7.0"),
+                    default.replace(VERSION, "1.37.0"),
+                    default.replace("texgroup-iam:1.8.6", "texgroup-iam:1.8.5"),
+                    default.replace("texgroup-iam:1.8.6", "texgroup-iam:1.8.4"),
+                    default.replace("texgroup-iam:1.8.6", "texgroup-iam:1.8.3"),
+                    default.replace("texgroup-iam:1.8.6", "texgroup-iam:1.8.2"),
+                    default.replace("texgroup-iam:1.8.6", "texgroup-iam:1.8.1"),
+                    default.replace("texgroup-iam:1.8.6", "texgroup-iam:1.8.0"),
+                    default.replace("texgroup-iam:1.8.6", "texgroup-iam:1.7.2"),
+                    default.replace("texgroup-iam:1.8.6", "texgroup-iam:1.7.1"),
+                    default.replace("texgroup-iam:1.8.6", "texgroup-iam:1.7.0"),
                     default.replace(VERSION, "1.24.3"),
                     default.replace("runner:1.9.1", "runner:1.9.0"),
                     default.replace("runner:1.9.1", "runner:1.8.0"),

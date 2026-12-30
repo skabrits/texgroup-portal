@@ -6,7 +6,7 @@ import json
 from . import iam, identity
 from .access import Actor, from_row
 from .config import demo
-from .db import pack
+from .db import now, pack, require
 
 
 @dataclass(frozen=True)
@@ -15,6 +15,11 @@ class Participant:
     actor: Actor | None
     iam_ref: str | None = None
     member_id: str | None = None
+    invited: bool = False
+    email: str = ""
+    planned_groups: frozenset = frozenset()
+    named: bool = True
+    invitation_name: str | None = None
 
     @property
     def account(self):
@@ -24,62 +29,98 @@ class Participant:
     def id(self):
         return self.account or self.iam_ref
 
+    @property
+    def eligibility(self):
+        # Only for filtering pickers. An invitation cannot act as a logged-in user.
+        return self.actor or Actor(self.id, self.name, set(self.planned_groups), channel="planned")
+
 
 def directory(s, *, state=None):
-    """Active people for administrative pickers, including those without a portal login."""
-    if not iam.managed():
-        people = {}
-        issuer = "local-demo" if demo() else identity.issuer()
-        for row in s.rows("SELECT * FROM principals WHERE active=1 ORDER BY name,id"):
+    """Include enabled invitations immediately, independently of the OAuth login cycle."""
+    managed = iam.managed()
+    issuer = identity.issuer() if managed or not demo() else "local-demo"
+    people = {}
+    local = s.rows("SELECT * FROM principals WHERE issuer=?", (issuer,))
+    if not managed:
+        for row in local:
             person = from_row(row)
-            if person.human and row["issuer"] == issuer:
+            if person.human and row["active"]:
                 people[person.id] = Participant(person.name, person)
-        return people
-
+        if not demo():
+            return people
+        iam.demo_state(s)
     if state is None:
         state = iam.load(s)
-    if not state:
-        return {}
-    issuer = identity.issuer()
-    local = s.rows("SELECT * FROM principals WHERE issuer=?", (issuer,))
+    if not state or (not managed and state["installation"] != "demo"):
+        return people
+    bindings = {r["member"]: r for r in s.rows("SELECT * FROM iam_invite_bindings WHERE installation=?",
+                                               (state["installation"],))}
     by_uuid = {row["iam_uuid"]: row for row in local if row["iam_uuid"]}
     by_pk = {row["auth_pk"]: row for row in local if row["iam_uuid"]}
-    people = {}
-    for key, account in state["observed"]["people"].items():
-        want = state["desired"]["people"].get(key)
+    for key, want in state["desired"]["people"].items():
+        if not want["enabled"]:
+            continue
+        account = state["observed"]["people"].get(key, {})
         done = state["published"]["people"].get(key)
-        if not (want and done and want["enabled"] and done["enabled"] and want["email"] == done["email"]):
+        if done and done["email"] != want["email"]:
             continue
         uuid, pk = account.get("uuid"), account.get("pk")
-        if not uuid or not pk or not account.get("active") or account.get("type", "internal") not in {"internal", "external"}:
+        binding = bindings.get(key)
+        if binding and (binding["iam_uuid"] != uuid or binding["auth_pk"] != str(pk)):
+            continue
+        ref = iam.participant_ref(issuer, state["installation"], key, uuid, pk, binding)
+        if not uuid:
+            if pk or key in people:
+                continue
+            name = want.get("name", "")
+            planned = {"desired":state["desired"], "published":state["desired"]}
+            groups = frozenset(iam.human_grants(planned, want["groups"]))
+            people[ref] = Participant(name or "Приглашённый " + ref[-6:], None, ref, key, invited=True,
+                                      email=want["email"], planned_groups=groups, named=bool(name),
+                                      invitation_name=name)
+            continue
+        if not managed or not done or not done["enabled"] or not pk or not account.get("active"):
+            continue
+        if account.get("type", "internal") not in {"internal", "external"}:
             continue
         # IAM checks human account type when it pairs and publishes the directory.
         # A reused PK or a different UUID must not inherit an existing identity.
         row = by_uuid.get(uuid)
         if (row and row["auth_pk"] != str(pk)) or (not row and str(pk) in by_pk):
             continue
-        ref = iam.member_ref(issuer, state["installation"], key, uuid, pk)
-        name = (account.get("name") or "").strip()
-        if row is None:
-            people[ref] = Participant(name or "Участник IAM · " + ref[-6:], None, ref, key)
+        name = (account.get("name") or want.get("name") or "").strip()
+        invitation_name = want.get("name", "") if binding else None
+        common = set(want["groups"]).intersection(done["groups"])
+        if row is None or iam.WAITING in json.loads(row["groups_json"]):
+            people[ref] = Participant(name or "Участник IAM · " + ref[-6:], None, ref, key,
+                                      email=want["email"], planned_groups=frozenset(iam.human_grants(state, common)),
+                                      named=bool(name), invitation_name=invitation_name)
             continue
         person = from_row(row)
         if not row["active"] or not person.human:
             continue
-        memberships = {group for group in set(want["groups"]).intersection(done["groups"])
-                       if iam.GROUP_ID + group in person.groups}
+        memberships = {group for group in common if iam.GROUP_ID + group in person.groups}
         person.groups = iam.human_grants(state, memberships)
-        people[person.id] = Participant(name or person.name, person, ref, key)
+        people[person.id] = Participant(name or person.name, person, ref, key, invitation_name=invitation_name)
     return people
 
 
-def claim_bio(s, account):
-    """Move a prefilled Bio only after checking the new portal binding against IAM."""
-    if not s.one("SELECT 1 FROM pending_bios LIMIT 1"):
-        return
+def claim(s, account):
+    """Resolve assignments only after live IAM confirmation, including a prior waiting session."""
     person = directory(s).get(account)
     if not person or not person.iam_ref:
         return
+    ref = person.iam_ref
+    created = s.run("INSERT INTO participant_accounts(ref,account) VALUES(?,?) ON CONFLICT DO NOTHING",
+                    (ref, account))
+    s.participant_accounts = None
+    if not created.rowcount:
+        require(s.participant_id(ref) == account, "Приглашение уже связано с другой учётной записью.", 409)
+        return
+    s.run("""INSERT INTO word_consents(draft,account,decision,envelope,updated)
+             SELECT p.draft,?,'pending','',? FROM word_pending p JOIN word_drafts d ON d.id=p.draft
+             WHERE p.ref=? AND d.phase='waiting'""", (account, now(), ref))
+    s.run("DELETE FROM word_pending WHERE ref=?", (ref,))
     pending = s.one("SELECT revision,fields_json FROM pending_bios WHERE account=?", (person.iam_ref,))
     if not pending:
         return
@@ -95,12 +136,51 @@ def claim_bio(s, account):
     s.run("DELETE FROM pending_bios WHERE account=?", (person.iam_ref,))
 
 
-def labels(people):
+def by_reference(people):
+    # Forms already open when registration completes can still submit the earlier ID.
+    return {p.iam_ref:p for p in people.values() if p.iam_ref} | people
+
+
+def selectable(s, *, team=False):
+    # Assignments may precede the group grant. Opening the object still requires its IAM roles.
+    return {key:p for key,p in directory(s).items() if not team or not p.actor or p.actor.team}
+
+
+def select_ids(s, values, *, previous=()):
+    require(isinstance(values, list) and all(isinstance(i, str) for i in values), "Проверьте список участников")
+    if not values:
+        return []
+    choices = by_reference(selectable(s, team=True))
+    require(all(i in choices or i in previous for i in values), "Выберите участника техгруппы")
+    return list(dict.fromkeys(choices[i].id if i in choices else i for i in values))
+
+
+def labels(people, viewer=None):
     names = Counter(p.name.casefold() for p in people.values())
     result = {}
     for p in sorted(people.values(), key=lambda p: (p.name.casefold(), p.id)):
         label = p.name
         if names[p.name.casefold()] > 1:
             label += " · ID " + p.id[-6:]
+        if p.invited:
+            if viewer and (viewer.roster_reader or iam.is_admin(viewer)):
+                label = (label + " · " if p.named else "") + p.email
+            label += " · приглашение"
+        elif not p.actor:
+            label += " · до входа"
         result[p.id] = label
+    return result
+
+
+def choices(people, viewer, *, documents=False, team=False):
+    result = []
+    for key, label in labels(people, viewer).items():
+        person = people[key]
+        if not person.actor and (team or documents):
+            planned = person.eligibility
+            if not planned.team:
+                label += " · нужна роль участника команды"
+            elif documents and not planned.allows_kind("documents"):
+                label += " · нужен доступ к документам"
+        result.append({"id": key, "name": label})
     return result
