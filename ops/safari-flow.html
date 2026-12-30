@@ -1,0 +1,133 @@
+<main id="tg-oauth" lang="ru">
+    <section>
+        <div class="tg-brand">TeXgroup</div>
+        <h1>Вход через Authentik</h1>
+        <p id="tg-status" role="status">Загружаем способы входа…</p>
+        <div id="tg-options"></div>
+        <a class="tg-back" href="https://texgroup.duckdns.org/auth/switch">Сменить аккаунт</a>
+    </section>
+</main>
+<style>
+    #tg-oauth {position:fixed;inset:0;z-index:1000;display:flex;overflow:auto;box-sizing:border-box;
+        padding:24px;background:#f3f6f4;color:#182832;font:16px/1.5 system-ui,sans-serif}
+    #tg-oauth section {margin:auto;width:100%;max-width:22rem;min-width:0}
+    #tg-oauth .tg-brand {font-weight:700;color:#246252}
+    #tg-oauth h1 {font:700 1.55rem/1.3 system-ui,sans-serif;margin:12px 0}
+    #tg-oauth p {margin:0 0 20px;color:#475962;overflow-wrap:anywhere}
+    #tg-options {display:grid;gap:12px}
+    #tg-options a,#tg-options button,#tg-options input {width:100%;font:inherit;padding:12px;
+        border:1px solid #b8c8c4;border-radius:10px;box-sizing:border-box}
+    #tg-options a,#tg-options button {display:block;text-decoration:none;background:#182832;
+        color:white;text-align:center;font-weight:600;overflow-wrap:anywhere}
+    #tg-options input {background:white;color:#182832;margin:6px 0 14px}
+    #tg-oauth .tg-back {display:inline-block;padding:16px 0;color:#246252}
+</style>
+<script>
+(function () {
+    "use strict";
+    const status = document.getElementById("tg-status");
+    const options = document.getElementById("tg-options");
+    const slug = "{{ flow.slug|escapejs }}";
+    const executor = "/api/v3/flows/executor/" + encodeURIComponent(slug) + "/";
+    const start = executor + "?query=" + encodeURIComponent(location.search.slice(1));
+    const callbackHosts = ["texgroup.duckdns.org", "v.texgroup.duckdns.org", "bb.texgroup.duckdns.org"];
+    function stop(message) {
+        options.replaceChildren();
+        status.textContent = message;
+        const retry = document.createElement("a");
+        retry.textContent = "Начать вход заново";
+        retry.href = "https://texgroup.duckdns.org/auth/login";
+        options.append(retry);
+    }
+    function address(value) {
+        if (typeof value !== "string" || !value) return null;
+        try {
+            const url = new URL(value, location.origin);
+            if (url.protocol === "https:" && !url.username && !url.password) return url;
+        } catch (error) {}
+        return null;
+    }
+    function identify(sources) {
+        status.textContent = "Выберите сервис, указанный в приглашении.";
+        for (const source of sources) {
+            const link = address((source.challenge && source.challenge.to) || source.url);
+            if (!link || link.origin !== location.origin ||
+                !/^\/source\/oauth\/login\/[a-zA-Z0-9_-]+\/$/.test(link.pathname)) continue;
+            const button = document.createElement("a");
+            button.href = link.href;
+            button.textContent = "Войти через " + source.name;
+            button.rel = "noreferrer";
+            options.append(button);
+        }
+        if (!options.children.length) stop("Authentik не предложил доступных сервисов входа.");
+    }
+    function username(stage) {
+        const form = document.createElement("form");
+        const label = document.createElement("label");
+        const input = document.createElement("input");
+        const submit = document.createElement("button");
+        label.textContent = "Имя пользователя";
+        input.required = true;
+        input.autocomplete = "username";
+        input.name = "username";
+        input.value = stage.fields[0].initial_value || "";
+        label.append(input);
+        submit.textContent = "Продолжить";
+        form.append(label, submit);
+        status.textContent = stage.response_errors && Object.keys(stage.response_errors).length ?
+            "Проверьте имя пользователя." : "Завершите регистрацию.";
+        form.onsubmit = function (event) {
+            event.preventDefault();
+            if (submit.disabled) return;
+            submit.disabled = true;
+            run(start, {component:stage.component, username:input.value});
+        };
+        options.append(form);
+    }
+    async function run(endpoint, payload, hops = 0) {
+        try {
+            const headers = {Accept:"application/json"};
+            const init = {credentials:"same-origin", mode:"same-origin", cache:"no-store", headers};
+            if (payload) {
+                const csrf = document.cookie.match(/(?:^|;\s*)authentik_csrf=([^;]+)/);
+                if (csrf) headers["X-authentik-CSRF"] = decodeURIComponent(csrf[1]);
+                headers["Content-Type"] = "application/json";
+                init.method = "POST";
+                init.body = JSON.stringify(payload);
+            }
+            const response = await fetch(endpoint, init);
+            options.replaceChildren();
+            if (!response.ok) return stop("Сервер входа вернул ошибку " + response.status + ".");
+            const stage = await response.json();
+            if (stage.component === "xak-flow-redirect" || stage.type === "redirect") {
+                const next = address(stage.to);
+                if (!next) return stop("Не удалось проверить адрес перехода.");
+                if (next.origin === location.origin && next.pathname === executor) {
+                    if (hops >= 8) return stop("Повторяется один и тот же этап входа.");
+                    return run(next.href, null, hops + 1);
+                }
+                const local = next.origin === location.origin &&
+                    /^\/(?:application\/o\/authorize\/?$|if\/flow\/|flows\/|source\/oauth\/login\/|$)/.test(next.pathname);
+                const portal = next.origin === "https://texgroup.duckdns.org" && next.pathname === "/auth/callback" &&
+                    next.searchParams.has("state") && (next.searchParams.has("code") || next.searchParams.has("error"));
+                const callback = portal || (stage.final_redirect === true && !next.port && callbackHosts.includes(next.hostname));
+                if ((!local && !callback) || next.href === location.href) return stop("Проверьте адрес возврата в приложение.");
+                location.replace(next.href);
+                return;
+            }
+            if (stage.component === "ak-stage-identification") return identify(stage.sources || []);
+            if (stage.component === "ak-stage-prompt" && slug === "default-source-enrollment" &&
+                stage.fields && stage.fields.length === 1 && stage.fields[0].field_key === "username") {
+                return username(stage);
+            }
+            if (stage.component === "ak-stage-access-denied") {
+                return stop("Доступ запрещён. Проверьте почту и сервис из приглашения.");
+            }
+            stop("Для следующего этапа нужен другой браузер или более новая версия iOS.");
+        } catch (error) {
+            stop("Не удалось загрузить этап входа. Проверьте подключение.");
+        }
+    }
+    run(start);
+})();
+</script>

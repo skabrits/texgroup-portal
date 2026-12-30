@@ -24,6 +24,8 @@
 .wf-sign{display:block;width:9rem;background:white;border-radius:5px}
 .wf-tags .btn{white-space:normal;overflow-wrap:anywhere;text-align:left}
 .wf-stack .panel{margin-bottom:0}
+.wf-mine td:first-child{overflow-wrap:anywhere}
+.wf-mine td:nth-child(3):empty::before{content:"—"}
 .wf-stack :is(code,strong){overflow-wrap:anywhere}
 .wf-reader{background:var(--white);border:1px solid var(--line);border-radius:12px;overflow:hidden;min-width:0}
 .wf-reader .wf-checks{display:grid;gap:.35rem;margin:.6rem;max-height:11rem;overflow:auto;overflow-wrap:anywhere;font-size:.92rem}
@@ -133,6 +135,16 @@
 .roster-keys dt {font-size:.73rem;font-weight:600;color:var(--muted)}
 .roster-keys dd + dt {margin-top:.26rem}
 @media (max-width:760px) {
+  .wf-mine thead {position:absolute;clip-path:inset(50%);height:1px;width:1px;overflow:hidden}
+  .wf-mine :is(table,tbody) {display:block}
+  .wf-mine tbody tr {display:flex;flex-wrap:wrap;gap:.5rem 1rem;padding:.8rem 0}
+  .wf-mine tbody tr + tr {border-top:1px solid var(--line)}
+  .wf-mine tbody td {padding:0;border:0;color:var(--muted)}
+  .wf-mine td:empty {display:none}
+  .wf-mine td:first-child,.wf-mine td:last-child {flex-basis:100%}
+  .wf-mine td:first-child {font-size:1rem}
+  .wf-mine td:nth-child(3)::before {content:"Согласия "}
+  .wf-mine .btn {min-height:40px}
   .roster-tools :is(input,select) {font-size:1rem;max-width:100%}
   .roster-tools input {flex-basis:100%}
   .roster-list {max-height:none;overflow:visible}

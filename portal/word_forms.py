@@ -153,16 +153,16 @@ def replace_text(node, value):
         control.addnext(node)
 
 
-def repeated_fields(row, table_number):
-    # Check the model row once, before expanding it to one row per person.
-    columns = {}
-    for number, cell in enumerate(row.findall(qn("w:tc")), 1):
-        tokens = {m.groups() for p in cell.iter(qn("w:p")) for m in TOKEN.finditer(text(p))}
-        for scope, key in sorted(tokens):
-            if scope in ("person", "row"):
-                columns.setdefault(scope+"."+key, []).append(number)
-    return [{"table":table_number, "field":key, "columns":numbers}
-            for key,numbers in columns.items() if len(numbers) > 1]
+def handwriting_space(paragraph):
+    # Preserve explicit row sizes. Give automatic rows enough space for a pen.
+    rows = paragraph.xpath("ancestor::w:tr")
+    if rows:
+        props = rows[-1].get_or_add_trPr()
+        if props.find(qn("w:trHeight")) is None:
+            height = OxmlElement("w:trHeight")
+            height.set(qn("w:val"), str(Mm(10).twips))
+            height.set(qn("w:hRule"), "atLeast")
+            props.append(height)
 
 
 def render(source, data, *, participant=None, export=False, proof=None):
@@ -176,8 +176,6 @@ def render(source, data, *, participant=None, export=False, proof=None):
     entries = [participant] if participant else people
     count = 0
     expanded = 0
-    table_number = 0
-    repeated = []
     empty = set()
 
     def paragraph(node, values, person, number):
@@ -197,7 +195,10 @@ def render(source, data, *, participant=None, export=False, proof=None):
                 value = str(number)
             elif scope == "person":
                 value = f"⟦{key}⟧"
-                if proof is not None and key != "signature":
+                if export == "paper" and key == "signature":
+                    value = ""
+                    handwriting_space(node)
+                elif proof is not None and key != "signature":
                     value = proof.get(person, {}).get(key, "")
             else:
                 value = (data["values"] if scope == "doc" else values).get(key, "")
@@ -205,7 +206,7 @@ def render(source, data, *, participant=None, export=False, proof=None):
                     empty.add(key)
             display = display[:match.start()] + value + display[match.end():]
             image = False
-            if export and scope == "person":
+            if export and export != "paper" and scope == "person":
                 image = key == "signature"
                 if proof is None and not image:
                     value = f"__TG_{serial}_{names[person]}_{key}__"
@@ -256,10 +257,7 @@ def render(source, data, *, participant=None, export=False, proof=None):
             person = entries[0] if entries else None
             preview.append([paragraph(node, {}, person, 1)])
             continue
-        table_number += 1
         for row in list(node.findall(qn("w:tr"))):
-            if export == "preview":
-                repeated.extend(repeated_fields(row, table_number))
             kinds = {m[1] for m in TOKEN.finditer(text(row))}
             group = entries if "person" in kinds else data["rows"] if "row" in kinds else [None]
             expanded += len(group) * len(etree.tostring(row))
@@ -281,7 +279,7 @@ def render(source, data, *, participant=None, export=False, proof=None):
     output = BytesIO()
     doc.save(output)
     if export == "preview":
-        return output.getvalue(), {"text":preview + footers, "repeated":repeated, "empty":sorted(empty)}
+        return output.getvalue(), {"text":preview + footers, "empty":sorted(empty)}
     if export == "paper":
         return output.getvalue()
     with ZipFile(output) as z:

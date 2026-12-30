@@ -20,7 +20,7 @@ from .access import can_read, readable, present
 from .config import SOURCE_OPERATIONS, source_limits, cfg, demo, data_dir, enabled, secret, base_url, check_runtime
 from .db import transaction, Problem, require, digest, uid, now, pack, epoch
 
-app=FastAPI(title="Техгруппа физфака",version="1.40.1",docs_url=None,redoc_url=None,openapi_url="/api/v1/openapi.json",
+app=FastAPI(title="Техгруппа физфака",version="1.41.0",docs_url=None,redoc_url=None,openapi_url="/api/v1/openapi.json",
     description="Права владельца и области программного ключа проверяются для каждой команды. Все интервалы — ISO 8601 с часовым поясом.")
 STATIC=Path(__file__).with_name("static")
 app.mount("/static",StaticFiles(directory=STATIC),name="static")

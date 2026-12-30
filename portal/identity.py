@@ -92,7 +92,7 @@ def authentik_origin():
     return "https://" + endpoint.netloc
 
 
-def login_url(s, equipment="", room="", page="", *, app_return=None):
+def login_url(s, equipment="", room="", page="", *, app_return=None, signature_reset=None):
     destination = login_destination(equipment, room, page)
     if app_return:
         app, state_hash = app_return
@@ -104,10 +104,15 @@ def login_url(s, equipment="", room="", page="", *, app_return=None):
     meta=metadata()
     nonce=secrets.token_urlsafe(30)
     verifier=secrets.token_urlsafe(64)
-    state=challenge(s,"oidc",{"nonce":nonce,"verifier":verifier,"destination":destination},300)
+    flow = {"nonce":nonce, "verifier":verifier, "destination":destination}
+    if signature_reset:
+        flow["signature_reset"] = signature_reset
+    state=challenge(s,"oidc",flow,300)
     params=dict(client_id=os.environ["OIDC_CLIENT_ID"],response_type="code",scope="openid profile email portal_groups",
         redirect_uri=base_url()+"/auth/callback",state=state,nonce=nonce,code_challenge_method="S256",
         code_challenge=base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("="))
+    if signature_reset:
+        params["prompt"] = "login"
     return meta["authorization_endpoint"]+"?"+urlencode(params),state
 
 
@@ -159,6 +164,10 @@ def finish_login(s, code, info, *, with_destination=False):
         raise InvalidLogin(403, "Проверка OIDC не пройдена") from None
     person=upsert(s,claims["iss"],claims["sub"],pk,claims.get("name",str(claims["sub"])),groups)
     fresh_person(s,person["id"],True,allow_pending=True)
+    if reset := info.get("signature_reset"):
+        require(person["id"] == reset["account"], "Для сброса выберите свою учётную запись", 403)
+        value = session(s, person["id"], binding=reset_binding(reset["revision"]))
+        return (value, "/#/documents/wf-profile-reset") if with_destination else value
     value = session(s,person["id"])
     return (value, info.get("destination", "/")) if with_destination else value
 
@@ -218,6 +227,10 @@ def fresh_person(s,person,force=False,*,allow_pending=False,service=False):
         else:
             require(iam.MEMBER in grants or iam.ADMIN in grants, "Доступ к порталу отозван", 403)
     return row
+
+
+def reset_binding(revision):
+    return f"signature-reset:{revision}:{epoch()+300}"
 
 
 def session(s,person,channel="web",binding=""):

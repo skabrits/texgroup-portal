@@ -22,6 +22,7 @@ COPY ops/filesnapshot.py ./ops/filesnapshot.py
 COPY --chmod=0444 compose.yaml compose.iam.yaml compose.runner.yaml compose.telegram.yaml .env.example ops/texgroup-install.py ./install/
 COPY --chmod=0444 config/portal.yaml ./install/demo.yaml
 COPY --chmod=0444 tests/access_probe.py ./install/access_probe.py
+COPY --chmod=0444 ops/safari-flow.html ./install/safari-flow.html
 USER 10001:10001
 EXPOSE 8000
 CMD ["python", "-m", "uvicorn", "portal.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]

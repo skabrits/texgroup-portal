@@ -6,13 +6,14 @@ from typing import Annotated, Literal
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.rsa import RSAPublicKey
 from fastapi import APIRouter, File, Form, Request, UploadFile
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse, Response
 from io import BytesIO
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import iam, identity, participants, transfers, word_forms as word, word_preview
 from .access import from_row
-from .db import Problem, digest, now, pack, require, transaction, uid
+from .config import demo
+from .db import Problem, digest, epoch, now, pack, require, transaction, uid
 
 router = APIRouter(prefix="/api/v1/forms", tags=["Документы и подписи"])
 KEY_LIST = "roomkeyslistv1"
@@ -54,6 +55,12 @@ class Vault(Strict):
     data: str = Field(max_length=365000)
 
 
+class VaultReset(Strict):
+    vault: Vault
+    stamp: str = Field(min_length=64, max_length=64)
+    confirmed: Literal[True]
+
+
 class BioFields(Strict):
     revision: int = Field(ge=0)
     values: dict[Key, BioValue] = Field(max_length=MAX_FIELDS)
@@ -72,6 +79,10 @@ class Document(Strict):
     id: str = Field(default="", max_length=40)
     revision: int = Field(default=0, ge=0)
     send: bool = False
+
+
+class Revision(Strict):
+    revision: int = Field(ge=1)
 
 
 class Consent(Strict):
@@ -264,15 +275,26 @@ def add_field(request: Request, field: Category):
 
 
 @router.get("/vault")
-def read_vault(request: Request):
+def read_vault(request: Request, document: str = ""):
     with transaction() as s:
         a = visitor(s, request)
-        row = s.one("SELECT * FROM personal_vaults WHERE account=?", (a.id,))
+        revision = None
+        if document:
+            doc = draft(s, document, a.id)
+            check_list(s, a, doc)
+            require(doc["phase"] in ("waiting", "issued"), "Откройте документ заново", 409)
+            revision = doc["archived_vault"]
+        if revision:
+            row = s.one("SELECT * FROM word_vault_archive WHERE account=? AND revision=?",
+                        (a.id, revision))
+            require(row, "Для документа недоступен прежний ключ", 409)
+        else:
+            row = s.one("SELECT * FROM personal_vaults WHERE account=?", (a.id,))
         return {"account":a.id, "revision":0} if not row else {
             "account":a.id, "revision":row["revision"], "public":row["public_key"], **json.loads(row["sealed"])}
 
 
-def store_vault(s, account, body):
+def validate_vault(body):
     binary(body.iv, 12)
     binary(body.salt, 16)
     binary(body.data)
@@ -281,10 +303,14 @@ def store_vault(s, account, body):
         require(isinstance(public, RSAPublicKey) and public.key_size == 2048, "Требуется ключ RSA-2048")
     except (TypeError, ValueError):
         raise Problem(422, "Недопустимый ключ") from None
+    return pack(body.model_dump(include={"layout","iv","salt","data"}))
+
+
+def store_vault(s, account, body):
+    sealed = validate_vault(body)
     old = s.one("SELECT revision,public_key FROM personal_vaults WHERE account=?", (account,))
     require((old and old["revision"] == body.revision and old["public_key"] == body.public)
             or (not old and body.revision == 0), "Профиль изменён, откройте его заново", 409)
-    sealed = pack(body.model_dump(include={"layout","iv","salt","data"}))
     s.run("""INSERT INTO personal_vaults VALUES(?,?,?,?) ON CONFLICT(account)
              DO UPDATE SET revision=excluded.revision, sealed=excluded.sealed""",
           (account, body.revision+1, body.public, sealed))
@@ -296,6 +322,83 @@ def save_vault(request: Request, body: Vault):
     with transaction() as s:
         a = visitor(s, request, True)
         return store_vault(s, a.id, body)
+
+
+def reset_session(s, request, account):
+    key = identity.credential_digest("session", request.cookies.get("portal_session", ""))
+    session = s.one("SELECT digest,binding FROM sessions WHERE digest=? AND principal=? AND channel='web' AND expires>?",
+                    (key, account, epoch()))
+    require(session, "Повторите вход", 401)
+    return session
+
+
+def reset_info(s, request, account):
+    old = s.one("SELECT * FROM personal_vaults WHERE account=?", (account,))
+    require(old, "Подпись ещё не настроена", 409)
+    session = reset_session(s, request, account)
+    revision = old["revision"]
+    prefix = f"signature-reset:{revision}:"
+    expires = session["binding"].removeprefix(prefix)
+    ready = session["binding"].startswith(prefix) and expires.isdigit() and int(expires) > epoch()
+    affected = []
+    for row in s.rows("""SELECT id,phase,body FROM word_drafts WHERE author=? AND archived_vault IS NULL
+                         AND phase IN ('waiting','issued') ORDER BY id""", (account,)):
+        data = json.loads(row["body"])
+        if data["people"] and not data.get("bio_only"):
+            affected.append((row["id"], row["phase"]))
+    waiting = sum(phase == "waiting" for _, phase in affected)
+    stamp = digest(pack([account, session["digest"], revision, affected]))
+    return ({"account":account, "revision":revision, "ready":ready, "stamp":stamp,
+             "waiting":waiting, "issued":len(affected)-waiting,
+             "legacy":json.loads(old["sealed"]).get("layout", 1) == 1}, affected, old, session)
+
+
+@router.get("/vault/reset", include_in_schema=False)
+def reset_preview(request: Request):
+    with transaction() as s:
+        a = visitor(s, request, refresh=True)
+        return reset_info(s, request, a.id)[0]
+
+
+@router.post("/vault/reset/login", include_in_schema=False)
+def reset_login(request: Request, body: Revision):
+    with transaction() as s:
+        a = visitor(s, request, True)
+        current = s.one("SELECT revision FROM personal_vaults WHERE account=?", (a.id,))
+        require(current and current["revision"] == body.revision, "Обновите страницу подписи", 409)
+        if demo() and s.one("SELECT issuer FROM principals WHERE id=?", (a.id,))["issuer"] == "local-demo":
+            session = reset_session(s, request, a.id)
+            s.run("UPDATE sessions SET binding=? WHERE digest=?",
+                  (identity.reset_binding(body.revision), session["digest"]))
+            return {"url":"/#/documents/wf-profile-reset"}
+        url, state = identity.login_url(s, signature_reset={"account":a.id, "revision":body.revision})
+        response = JSONResponse({"url":url})
+        response.set_cookie("oidc_state", state, max_age=300, secure=True, httponly=True,
+                            samesite="lax", path="/auth/callback")
+        return response
+
+
+@router.post("/vault/reset", include_in_schema=False)
+def reset_vault(request: Request, body: VaultReset):
+    with transaction() as s:
+        a = visitor(s, request, True)
+        info, affected, old, session = reset_info(s, request, a.id)
+        new = body.vault
+        require(new.revision == old["revision"] and body.stamp == info["stamp"],
+                "Профиль или список документов изменился. Повторите сброс.", 409)
+        require(info["ready"], "Подтвердите вход в Authentik заново.", 403)
+        sealed = validate_vault(new)
+        require(new.layout == 2 and new.public != old["public_key"], "Создайте новый ключ подписи.")
+        if affected:
+            s.run("""INSERT INTO word_vault_archive(account, revision, public_key, sealed)
+                     SELECT account, revision, public_key, sealed FROM personal_vaults WHERE account=?""", (a.id,))
+            for ident, _ in affected:
+                s.run("UPDATE word_drafts SET archived_vault=? WHERE id=? AND author=?", (new.revision, ident, a.id))
+        s.run("UPDATE personal_vaults SET revision=?,public_key=?,sealed=? WHERE account=?",
+              (new.revision+1, new.public, sealed, a.id))
+        s.run("UPDATE sessions SET binding='' WHERE digest=?", (session["digest"],))
+        s.audit(a.id, "forms.vault.reset", a.id, {"revision":new.revision+1, "documents":len(affected)})
+        return {"revision":new.revision+1}
 
 
 @router.get("")
@@ -481,12 +584,13 @@ def persist(s, a, body, *, key_list=None):
         data["bio_only"] = True
     elif body.send and body.people:
         vault = s.one("SELECT public_key FROM personal_vaults WHERE account=?", (a.id,))
-        require(vault, "Настройте получение подписей в разделе «Мои данные»")
+        require(vault, "Для первого запроса подписи задайте парольную фразу автора в форме отправки.")
         key = vault["public_key"]
     revision = body.revision + 1
     binding = digest(pack([ident, revision, body.title, form["id"], digest(form["source"]), data, key]))
     preview = word.render(form["source"], data)
-    s.run("""INSERT INTO word_drafts VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+    s.run("""INSERT INTO word_drafts(id,title,author,template,revision,phase,body,binding,updated)
+             VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
              title=excluded.title,template=excluded.template,revision=excluded.revision,phase=excluded.phase,
              body=excluded.body,binding=excluded.binding,updated=excluded.updated""",
           (ident, body.title, a.id, body.template, revision, phase, pack(data), binding, now()))
@@ -509,6 +613,22 @@ def check_list(s, a, doc, *, validate=False):
         if validate:
             from .room_keys import verify_signed_list
             verify_signed_list(s, a, doc)
+
+
+@router.post("/drafts/{ident}/delete", summary="Удалить свой неотправленный черновик DOCX")
+def delete_draft(request: Request, ident: str, body: Revision):
+    with transaction() as s:
+        a = visitor(s, request, True)
+        a.action("document.save")
+        doc = draft(s, ident, a.id)
+        check_list(s, a, doc)
+        require(doc["phase"] == "draft", "Удалить можно только черновик до отправки.", 409)
+        deleted = s.run("""DELETE FROM word_drafts
+                           WHERE id=? AND author=? AND phase='draft' AND revision=?""",
+                        (ident, a.id, body.revision))
+        require(deleted.rowcount == 1, "Черновик изменился. Обновите список и проверьте его ещё раз.", 409)
+        s.audit(a.id, "forms.delete", ident, {"revision":body.revision})
+        return {"id":ident, "deleted":True}
 
 
 @router.get("/drafts/{ident}")
@@ -587,15 +707,30 @@ def author_proof(source, data, fields, info):
     return {**result, "bio":info}
 
 
-@router.post("/pages", include_in_schema=False)
-def unsaved_pages(request: Request, body: Document):
+def prepare_copy(request, body, *, paper=False):
     with transaction() as s:
         a = visitor(s, request, True)
         a.action("document.save")
         require(body.template != KEY_LIST, "Откройте список в разделе «Ключи».", 403)
         form, data, spec, people = verified(s, body)
         fields, info = proof_fields(s, a, data, people, spec["person"])
-    return author_proof(form["source"], data, fields, info)
+        if paper:
+            s.audit(a.id, "forms.print", form["id"], {"count":len(data["people"])})
+    return form["source"], data, fields, info
+
+
+@router.post("/pages", include_in_schema=False)
+def unsaved_pages(request: Request, body: Document):
+    return author_proof(*prepare_copy(request, body))
+
+
+@router.post("/download", include_in_schema=False)
+def download_paper(request: Request, body: Document):
+    require(not body.send, "Для отправки на подпись откройте черновик.")
+    source, data, fields, _ = prepare_copy(request, body, paper=True)
+    content = word.render(source, data, export="paper", proof=fields)
+    return Response(content, media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    headers={"Content-Disposition":'attachment; filename="print.docx"', "Cache-Control":"no-store"})
 
 
 @router.get("/drafts/{ident}/pages", include_in_schema=False)
@@ -634,8 +769,13 @@ def review(request: Request, ident: str):
         a = visitor(s, request)
         doc, decision = review_draft(s, a, ident)
         form, spec = template(s, doc["template"])
-        owner = s.one("""SELECT p.name,v.public_key FROM principals p LEFT JOIN personal_vaults v ON p.id=v.account
-                         WHERE p.id=?""", (doc["author"],))
+        owner = s.one("""SELECT p.name, v.public_key FROM principals p
+                         LEFT JOIN personal_vaults v ON p.id=v.account WHERE p.id=?""", (doc["author"],))
+        if doc["archived_vault"]:
+            key = s.one("SELECT public_key FROM word_vault_archive WHERE account=? AND revision=?",
+                        (doc["author"], doc["archived_vault"]))
+            require(key, "Автору нужно создать новый запрос.", 409)
+            owner["public_key"] = key["public_key"]
         return {"title":doc["title"], "binding":doc["binding"], "phase":doc["phase"], "decision":decision,
                 "author":owner["name"], "public":owner["public_key"], "required":spec["person"],
                 "bio_only":doc["body"].get("bio_only", False),
@@ -684,7 +824,11 @@ def cancel(request: Request, ident: str, body: dict):
         doc = draft(s,ident,a.id)
         require(doc["phase"] == "waiting" and body.get("binding") == doc["binding"],
                 "Запрос уже закрыт",409)
-        s.run("UPDATE word_drafts SET phase='cancelled',updated=? WHERE id=?",(now(),ident))
+        s.run("UPDATE word_drafts SET phase='cancelled',archived_vault=NULL,updated=? WHERE id=?", (now(),ident))
+        if doc["archived_vault"]:
+            s.run("""DELETE FROM word_vault_archive WHERE account=? AND revision=?
+                     AND NOT EXISTS (SELECT 1 FROM word_drafts WHERE author=? AND archived_vault=?)""",
+                  (a.id, doc["archived_vault"], a.id, doc["archived_vault"]))
         s.run("UPDATE word_consents SET envelope='' WHERE draft=?",(ident,))
         s.run("DELETE FROM word_pending WHERE draft=?", (ident,))
         s.audit(a.id,"forms.cancel",ident)

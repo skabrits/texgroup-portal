@@ -2,7 +2,7 @@ import {
     act, actions, api, back, empty, field, firstName, formDialog, grid, h, isExternal, link,
     modal, nav, nonce, notice, opts, records, refresh, sectionHead, session
 } from "./ui.js";
-import {documentPreview} from "./forms.js";
+import {documentPreview, receivingKey} from "./forms.js";
 
 const root = "/api/v1/room-keys";
 const post = (path, body, download = false) => api(root + path, {method:"POST", body, download});
@@ -90,7 +90,7 @@ function documentDialog(data, rows, selected) {
     const signers = Object.fromEntries(Object.entries(data.people).filter(([,p]) => p.signer)
         .map(([id,p])=>[id,{name:p.label || p.name}]));
     const signing = field("Подпись ответственного", "select", "", {choices:{"":"На бумаге · скачать Word", ...signers}});
-    const eligibility = data.can_send && data.has_vault && Object.keys(signers).length;
+    const eligibility = data.can_send && Object.keys(signers).length;
     const list = h("div", {class:"key-pick"});
     const count = h("strong", {"aria-live":"polite"});
     const passage = h("div", {class:"key-via", hidden:true});
@@ -147,13 +147,14 @@ function documentDialog(data, rows, selected) {
     const fields = h("div", {class:"wf-stack"}, grid(recipient, day),
         actions(count, act("Выбрать все", () => selectAll(true), "small"), act("Снять все", () => selectAll(false), "small")),
         list, passage, eligibility ? signing.el : h("small", {class:"muted"}, "Бумажный список с местом для подписи. ",
-            data.can_send && !data.has_vault ? link("Для отправки на подпись настройте «Мои данные»","documents","wf-profile") :
             "Для подписи в портале нужны права на создание документов и ответственный с доступом к реестру ключей и документам."));
     const stage = h("div", {class:"wf-stack", hidden:true});
     const error = h("div", {class:"form-error", role:"alert"});
     const submit = h("button", {class:"btn primary", type:"submit"}, "Проверить список");
     const previous = act("Изменить", () => {
         request = null;
+        setup = null;
+        stage.replaceChildren();
         error.textContent = "";
         fields.hidden = false;
         stage.hidden = previous.hidden = true;
@@ -162,7 +163,7 @@ function documentDialog(data, rows, selected) {
     previous.hidden = true;
     const form = h("form", {class:"form key-document"}, fields, stage, error, h("div", {class:"form-foot"}, previous, submit));
     const close = modal("Список для вахты", form, true);
-    let request;
+    let request, setup;
     form.addEventListener("submit", async event => {
         event.preventDefault();
         if (submit.disabled) return;
@@ -175,15 +176,18 @@ function documentDialog(data, rows, selected) {
                 const body = {grants:ids, day:day.read(), recipient:recipient.read(), signer:eligibility ? signing.read() : ""};
                 const result = await post("/preview", body);
                 request = {...body, stamp:result.stamp, nonce:nonce()};
+                setup = body.signer && !data.has_vault ? receivingKey(() => {data.has_vault = true;}) : null;
                 stage.replaceChildren(h("strong", {}, body.signer ? "На подпись · " + signers[body.signer].name :
                     "Проверьте имена и условия выдачи перед печатью."),
                     documentPreview(() => post("/pages?stamp=" + encodeURIComponent(result.stamp), body),
                         result.preview, {fio:"ФИО"}));
+                if (setup) stage.append(setup.el);
                 fields.hidden = true;
                 stage.hidden = previous.hidden = false;
                 submit.textContent = body.signer ? "Отправить на подпись" : "Скачать DOCX";
                 form.parentElement.scrollTop = 0;
             } else if (request.signer) {
+                if (setup && !await setup.prepare()) return;
                 const sent = await post("/document", request);
                 close();
                 nav("documents", (request.signer === session.me.id ? "wf-sign-" : "wf-view-") + sent.id);

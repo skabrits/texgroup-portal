@@ -17,6 +17,13 @@ def encode(value):
     return base64.b64encode(value).decode()
 
 
+def sealed_profile(revision=0):
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    return {"layout":2, "revision":revision, "salt":encode(os.urandom(16)), "iv":encode(os.urandom(12)),
+            "data":encode(os.urandom(40)), "public":encode(key.public_key().public_bytes(
+                serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo))}
+
+
 class PrivateDocuments(PortalFixture):
     def post(self, path, data, role="chief", expected=200):
         resp = self.browsers[role].post("/api/v1/forms/"+path,json=data,headers={"X-Portal-Actor":self.people[role]})
@@ -143,6 +150,112 @@ class PrivateDocuments(PortalFixture):
         with transaction() as s:
             s.run("UPDATE principals SET groups_json=? WHERE id=?", (pack(["tg-team"]), self.people["chief"]))
         self.post("bio/team/"+self.people["store"], body, expected=403)
+
+    def test_reset_requires_personal_login_confirmation_and_fresh_revision(self):
+        old = sealed_profile()
+        self.post("vault", old)
+        self.post("bio", {"revision":0, "values":{"fio":"Тест"}})
+        info = self.get("chief", "forms/vault/reset")
+        change = dict(vault=sealed_profile(1), stamp=info["stamp"], confirmed=True)
+        self.post("vault/reset", change, expected=403)
+        self.post("vault/reset/login", {"revision":1})
+        self.post("vault/reset", dict(change, confirmed=False), expected=422)
+        self.post("vault/reset", dict(change, account=self.people["sound"]), expected=422)
+        self.post("vault/reset", dict(change, vault=dict(old, revision=1)), expected=422)
+        self.post("vault/reset", dict(change, vault=dict(change["vault"], data="bad")), expected=422)
+        self.assertEqual(self.get("chief","forms/vault")["data"], old["data"])
+        self.assertEqual(self.post("vault/reset", change), {"revision":2})
+        self.post("vault/reset", change, expected=409)
+        self.post("vault", dict(old, revision=2), expected=409)
+        self.assertFalse(self.get("chief","forms/vault/reset")["ready"])
+        self.assertEqual(self.get("chief","forms/vault")["public"], change["vault"]["public"])
+        self.assertEqual(self.get("chief","forms/bio")["values"], {"fio":"Тест"})
+        with transaction() as s:
+            self.assertEqual(s.rows("SELECT account FROM word_vault_archive"), [])
+            log = s.rows("SELECT detail FROM audit WHERE action='forms.vault.reset'")
+            self.assertEqual(log, [{"detail":pack({"revision":2, "documents":0})}])
+
+    def test_reset_pins_only_encrypted_outgoing_documents_to_their_original_key(self):
+        old = sealed_profile()
+        self.post("vault", old)
+        form = self.post("outline", {"title":"Подпись", "body":"Подписал\n{{ person.signature }}"})
+        body = {"title":"Образец", "template":form["id"], "people":[self.people["sound"]], "send":True}
+        signed = self.post("drafts", body)["id"]
+        self.assertEqual(self.get("chief","forms/vault?document="+signed)["public"],old["public"])
+        draft = self.post("drafts", dict(body, send=False))["id"]
+        plain = self.post("outline", {"title":"Bio", "body":"Имя {{ person.fio }}"})
+        bio = self.post("drafts", dict(body, template=plain["id"]))["id"]
+        check = self.get("sound", "forms/inbox/"+signed)
+        self.post("inbox/"+signed, {"choice":"approve","binding":check["binding"],"key":encode(os.urandom(256)),
+                  "iv":old["iv"],"data":old["data"]}, "sound")
+        self.post("issue/"+signed, {})
+        self.post("vault/reset/login", {"revision":1})
+        info = self.get("chief", "forms/vault/reset")
+        pending = self.post("drafts", body)["id"]
+        change = dict(vault=sealed_profile(1), stamp=info["stamp"], confirmed=True)
+        self.post("vault/reset", change, expected=409)
+        info = self.get("chief", "forms/vault/reset")
+        self.assertEqual((info["issued"], info["waiting"]), (1,1))
+        self.post("vault/reset", dict(change, stamp=info["stamp"]))
+        for ident in (pending, signed):
+            self.assertEqual(self.get("chief","forms/vault?document="+ident)["data"], old["data"])
+            self.assertEqual(self.browsers["sound"].get("/api/v1/forms/vault?document="+ident).status_code,404)
+            self.assertEqual(self.get("sound","forms/inbox/"+ident)["public"],old["public"])
+        for ident in (draft, bio):
+            self.assertIsNone(self.get("chief","forms/drafts/"+ident)["archived_vault"])
+        self.assertEqual(self.post("issue/"+signed,{})["rows"][0]["data"], old["data"])
+        latest = self.post("drafts", dict(body, id=draft, revision=1))["id"]
+        self.assertEqual(self.get("sound","forms/inbox/"+latest)["public"],change["vault"]["public"])
+        self.post("vault/reset/login", {"revision":2})
+        info = self.get("chief", "forms/vault/reset")
+        self.assertEqual((info["waiting"], info["issued"]), (1,0))
+        self.post("vault/reset", dict(vault=sealed_profile(2), stamp=info["stamp"], confirmed=True))
+        self.assertEqual(self.get("chief","forms/vault?document="+latest)["public"], change["vault"]["public"])
+        self.assertEqual(self.get("chief","forms/vault?document="+pending)["public"],old["public"])
+        for ident in (pending, latest):
+            binding = self.get("chief", "forms/drafts/"+ident)["binding"]
+            self.post("cancel/"+ident, {"binding":binding})
+        with transaction() as s:
+            self.assertEqual(s.rows("SELECT revision FROM word_vault_archive"), [{"revision":1}])
+        self.assertEqual(self.get("chief","forms/vault?document="+signed)["public"], old["public"])
+
+    def test_only_author_can_delete_current_draft(self):
+        form = self.post("outline", {"title":"Список", "body":"Зал {{ doc.rooms }}"})
+        body = {"template":form["id"], "title":"Список", "values":{"rooms":"Сцена"}}
+        first = self.post("drafts", body, "sound")
+        ident = first["id"]
+        path = "drafts/" + ident + "/delete"
+        self.post(path, {"revision":1}, "chief", 404)
+        self.post(path, {}, "sound", 422)
+        edit = dict(body, id=ident, revision=1, title="Новая версия")
+        self.post("drafts", edit, "sound")
+        self.post(path, {"revision":1}, "sound", 409)
+        current, = self.get("sound", "forms")["mine"]
+        self.assertEqual(current["title"], edit["title"])
+        self.assertEqual(current["revision"], 2)
+        self.post(path, {"revision":2}, "sound")
+        self.assertEqual(self.get("sound", "forms")["mine"], [])
+        self.post(path, {"revision":2}, "sound", 404)
+        self.post("drafts", dict(edit, revision=2), "sound", 404)
+        with transaction() as s:
+            log = s.rows("SELECT actor,target,detail FROM audit WHERE action='forms.delete'")
+        self.assertEqual(log, [dict(actor=self.people["sound"], target=ident, detail=pack({"revision":2}))])
+        self.assertNotEqual(self.post("drafts", body, "sound")["id"], ident)
+
+    def test_delete_rejects_sent_cancelled_and_issued_documents(self):
+        form = self.post("outline", {"title":"Список", "body":"Зал {{ doc.rooms }}"})
+        body = {"template":form["id"], "title":"Список"}
+        for action, phase in (("cancel", "cancelled"), ("issue", "issued")):
+            first = self.post("drafts", body)
+            ident = first["id"]
+            sent = self.post("drafts", dict(body, id=ident, revision=first["revision"], send=True))
+            path = "drafts/" + ident + "/delete"
+            self.post(path, {"revision":first["revision"]}, expected=409)
+            self.post(path, {"revision":sent["revision"]}, expected=409)
+            doc = self.get("chief", "forms/drafts/" + ident)
+            self.post(action + "/" + ident, {"binding":doc["binding"]} if action == "cancel" else {})
+            self.post(path, {"revision":sent["revision"]}, expected=409)
+            self.assertEqual(self.get("chief", "forms/drafts/" + ident)["phase"], phase)
 
     def test_unsigned_doc_uses_only_reviewed_bio_fields_at_confirmed_revision(self):
         form = self.post("outline",{"title":"Список","body":"Имя {{ person.fio }}"})

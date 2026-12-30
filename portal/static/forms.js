@@ -1,5 +1,5 @@
-import {h, act, api, link, nav, panel, sectionHead, table, actions, session, asyncButton, notice, empty, when, modal, closeDialog, refresh} from "./ui.js";
-import {unlock, saveProfile, prepareMigration, signatureImage, seal, contribution, completedFile} from "./private-doc.js";
+import {h, act, api, link, nav, panel, sectionHead, table, actions, session, asyncButton, notice, empty, when, modal, formDialog, closeDialog, refresh} from "./ui.js";
+import {unlock, saveProfile, resetProfile, prepareMigration, signatureImage, seal, contribution, completedFile} from "./private-doc.js";
 import {pageViewer} from "./word-preview.js";
 
 let suggestion;
@@ -21,6 +21,11 @@ const grid=(...nodes)=>h("div",{class:"wf-grid"},...nodes);
 const hint=text=>h("small",{class:"wf-hint"},text);
 const page=(name,dest,cls="")=>link(name,"documents","wf-"+dest,cls);
 const post=(path,body)=>api(root+path,{method:"POST",body});
+function downloadDocx(file,title) {
+    const href=URL.createObjectURL(file);
+    h("a",{href,download:title.replace(/[\\/:*?"<>|]/g,"_")+".docx"}).click();
+    setTimeout(()=>URL.revokeObjectURL(href),30000);
+}
 const keyLabel=k=>Object.hasOwn(labels,k)?labels[k]:k.replaceAll("_"," ");
 const personal=k=>"{{ person."+k+" }}";
 const picture=data=>h("img",{class:"wf-sign",src:"data:image/png;base64,"+data,alt:"Образец подписи"});
@@ -215,7 +220,91 @@ async function teamBios() {
     return panel("Анкеты команды",list,actions(link("Состав","roster","","btn"),search));
 }
 
-function signatureEditor(data) {
+function newPhrase(label, optional=false) {
+    const first=password(), repeat=password();
+    first.autocomplete=repeat.autocomplete="new-password";
+    const el=grid(field(label,first),field("Повторите фразу",repeat));
+    el.addEventListener("input",()=>{
+        first.setCustomValidity("");
+        repeat.setCustomValidity("");
+    });
+    function read() {
+        const short=first.value.length<12 && (!optional || first.value.length>0);
+        const invalid=short ? first : first.value!==repeat.value ? repeat : null;
+        if (invalid) {
+            invalid.setCustomValidity(short?"Введите не менее 12 символов.":"Фразы различаются.");
+            invalid.reportValidity();
+            return null;
+        }
+        return first.value;
+    }
+    return {
+        el,
+        read,
+        clear() { first.value=repeat.value=""; }
+    };
+}
+
+export function receivingKey(onSaved) {
+    const phrase=newPhrase("Парольная фраза автора");
+    const account=session.me.id;
+    const el=stack(h("strong",{},"Первый запрос подписи"),
+        hint("Придумайте фразу от 12 символов и сохраните её. Она понадобится для скачивания подписанных документов."),
+        phrase.el);
+    let ready=false;
+    async function prepare() {
+        if (ready) return true;
+        if (account!==session.me?.id) throw Error("Аккаунт изменился.");
+        const value=phrase.read();
+        if (value===null) return false;
+        await saveProfile(null,value,"");
+        ready=true;
+        phrase.clear();
+        onSaved();
+        el.replaceChildren(hint("Ключ для получения подписей сохранён."));
+        return el.isConnected && account===session.me?.id;
+    }
+    return {el,prepare};
+}
+
+async function resetPanel() {
+    const info=await api(root+"/vault/reset");
+    const back=page("Отмена","profile","btn");
+    const content=stack(
+        h("p",{},"Для подписи и получения новых документов браузер создаст новый ключ. Образец подписи потребуется загрузить заново."),
+        info.legacy && hint("После сброса вы потеряете доступ к полям старой зашифрованной анкеты. Поля, уже перенесённые в Bio, сохранятся."),
+        (info.waiting+info.issued)>0 && h("p",{},"Для скачивания ваших прежних документов понадобится старая фраза. На согласовании — "+
+            info.waiting+", выпущено — "+info.issued+". Если вы забыли фразу, запросите подписи заново."));
+    if (!info.ready) {
+        content.append(hint("Войдите повторно под своей учётной записью. После входа у вас будет пять минут, чтобы задать фразу."),
+            actions(asyncButton("Подтвердить вход",async()=>{
+                if (info.account!==session.me?.id) throw Error("Аккаунт изменился.");
+                const {url}=await post("/vault/reset/login",{revision:info.revision});
+                if (url===location.pathname+location.hash) refresh();
+                else location.assign(url);
+            },"primary"),back));
+    } else {
+        const phrase=newPhrase("Новая парольная фраза");
+        const file=input("",{type:"file",accept:"image/png,image/jpeg"});
+        const consent=input("",{type:"checkbox"});
+        content.append(phrase.el,hint("Минимум 12 символов. Фраза остаётся в браузере."),
+            field("Новая подпись · PNG или JPEG, можно добавить позже",file),
+            h("label",{},consent," Заменить мой ключ и образец подписи"),
+            actions(asyncButton("Сбросить фразу",async()=>{
+                const value=phrase.read();
+                if (value===null) return;
+                if (!consent.checked) throw Error("Подтвердите замену ключа.");
+                const image=file.files.length?await signatureImage(file.files[0]):"";
+                await resetProfile(info,value,image);
+                phrase.clear();
+                notice("Новая парольная фраза сохранена");
+                nav("documents","wf-profile");
+            },"primary"),back));
+    }
+    return panel("Сброс парольной фразы",content);
+}
+
+function signatureEditor(data, onReady, label="Открыть подпись") {
     const frame=stack();
     const pass=password();
     function edit(profile=null) {
@@ -227,38 +316,51 @@ function signatureEditor(data) {
             image="";
             view.replaceChildren();
         },"small");
-        const next=password(), repeat=password();
+        const phrase=profile && onReady ? null :
+            newPhrase(profile?"Новая фраза для смены":"Отдельная парольная фраза",!!profile);
         upload.onchange=async()=>{
             if (!upload.files.length) return;
-            save.disabled=true;
+            save.disabled=upload.disabled=remove.disabled=true;
+            image="";
+            view.replaceChildren();
             try {
                 image=await signatureImage(upload.files[0]);
                 view.replaceChildren(picture(image));
             } catch(e) { notice(e.message,"error"); upload.value=""; }
-            finally {save.disabled=false;}
+            finally {save.disabled=upload.disabled=remove.disabled=false;}
         };
-        const save=asyncButton("Зашифровать и сохранить",async()=>{
-            if (next.value!==repeat.value) throw Error("Фразы различаются.");
-            await saveProfile(profile,next.value || pass.value,image);
-            pass.value="";
+        const save=asyncButton(onReady?"Сохранить и проверить подпись":"Зашифровать и сохранить",async()=>{
+            if (onReady && !image) throw Error("Выберите изображение своей подписи.");
+            const value=phrase ? phrase.read() : pass.value;
+            if (value===null) return;
+            const account=session.me.id;
+            const signature=image;
+            await saveProfile(profile,value || pass.value,signature);
+            phrase?.clear();
             data.hasVault=true;
             locked();
-            notice("Настройки подписи сохранены");
+            if (onReady) await onReady({account, signature, values:profile?.values});
+            else notice("Настройки подписи сохранены");
         },"primary");
-        frame.replaceChildren(
-            field("Образец подписи · PNG или JPEG",upload),actions(view,remove),
-            hint("Парольная фраза защищает подпись и ключ получения подписанных документов. Чтобы только получать подписи, оставьте изображение пустым."),
-            grid(field(profile?"Новая фраза для смены":"Отдельная парольная фраза",next),field("Повторите фразу",repeat)),
-            hint("Минимум 12 символов. "+(profile?"Для сохранения текущей фразы оставьте оба поля пустыми.":"")),
-            actions(save,profile&&act("Закрыть без сохранения",locked)));
+        frame.replaceChildren(field("Образец подписи · PNG или JPEG",upload),actions(view,remove),
+            hint(onReady ? "Браузер зашифрует образец. На следующем шаге проверьте документ и подтвердите подпись." :
+                "Парольная фраза защищает подпись и ключ получения подписанных документов. Чтобы только получать подписи, оставьте изображение пустым."));
+        if (phrase) frame.append(phrase.el,
+            hint("Минимум 12 символов. "+(profile?"Для сохранения текущей фразы оставьте оба поля пустыми.":"")));
+        frame.append(actions(save,profile&&act("Закрыть без сохранения",locked)));
     }
     function locked() {
         pass.value="";
-        frame.replaceChildren(field("Парольная фраза",pass),actions(asyncButton("Открыть подпись",async()=>{
-            edit(await unlock(pass.value));
-        },"primary")));
+        frame.replaceChildren(field("Парольная фраза",pass),actions(asyncButton(label,async()=>{
+            const profile=await unlock(pass.value);
+            if (onReady && profile.signature) {
+                pass.value="";
+                await onReady({account:profile.account, signature:profile.signature, values:profile.values});
+            } else edit(profile);
+        },"primary"),page("Забыли фразу?","profile-reset","btn subtle")));
     }
     if (data.hasVault) locked(); else edit();
+    if (onReady) return frame;
     return panel("Подпись",stack(hint("Подписание каждого документа подтверждается отдельно."),frame));
 }
 
@@ -309,9 +411,7 @@ function templateRow(t) {
         actions(act("Предпросмотр",()=>modal(t.title,pageViewer(()=>api(url+"/pages")),true),"small"),
             asyncButton("Скачать DOCX",async()=>{
                 const file=await api(url,{download:true});
-                const href=URL.createObjectURL(file);
-                h("a",{href,download:t.title+".docx"}).click();
-                setTimeout(()=>URL.revokeObjectURL(href),30000);
+                downloadDocx(file,t.title);
             },"small"),update && act("Загрузить версию",e=>{
                 update.hidden=!update.hidden;
                 e.currentTarget.setAttribute("aria-expanded",String(!update.hidden));
@@ -351,9 +451,23 @@ export function documentPreview(load, fallback, names) {
 function authorPreview(data,doc) {
     return documentPreview(()=>api(root+"/drafts/"+doc.id+"/pages?revision="+doc.revision),doc.preview,data.labels);
 }
+function deleteDraftButton(doc,after) {
+    return act("Удалить черновик",()=>{
+        const {id,revision,title}=doc;
+        formDialog("Удалить черновик?",h("p",{},"Черновик «",title,"» будет удалён без возможности восстановления."),
+            ()=>post("/drafts/"+encodeURIComponent(id)+"/delete",{revision}),"Удалить",{
+                danger:true,
+                after:()=>{
+                    notice("Черновик удалён");
+                    after();
+                }
+            });
+    },"small danger");
+}
 function draftEditor(data,form,doc={}) {
     const spec=form.fields;
-    let id=doc.id||"",revision=doc.revision||0;
+    const remove=deleteDraftButton(doc,()=>nav("documents","wf-mine"));
+    remove.hidden=!doc.id;
     const title=input(doc.title||form.title,{maxLength:160});
     const fields=Object.fromEntries(spec.doc.map(k=>[k,input(doc.values?.[k],{maxLength:3000})]));
     const attendees=data.people.map(p=>({person:p,box:input(p.id,{type:"checkbox",checked:doc.people?.includes(p.id)})}));
@@ -370,7 +484,7 @@ function draftEditor(data,form,doc={}) {
     const read=refs=>Object.fromEntries(Object.entries(refs).map(([k,c])=>[k,c.value.trim()]));
     function body() {
         return {title:title.value,template:form.id,values:read(fields),people:attendees.filter(r=>r.box.checked).map(r=>r.person.id),
-            rows:rows.map(read),id,revision};
+            rows:rows.map(read),id:doc.id||"",revision:doc.revision||0};
     }
     const feedback=stack(), result=stack();
     const instruction=h("textarea",{rows:2,maxLength:4000,placeholder:"Заполни год и адрес. Оставь обращение пустым."});
@@ -424,25 +538,35 @@ function draftEditor(data,form,doc={}) {
         result.replaceChildren(documentPreview(()=>post("/pages",current),null,data.labels));
         result.scrollIntoView({block:"nearest"});
     }
+    async function paper() {
+        const current=body();
+        const file=await api(root+"/download",{method:"POST",body:current,download:true});
+        downloadDocx(file,current.title+" — для печати");
+    }
     async function save() {
         const current=body();
         const saved=await post("/drafts",current);
         const changed=JSON.stringify(current)!==JSON.stringify(body());
-        id=saved.id;
-        revision=saved.revision;
-        if (!doc.id) history.replaceState(null,"","#/documents/wf-edit-"+id);
+        if (!doc.id) history.replaceState(null,"","#/documents/wf-edit-"+saved.id);
+        Object.assign(doc,{id:saved.id,revision:saved.revision,title:current.title.trim()});
+        remove.hidden=false;
         if (changed) {
             result.replaceChildren(hint("Во время сохранения поля изменились. Сохраните черновик ещё раз."));
             return;
         }
-        const snap=JSON.stringify(body());
+        const savedBody=body();
+        const signing=current.people.length>0 && spec.person.includes("signature");
+        const setup=signing && !data.hasVault ? receivingKey(()=>{data.hasVault=true;}) : null;
+        const label=signing ? "Отправить на подпись" : current.people.length ? "Запросить согласие" : "Подтвердить выпуск";
         result.replaceChildren(h("strong",{},"Черновик сохранён"),authorPreview(data,{...current,...saved}),
-            hint("После подтверждения текст и состав фиксируются. Для исправлений создайте копию и запросите согласия заново."),
-            actions(asyncButton(current.people.length?(spec.person.includes("signature")?"Отправить на подпись":"Запросить согласие"):"Подтвердить выпуск",async()=>{
-                if (snap!==JSON.stringify(body())) throw Error("Сохраните изменения перед отправкой.");
-                await post("/drafts",{...body(),send:true});
-                nav("documents","wf-view-"+id);
-            },"primary")));
+            hint("После подтверждения текст и состав фиксируются. Для исправлений создайте копию и запросите согласия заново."));
+        if (setup) result.append(setup.el);
+        result.append(actions(asyncButton(label,async()=>{
+            if (setup && !await setup.prepare()) return;
+            if (JSON.stringify(savedBody)!==JSON.stringify(body())) throw Error("Сохраните изменения перед отправкой.");
+            await post("/drafts",{...savedBody,send:true});
+            nav("documents","wf-view-"+saved.id);
+        },"primary")));
         result.scrollIntoView({block:"nearest"});
     }
     const agent=session.me.agent;
@@ -453,13 +577,13 @@ function draftEditor(data,form,doc={}) {
         },"small"))):null,
         spec.person.length?stack(h("strong",{},spec.single?"Один участник":"Участники"),
             hint("Запрашиваются "+spec.person.map(k=>data.labels[k]||"подпись").join(", ")),
-            h("div",{class:"wf-people"},attendees.map(({person:p,box})=>h("label",{},box,p.name))),
-            spec.person.includes("signature") && !data.hasVault && page("Настроить получение подписей","profile")):null,
+            h("div",{class:"wf-people"},attendees.map(({person:p,box})=>h("label",{},box,p.name)))):null,
         agent?.propose && agent?.lookup && (spec.doc.length||spec.row.length)?
             h("details",{class:"wf-help"},h("summary",{},"Заполнить с помощником"),stack(
                 hint("Помощнику передаются общие поля и строки предметов. Вопросы о личных данных участник решает сам."),
                 instruction,actions(asyncButton("Предложить заполнение",fill)),feedback)):null,
-        actions(act("Предпросмотр",inspect),asyncButton("Сохранить и проверить",save,"primary"),page("К черновикам","mine")));
+        actions(act("Предпросмотр",inspect),asyncButton("Скачать DOCX для печати",paper,"","download"),
+            asyncButton("Сохранить и проверить",save,"primary"),page("К черновикам","mine"),remove));
     editor.addEventListener("input",event=>{
         if (event.target!==instruction) result.replaceChildren();
     });
@@ -467,26 +591,17 @@ function draftEditor(data,form,doc={}) {
 }
 
 function review(data,id,doc) {
-    const pass=password();
     const signing=doc.required.includes("signature");
     const pages=root+"/inbox/"+id+"/pages?binding="+encodeURIComponent(doc.binding);
     const stage=stack(documentPreview(()=>api(pages),doc.preview,data.labels));
     const choice=async payload=>{
         await post("/inbox/"+id,{...payload,binding:doc.binding});
-        pass.value="";
         stage.replaceChildren();
         nav("documents","wf-inbox");
     };
-    const approve=async()=>{
+    const approve=async(profile)=>{
         const bio=await api(root+"/bio");
-        let profile={account:bio.account};
-        if (signing) {
-            try {
-                profile=await unlock(pass.value);
-            } finally {
-                pass.value="";
-            }
-        }
+        profile ??= {account:bio.account};
         if (profile.account!==bio.account || bio.account!==session.me?.id) throw Error("Аккаунт изменился.");
         if (!signing && !bio.revision) throw Error("Сначала сохраните анкету в разделе «Мои данные».");
         profile.values=bio.revision?bio.values:(profile.values || {});
@@ -513,10 +628,11 @@ function review(data,id,doc) {
     };
     if (doc.phase==="waiting") {
         if (doc.decision==="approve") stage.append(actions(asyncButton("Отозвать согласие",()=>choice({choice:"withdraw"}))));
-        else stage.append(signing && !data.hasVault ? page("Настроить подпись","profile","btn") :
-            stack(signing && field("Парольная фраза",pass),actions(asyncButton(doc.key_list?"Проверить подпись":"Показать мою строку",approve,"primary"),
-                page("Мои данные","profile"))),
-            actions(asyncButton("Отклонить",()=>choice({choice:"decline"}),"small")));
+        else {
+            const label=doc.key_list?"Проверить подпись":"Показать мою строку";
+            stage.append(signing ? signatureEditor(data,approve,label) : actions(asyncButton(label,approve,"primary")),
+                actions(page("Мои данные","profile"),asyncButton("Отклонить",()=>choice({choice:"decline"}),"small")));
+        }
     }
     return panel(doc.title,stack(hint("Автор · "+doc.author+" · Версия "+doc.binding.slice(0,10)+" · "+phases[doc.decision]),
         hint((doc.key_list ? "Проверьте список для вахты. " : "Вам показаны общий текст и ваша строка. ")+
@@ -527,18 +643,19 @@ function completed(data,doc) {
     const encrypted=doc.people.length>0 && !doc.bio_only;
     const ready=doc.phase!=="cancelled" && doc.decisions.every(d=>d.decision==="approve");
     async function issue() {
-        const profile=encrypted?await unlock(pass.value):null;
+        const profile=encrypted?await unlock(pass.value,doc.id):null;
         pass.value="";
         const response=await post("/issue/"+doc.id,{});
         const file=await completedFile(response,profile);
-        const url=URL.createObjectURL(file);
-        h("a",{href:url,download:doc.title.replace(/[\\/:*?"<>|]/g,"_")+".docx"}).click();
-        setTimeout(()=>URL.revokeObjectURL(url),30000);
+        downloadDocx(file,doc.title);
         notice("Документ собран в браузере");
     }
     return panel(doc.title,stack(hint(phases[doc.phase]+" · Версия "+doc.binding.slice(0,10)),
         doc.decisions.length?table(["Участник","Решение"],doc.decisions.map(d=>[d.name,phases[d.decision]])):null,
-        ready?stack(encrypted?field("Парольная фраза автора",pass):null,actions(asyncButton("Скачать DOCX",issue,"primary"))):
+        doc.archived_vault && doc.phase!=="cancelled" && hint("Для этого документа нужна прежняя фраза автора. Если вы её забыли, запросите подписи заново."),
+        ready?stack(encrypted?field(doc.archived_vault?"Прежняя фраза автора":"Парольная фраза автора",pass):null,
+            actions(asyncButton("Скачать DOCX",issue,"primary"),
+                encrypted && !doc.archived_vault && page("Забыли фразу?","profile-reset","btn subtle"))):
             doc.phase==="waiting" && hint("Скачать документ можно после согласия всех участников."),
         authorPreview(data,doc),actions(doc.key_list ? link("К ключам помещений","room-keys") : page("Создать копию","copy-"+doc.id),
             doc.phase==="waiting" && asyncButton("Отозвать запрос",async()=>{
@@ -547,20 +664,28 @@ function completed(data,doc) {
                 nav("documents","wf-mine");
             },"small"))));
 }
+function myDocuments(docs) {
+    const list=table(["Документ","Этап","Согласия","Обновлён","Действия"],docs.map(doc=>{
+        const editable=doc.phase==="draft";
+        return [page(doc.title,(editable?"edit-":"view-")+doc.id),phases[doc.phase],
+            doc.total?doc.signed+" / "+doc.total:"",when(doc.updated),editable?deleteDraftButton(doc,refresh):""];
+    }),"Выберите шаблон для первого документа");
+    list.classList.add("wf-mine");
+    return panel("Мои документы",list,page("Из шаблона","templates","btn primary"));
+}
 export async function formsPage(route) {
     const data=await api(root);
     const [,view,id]=route.split("-");
     const pending=data.inbox.filter(x=>x.decision==="pending").length;
     let active=view, content;
-    if (view==="profile" || view==="team") content=await personalPanel(view);
+    if (view==="profile" && id==="reset") content=await resetPanel();
+    else if (view==="profile" || view==="team") content=await personalPanel(view);
     else if (view==="inbox") content=panel("Запросы на подпись",table(["Документ","Автор","Решение"],
         data.inbox.map(d=>[page(d.title,"sign-"+d.id),d.author,phases[d.decision]]),"Нет запросов на подпись"));
     else if (view==="sign") {
         active="inbox";content=review(data,id,await api(root+"/inbox/"+id));
     } else if (view==="templates" && data.write) content=templates(data);
-    else if (view==="mine" && data.write) content=panel("Мои документы",table(["Документ","Этап","Согласия","Обновлён"],
-        data.mine.map(d=>[page(d.title,(d.phase==="draft"?"edit-":"view-")+d.id),phases[d.phase],d.total?d.signed+" / "+d.total:"—",when(d.updated)]),
-        "Выберите шаблон для первого документа"),page("Из шаблона","templates","btn primary"));
+    else if (view==="mine" && data.write) content=myDocuments(data.mine);
     else if (data.write && ["new","edit","view","copy"].includes(view)) {
         active="mine";
         const doc=view==="new"?{}:await api(root+"/drafts/"+id);

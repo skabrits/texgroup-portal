@@ -444,6 +444,22 @@ class PortalCase(PortalFixture):
                 self.assertEqual(response.headers["location"],"/#/equipment/"+tag)
                 client=self.browsers["other"]; client.cookies.clear(); client.cookies.set("portal_session",session)
                 self.assertIn("request.decide",client.get("/api/v1/me").json()["permissions"])
+                account = client.get("/api/v1/me").json()["id"]
+                def reset_login(owner):
+                    nonlocal params, signed
+                    with transaction() as s:
+                        to, challenge = identity.login_url(s, signature_reset={"account":owner, "revision":4})
+                        params = parse_qs(urlsplit(to).query)
+                        self.assertEqual(params["prompt"], ["login"])
+                        claims["nonce"] = params["nonce"][0]
+                        signed = jwt.encode(claims, private, algorithm="RS256", headers={"kid":"test"})
+                        with patch("portal.identity.httpx.post",side_effect=exchange):
+                            return identity.callback(s, "sample-code", challenge, challenge, with_destination=True)
+                with self.assertRaises(Problem):
+                    reset_login("someone-else")
+                token, destination = reset_login(account)
+                self.assertEqual(destination, "/#/documents/wf-profile-reset")
+                self.assertNotEqual(token, session)
                 flags["groups"]=["tg-team","tg-sound"]
                 r=self.apply_request(); self.assertEqual(client.post("/api/v1/commands/request.decide",json={"id":r["id"],"decision":"approve","version":2}).status_code,403)
                 flags["down"]=True

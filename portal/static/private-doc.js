@@ -27,9 +27,10 @@ async function derive(pass, salt) {
     return crypto.subtle.deriveKey({name:"PBKDF2",hash:"SHA-256",salt,iterations:600000},
         phrase, aes, false, ["encrypt","decrypt"]);
 }
-export async function unlock(pass) {
+export async function unlock(pass, documentId="") {
     available();
-    const v = await api("/api/v1/forms/vault");
+    const path="/api/v1/forms/vault"+(documentId?"?document="+encodeURIComponent(documentId):"");
+    const v = await api(path);
     if (!v.revision) throw Error("Настройте подпись в разделе «Мои данные».");
     if (v.account !== session.me.id) throw Error("Аккаунт изменился.");
     try {
@@ -40,7 +41,7 @@ export async function unlock(pass) {
         throw Error("Проверьте парольную фразу. Профиль не удалось открыть.");
     }
 }
-async function protectProfile(profile, pass, signature) {
+async function protectProfile(profile, pass, signature, initialRevision=0) {
     available();
     if (pass.length < 12) throw Error("Нужно не менее 12 символов в парольной фразе.");
     const account = session.me.id;
@@ -48,7 +49,7 @@ async function protectProfile(profile, pass, signature) {
     if (!profile) {
         const keys = await crypto.subtle.generateKey({...rsa, modulusLength:2048,
             publicExponent:new Uint8Array([1,0,1])},true,["encrypt","decrypt"]);
-        profile = {revision:0, public:base64(await crypto.subtle.exportKey("spki",keys.publicKey)),
+        profile = {revision:initialRevision, public:base64(await crypto.subtle.exportKey("spki",keys.publicKey)),
             private:base64(await crypto.subtle.exportKey("pkcs8",keys.privateKey))};
     }
     const iv = random(12), salt = random(16);
@@ -67,6 +68,11 @@ async function protectProfile(profile, pass, signature) {
 export async function saveProfile(profile, pass, signature) {
     const body=await protectProfile(profile, pass, signature);
     await api("/api/v1/forms/vault",{method:"POST",body});
+}
+export async function resetProfile(info, pass, signature) {
+    if (info.account!==session.me?.id) throw Error("Аккаунт изменился.");
+    const vault=await protectProfile(null,pass,signature,info.revision);
+    await api("/api/v1/forms/vault/reset",{method:"POST",body:{vault,stamp:info.stamp,confirmed:true}});
 }
 export async function prepareMigration(pass) {
     const old=await unlock(pass);

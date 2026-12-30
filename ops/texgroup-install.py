@@ -26,7 +26,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import UUID
 
-VERSION = "1.40.1"
+VERSION = "1.41.0"
 BASE = Path("/home/texgroup")
 ROOT = BASE / "texgroup-portal"
 VAULT = BASE / "vault"
@@ -1349,6 +1349,11 @@ def config_for(pack, network, runner):
                     default.replace(VERSION, "1.36.0"),
                     default.replace(VERSION, "1.37.0"),
                     default.replace(VERSION, "1.38.0"),
+                    default.replace(VERSION, "1.39.0"),
+                    default.replace(VERSION, "1.40.0"),
+                    default.replace(VERSION, "1.40.1"),
+                    default.replace(VERSION, "1.40.3"),
+                    default.replace(VERSION, "1.40.2"),
                     default.replace("texgroup-iam:1.8.7", "texgroup-iam:1.8.6"),
                     default.replace("texgroup-iam:1.8.7", "texgroup-iam:1.8.5"),
                     default.replace("texgroup-iam:1.8.7", "texgroup-iam:1.8.4"),
