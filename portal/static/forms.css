@@ -21,7 +21,9 @@
 .wf-sheet tr:first-child{background:var(--paper);font-weight:600}
 .wf-help summary{cursor:pointer;color:var(--teal);font-weight:650;padding:.45rem 0}
 .wf-help[open] summary{margin-bottom:.65rem}
-.wf-sign{display:block;width:9rem;background:white;border-radius:5px}
+.wf-sign{display:block;width:9rem;max-width:100%;height:auto}
+.wf-sheet td:has(> .wf-sign){vertical-align:middle}
+.wf-sheet td > .wf-sign{margin-inline:auto}
 .wf-tags .btn{white-space:normal;overflow-wrap:anywhere;text-align:left}
 .wf-stack .panel{margin-bottom:0}
 .wf-mine td:first-child{overflow-wrap:anywhere}
@@ -39,7 +41,7 @@
 .wf-reader:fullscreen .wf-viewport{flex:auto;max-height:none;min-height:0}
 .wf-paper{position:relative;margin:auto;box-shadow:0 2px 9px #172a3233;background:white}
 .wf-paper .wf-page{display:block;width:100%;height:auto}
-.wf-paper .wf-ink{position:absolute;object-fit:contain;background:white;outline:1px solid white}
+.wf-paper .wf-ink{position:absolute;object-fit:contain;object-position:center;pointer-events:none}
 .wf-reader .wf-sheet{border:none}
 .wf-template-row{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:.8rem;padding-bottom:1rem;border-bottom:1px solid var(--line)}
 .wf-template-row .wf-stack{gap:.25rem}

@@ -1014,5 +1014,15 @@ class AgentRuntime(PortalFixture):
         self.assertEqual(result.status_code,200,result.text)
         self.assertEqual(result.json()["fields"][0]["value"],"2026")
         self.assertNotIn("person.fio",str(self.outgoing))
+        saved = client.post("/api/v1/forms/drafts", headers=headers,
+                            json={"template":body["template"], "title":"Личный черновик"})
+        self.assertEqual(saved.status_code,200)
+        removed = client.post("/api/v1/forms/templates/" + body["template"] + "/delete",
+                              headers=headers, json={"confirmed":True})
+        self.assertEqual(removed.status_code,200)
+        self.assertEqual(client.post("/api/v1/agent/compose-form",json=body).status_code,404)
+        body["draft_id"] = saved.json()["id"]
+        self.assertEqual(client.post("/api/v1/agent/compose-form",json=body).status_code,200)
+        self.assertNotIn(body["draft_id"],str(self.outgoing))
         self.mock_answer=pack({"tool":"document","message":"","fields":[{"key":"person.fio","value":"Пётр"}]})
         self.assertEqual(client.post("/api/v1/agent/compose-form",json=body).status_code,422)

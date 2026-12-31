@@ -3,18 +3,21 @@ from base64 import b64encode
 from copy import deepcopy
 from io import BytesIO
 import re
-from secrets import token_bytes
 from zipfile import ZipFile
 
 from docx import Document
+from docx.enum.style import WD_STYLE_TYPE
+from docx.enum.table import WD_CELL_VERTICAL_ALIGNMENT
+from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement, parse_xml
 from docx.oxml.ns import qn
 from docx.opc.constants import RELATIONSHIP_TYPE as RT
-from docx.shared import Mm
+from docx.shared import Mm, Pt
 from docx.text.paragraph import Paragraph
 from docx.text.run import Run
 from lxml import etree
 from PIL import Image, ImageDraw
+from PIL.PngImagePlugin import PngInfo
 
 from .db import Problem, require, uid
 from .word_import import document, load_template, unpack
@@ -100,11 +103,7 @@ def scan(source, available):
     return {**fields, "single": single}
 
 
-def signature_width(run):
-    cells = run._r.xpath("ancestor::w:tc")
-    if not cells:
-        return 24
-    cell = cells[-1]
+def signature_width(cell):
     try:
         width = cell.width
         if not width:
@@ -116,24 +115,70 @@ def signature_width(run):
                 width = sum(col.w for col in cols)
     except (ValueError, TypeError, AttributeError):
         raise Problem(422, "Проверьте ширину столбца для подписи.") from None
-    return min(24, max(3, width / Mm(1) - 4)) if width else 24
+    available = min(24, max(3, width / Mm(1) - 4)) if width else 24
+    heights = cell.xpath("../w:trPr/w:trHeight[@w:hRule='exact']/@w:val")
+    if heights and re.fullmatch("[0-9]{1,8}", heights[0]):
+        # A fixed-height row clips oversized inline pictures instead of growing.
+        height_mm = int(heights[0]) * 25.4 / 1440
+        available = min(available, max(1, (height_mm - 1.5) * 3))
+    return available
 
 
-def image_slot(doc, run, index, slots, proof):
-    # Word deduplicates identical image parts. Keep a distinct part per signer.
+def center_signature(cell, paragraph, styles):
+    # Leave mixed cells (e.g. name and signature) in the template author's layout.
+    if len(cell.findall(qn("w:p"))) != 1 or cell.find(qn("w:tbl")) is not None:
+        return
+    cell.get_or_add_tcPr().vAlign_val = WD_CELL_VERTICAL_ALIGNMENT.CENTER
+    # Writer takes the minimum line height from the paragraph style even for
+    # a picture-only paragraph. Inherit borders/shading, not the text baseline.
+    base = paragraph.style
+    key = base.style_id if base else None
+    if key not in styles:
+        collection = paragraph.part.document.styles
+        name = f"TeXgroup Signature {len(styles) + 1}"
+        if name in collection:
+            name += " " + uid()
+        style = collection.add_style(name, WD_STYLE_TYPE.PARAGRAPH)
+        style.base_style = base
+        style.font.size = Pt(1)
+        style.hidden = True
+        styles[key] = style
+    paragraph.style = styles[key]
+    paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    fmt = paragraph.paragraph_format
+    fmt.space_before = fmt.space_after = Pt(0)
+    fmt.left_indent = fmt.right_indent = fmt.first_line_indent = Pt(0)
+    fmt.line_spacing = 1.0
+    # Empty runs left by a split Word field can still raise the line's baseline.
+    for run in paragraph.runs:
+        run.font.size = Pt(1)
+
+
+def signature_png(proof=False):
     output = BytesIO()
-    image = Image.new("RGB", (300, 100), "white")
-    # A static logo from the template must never share a private signature part.
-    for x in range(6):
-        image.putpixel((x, 0), tuple(token_bytes(3)))
+    image = Image.new("RGBA", (300, 100))
+    # Word deduplicates identical parts. Distinguish slots without visible pixels.
+    metadata = PngInfo()
+    metadata.add_text("slot", uid())
     if proof:
         pen = ImageDraw.Draw(image)
         pen.rounded_rectangle((1, 1, 298, 98), radius=8, outline="#779890", width=3)
         pen.line((34, 72, 266, 72), fill="#779890", width=3)
         pen.polygon([(136, 55), (138, 42), (167, 13), (178, 24), (149, 53)], fill="#537a73")
-    image.save(output, "PNG")
-    width = signature_width(run)
-    shape = run.add_picture(output, width=Mm(width), height=Mm(width / 3))
+    image.save(output, "PNG", pnginfo=metadata)
+    return output.getvalue()
+
+
+def image_slot(doc, run, index, slots, proof, styles):
+    cells = run._r.xpath("ancestor::w:tc")
+    width = signature_width(cells[-1]) if cells else 24
+    if cells:
+        center_signature(cells[-1], run._parent, styles)
+    image = BytesIO(signature_png(proof))
+    shape = run.add_picture(image, width=Mm(width), height=Mm(width / 3))
+    # Writer otherwise reserves additional space around an inline image.
+    for side in ("distL", "distR", "distT", "distB"):
+        shape._inline.set(side, "0")
     ref = shape._inline.graphic.graphicData.pic.blipFill.blip.embed
     path = str(doc.part.related_parts[ref].partname).lstrip("/")
     slots[path] = index
@@ -169,6 +214,7 @@ def render(source, data, *, participant=None, export=False, proof=None):
     doc = document(source)
     body = doc._element.body
     slots, markers, preview = {}, {}, []
+    signature_styles = {}
     serial = uid()
     hidden = False
     people = data["people"]
@@ -225,7 +271,7 @@ def render(source, data, *, participant=None, export=False, proof=None):
                             "Подпись должна занимать отдельный абзац или ячейку")
                     replace_text(part, "")
                     run = Run(part.getparent(), Paragraph(node, doc))
-                    image_slot(doc, run, names.get(person, 0), slots, proof is not None)
+                    image_slot(doc, run, names.get(person, 0), slots, proof is not None, signature_styles)
                 else:
                     replace_text(part, before + value + after)
         count += len(display)
@@ -279,7 +325,7 @@ def render(source, data, *, participant=None, export=False, proof=None):
     output = BytesIO()
     doc.save(output)
     if export == "preview":
-        return output.getvalue(), {"text":preview + footers, "empty":sorted(empty)}
+        return output.getvalue(), {"text":preview + footers, "empty":sorted(empty), "images":list(slots)}
     if export == "paper":
         return output.getvalue()
     with ZipFile(output) as z:

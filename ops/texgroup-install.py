@@ -26,7 +26,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import UUID
 
-VERSION = "1.41.0"
+VERSION = "1.41.4"
 BASE = Path("/home/texgroup")
 ROOT = BASE / "texgroup-portal"
 VAULT = BASE / "vault"
@@ -1244,8 +1244,15 @@ print(json.dumps(data))
     for name in TEMPLATES:
         path = ROOT / name
         regular(path)
-        if path.exists() and path.read_text() != pack[name]:
-            previous = hashlib.sha256(path.read_text().encode()).hexdigest()
+        if path.exists():
+            current = path.read_text()
+            if current == pack[name]:
+                continue
+            # Recent Compose templates differ only in the pinned portal image.
+            if any(current == pack[name].replace(PORTAL, "skabrits/texgroup-portal:" + version)
+                   for version in ("1.39.0", "1.40.0", "1.40.1", "1.40.2", "1.40.3", "1.41.0", "1.41.1", "1.41.2", "1.41.3")):
+                continue
+            previous = hashlib.sha256(current.encode()).hexdigest()
             if previous in (IAM_181_TEMPLATES.get(name), PRIOR_129.get(name), PRIOR_130.get(name),
                             PRIOR_131.get(name), PRIOR_133.get(name), PRIOR_134.get(name), PRIOR_135.get(name),
                             PRIOR_136.get(name), PRIOR_137.get(name), PRIOR_138.get(name)):
@@ -1352,8 +1359,12 @@ def config_for(pack, network, runner):
                     default.replace(VERSION, "1.39.0"),
                     default.replace(VERSION, "1.40.0"),
                     default.replace(VERSION, "1.40.1"),
-                    default.replace(VERSION, "1.40.3"),
                     default.replace(VERSION, "1.40.2"),
+                    default.replace(VERSION, "1.40.3"),
+                    default.replace(VERSION, "1.41.0"),
+                    default.replace(VERSION, "1.41.1"),
+                    default.replace(VERSION, "1.41.2"),
+                    default.replace(VERSION, "1.41.3"),
                     default.replace("texgroup-iam:1.8.7", "texgroup-iam:1.8.6"),
                     default.replace("texgroup-iam:1.8.7", "texgroup-iam:1.8.5"),
                     default.replace("texgroup-iam:1.8.7", "texgroup-iam:1.8.4"),

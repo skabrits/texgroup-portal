@@ -116,6 +116,29 @@ class RoomKeys(PortalFixture):
         self.post("preview",dict(body,grants=ids[1:]),409)
         self.assertIn("disabled",[g["status"] for g in self.get("chief","room-keys")["grants"]])
 
+    def test_delete_list_preserves_grants_and_blocks_replay(self):
+        chief = self.people["chief"]
+        with transaction() as s:
+            s.run("INSERT INTO personal_vaults VALUES(?,?,?,?)", (chief,1,"fake-public","{}"))
+        grant = dict(rooms=["store"], people=[self.people["rookie"]], starts=self.day)
+        ids = self.post("grant", grant).json()["created"]
+        body = dict(grants=ids, day=self.day, recipient="На вахту", signer=chief)
+        body.update(stamp=self.post("preview", body).json()["stamp"], nonce="testsend")
+        ident = self.post("document", body).json()["id"]
+        template = "/api/v1/forms/templates/" + form_docs.KEY_LIST + "/delete"
+        self.assertEqual(self.browsers["chief"].post(template, headers={"X-Portal-Actor":chief},
+                                                    json={"confirmed":True}).status_code, 403)
+        # A page still open from 1.41.3 can complete its pending confirmation.
+        path = f"forms/drafts/{ident}/delete-test"
+        info = self.get("chief", path)
+        result = self.browsers["chief"].post("/api/v1/" + path, headers={"X-Portal-Actor":chief},
+                                              json={"stamp":info["stamp"], "confirmed_test":True})
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(self.get("chief", "forms")["inbox"], [])
+        self.assertEqual([g["id"] for g in self.get("chief", "room-keys")["grants"]], ids)
+        self.post("document", body, 409)
+        self.assertNotEqual(self.post("document", dict(body, nonce="newrequest")).json()["id"], ident)
+
     def test_approval_and_issue_require_unchanged_grants(self):
         chief = self.people["chief"]
         def forms(path, body, expected=200):

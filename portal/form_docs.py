@@ -8,7 +8,7 @@ from cryptography.hazmat.primitives.asymmetric.rsa import RSAPublicKey
 from fastapi import APIRouter, File, Form, Request, UploadFile
 from fastapi.responses import JSONResponse, Response
 from io import BytesIO
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 
 from . import iam, identity, participants, transfers, word_forms as word, word_preview
 from .access import from_row
@@ -83,6 +83,16 @@ class Document(Strict):
 
 class Revision(Strict):
     revision: int = Field(ge=1)
+
+
+class TemplateRemoval(Strict):
+    confirmed: bool
+
+
+class DocumentRemoval(Strict):
+    stamp: str = Field(pattern="^[0-9a-f]{64}$")
+    # Older tabs send the confirmation under its 1.41.3 name.
+    confirmed: bool = Field(validation_alias=AliasChoices("confirmed", "confirmed_test"))
 
 
 class Consent(Strict):
@@ -235,7 +245,7 @@ def save_participant_bio(request: Request, ident: str, body: BioFields):
 
 def templates(s, viewer=None):
     rows = s.rows("""SELECT t.id,t.title,t.fields,t.creator FROM word_templates t
-                     WHERE t.id<>? AND NOT EXISTS (
+                     WHERE t.id<>? AND t.deleted=0 AND NOT EXISTS (
                        SELECT 1 FROM word_template_revisions v WHERE v.previous_id=t.id)
                      ORDER BY t.created DESC,t.id""", (KEY_LIST,))
     result = []
@@ -459,24 +469,61 @@ def register(request, title, source, previous=""):
         a.action("document.save")
         owner = a.id
         if previous:
-            original, _ = template(s, previous)
-            require(previous != KEY_LIST and (original["creator"] == a.id or a.chief),
-                    "Обновить шаблон может его автор или глава техгруппы.", 403)
-            require(not s.one("SELECT 1 FROM word_template_revisions WHERE previous_id=?", (previous,)),
-                    "Уже загружена новая версия. Обновите список шаблонов.", 409)
-            owner = original["creator"]
+            owner = editable_template_owner(s, a, previous)
         ident = uid()
-        s.run("INSERT INTO word_templates VALUES(?,?,?,?,?,?)", (ident, title.strip(), owner, source, pack(spec), now()))
+        s.run("INSERT INTO word_templates(id,title,creator,source,fields,created) VALUES(?,?,?,?,?,?)",
+              (ident, title.strip(), owner, source, pack(spec), now()))
         if previous:
             s.run("INSERT INTO word_template_revisions(previous_id,next_id) VALUES(?,?)", (previous,ident))
         s.audit(a.id, "forms.template", ident, {"previous":previous} if previous else None)
         return {"id":ident, "fields":spec, "title":title}
 
 
-def template(s, ident):
-    row = s.one("SELECT * FROM word_templates WHERE id=?", (ident,))
+def editable_template_owner(s, actor, ident):
+    row = s.one("SELECT creator FROM word_templates WHERE id=? AND deleted=0", (ident,))
     require(row, "Шаблон не найден", 404)
+    require(ident != KEY_LIST and (row["creator"] == actor.id or actor.chief),
+            "Изменить или удалить шаблон может его автор или глава техгруппы.", 403)
+    require(not s.one("SELECT 1 FROM word_template_revisions WHERE previous_id=?", (ident,)),
+            "Уже загружена новая версия. Обновите список шаблонов.", 409)
+    return row["creator"]
+
+
+def prune_deleted_templates(s):
+    s.run("""DELETE FROM word_templates WHERE deleted=1 AND NOT EXISTS (
+             SELECT 1 FROM word_drafts WHERE template=word_templates.id)""")
+
+
+@router.post("/templates/{ident}/delete", include_in_schema=False)
+def delete_template(request: Request, ident: str, body: TemplateRemoval):
+    with transaction() as s:
+        a = visitor(s, request, True)
+        a.action("document.save")
+        editable_template_owner(s, a, ident)
+        require(body.confirmed, "Подтвердите удаление шаблона.")
+        # Remove the entire chain from the picker. A document pins only its own version.
+        s.run("""WITH RECURSIVE versions(id) AS (
+                     SELECT id FROM word_templates WHERE id=?
+                     UNION
+                     SELECT r.previous_id FROM word_template_revisions r JOIN versions v ON v.id=r.next_id
+                 )
+                 UPDATE word_templates SET deleted=1 WHERE id IN (SELECT id FROM versions)""", (ident,))
+        s.run("""DELETE FROM word_template_revisions WHERE next_id IN (
+                 SELECT id FROM word_templates WHERE deleted=1)""")
+        prune_deleted_templates(s)
+        s.audit(a.id, "forms.template.delete", ident)
+        return {"id":ident, "deleted":True}
+
+
+def template(s, ident, *, document=None):
+    row = s.one("SELECT * FROM word_templates WHERE id=?", (ident,))
+    require(row and (not row["deleted"] or (document and document["template"] == ident)),
+            "Шаблон не найден", 404)
     return row, json.loads(row["fields"])
+
+
+def document_template(s, doc):
+    return template(s, doc["template"], document=doc)
 
 
 def sample(source, spec, labels):
@@ -536,8 +583,8 @@ def draft(s, ident, author=None):
     return row
 
 
-def verified(s, body):
-    form, fields = template(s, body.template)
+def verified(s, body, document):
+    form, fields = template(s, body.template, document=document)
     data = body.model_dump(include={"values", "people", "rows"})
     choices = participants.by_reference(directory(s)) if body.people else {}
     require(set(body.people) <= choices.keys(), "Проверьте список участников")
@@ -566,11 +613,11 @@ def save(request: Request, body: Document):
 def persist(s, a, body, *, key_list=None):
     require((body.template == KEY_LIST) == (key_list is not None),
             "Сформируйте список для вахты в разделе «Ключи»", 403)
-    form, data, fields, choices = verified(s, body)
+    old = draft(s, body.id, a.id) if body.id else None
+    form, data, fields, choices = verified(s, body, old)
     if key_list is not None:
         data["key_list"] = key_list
     ident = body.id or uid()
-    old = draft(s, ident, a.id) if body.id else None
     require((old and old["phase"] == "draft" and old["revision"] == body.revision)
             or (not old and not body.revision), "Черновик уже отправлен или изменён", 409)
     if body.send and old:
@@ -594,6 +641,8 @@ def persist(s, a, body, *, key_list=None):
              title=excluded.title,template=excluded.template,revision=excluded.revision,phase=excluded.phase,
              body=excluded.body,binding=excluded.binding,updated=excluded.updated""",
           (ident, body.title, a.id, body.template, revision, phase, pack(data), binding, now()))
+    if old and old["template"] != body.template:
+        prune_deleted_templates(s)
     if body.send:
         for key in data["people"]:
             person = choices[key]
@@ -627,7 +676,60 @@ def delete_draft(request: Request, ident: str, body: Revision):
                            WHERE id=? AND author=? AND phase='draft' AND revision=?""",
                         (ident, a.id, body.revision))
         require(deleted.rowcount == 1, "Черновик изменился. Обновите список и проверьте его ещё раз.", 409)
+        prune_deleted_templates(s)
         s.audit(a.id, "forms.delete", ident, {"revision":body.revision})
+        return {"id":ident, "deleted":True}
+
+
+def release_archived_vault(s, doc):
+    revision = doc["archived_vault"]
+    if revision is not None:
+        s.run("""DELETE FROM word_vault_archive WHERE account=? AND revision=?
+                 AND NOT EXISTS (SELECT 1 FROM word_drafts WHERE author=? AND archived_vault=?)""",
+              (doc["author"], revision, doc["author"], revision))
+
+
+def removal_snapshot(s, a, ident):
+    a.action("document.save")
+    doc = draft(s, ident, a.id)
+    check_list(s, a, doc)
+    require(doc["phase"] in ("waiting", "cancelled", "issued"), "Обновите список черновиков.", 409)
+    # Sending fixes the document revision. Decisions and issuance can still
+    # change while the confirmation dialog is open.
+    decisions = s.rows("""SELECT account,decision,updated FROM word_consents WHERE draft=?
+                          UNION ALL SELECT ref,'invited','' FROM word_pending WHERE draft=?
+                          ORDER BY account""", (ident, ident))
+    stamp = digest(pack([a.id, ident, doc["binding"], doc["phase"], doc["updated"], decisions]))
+    return doc, {"title":doc["title"], "phase":doc["phase"], "updated":doc["updated"],
+                 "version":doc["binding"][:10], "stamp":stamp, "total":len(decisions),
+                 "signed":sum(row["decision"] == "approve" for row in decisions)}
+
+
+@router.get("/drafts/{ident}/delete-test", include_in_schema=False)
+@router.get("/drafts/{ident}/remove", include_in_schema=False)
+def preview_removal(request: Request, ident: str):
+    with transaction() as s:
+        a = visitor(s, request, refresh=True)
+        _, info = removal_snapshot(s, a, ident)
+        return info
+
+
+@router.post("/drafts/{ident}/delete-test", include_in_schema=False)
+@router.post("/drafts/{ident}/remove", include_in_schema=False)
+def remove_document(request: Request, ident: str, body: DocumentRemoval):
+    with transaction() as s:
+        a = visitor(s, request, True)
+        doc, info = removal_snapshot(s, a, ident)
+        require(body.confirmed, "Подтвердите удаление документа.")
+        require(body.stamp == info["stamp"], "Этап или ответы изменились. Откройте удаление заново.", 409)
+        s.run("DELETE FROM word_pending WHERE draft=?", (ident,))
+        s.run("DELETE FROM word_consents WHERE draft=?", (ident,))
+        deleted = s.run("""DELETE FROM word_drafts WHERE id=? AND author=? AND phase=? AND revision=?""",
+                        (ident, a.id, doc["phase"], doc["revision"]))
+        require(deleted.rowcount == 1, "Документ изменился. Обновите список.", 409)
+        release_archived_vault(s, doc)
+        prune_deleted_templates(s)
+        s.audit(a.id, "forms.delete", ident, {"revision":doc["revision"], "phase":doc["phase"]})
         return {"id":ident, "deleted":True}
 
 
@@ -638,13 +740,13 @@ def detail(request: Request, ident: str):
         a.action("document.save")
         doc = draft(s, ident, a.id)
         check_list(s, a, doc)
-        form, spec = template(s, doc["template"])
+        form, spec = document_template(s, doc)
         consents = s.rows("""SELECT c.account,c.decision,c.updated,p.name FROM word_consents c
                              JOIN principals p ON p.id=c.account WHERE c.draft=?""", (ident,))
         consents.extend(s.rows("""SELECT ref AS account,'invited' AS decision,'' AS updated,name
                                  FROM word_pending WHERE draft=?""", (ident,)))
         return {**doc, **doc["body"], "decisions":consents, "preview":word.render(form["source"], doc["body"]),
-                "form":{"id":form["id"],"title":form["title"],"fields":spec}}
+                "form":{"id":form["id"],"title":form["title"],"fields":spec,"deleted":bool(form["deleted"])}}
 
 
 def review_draft(s, a, ident):
@@ -712,7 +814,8 @@ def prepare_copy(request, body, *, paper=False):
         a = visitor(s, request, True)
         a.action("document.save")
         require(body.template != KEY_LIST, "Откройте список в разделе «Ключи».", 403)
-        form, data, spec, people = verified(s, body)
+        saved = draft(s, body.id, a.id) if body.id else None
+        form, data, spec, people = verified(s, body, saved)
         fields, info = proof_fields(s, a, data, people, spec["person"])
         if paper:
             s.audit(a.id, "forms.print", form["id"], {"count":len(data["people"])})
@@ -741,7 +844,7 @@ def author_pages(request: Request, ident: str, revision: int):
         doc = draft(s, ident, a.id)
         check_list(s, a, doc)
         require(revision == doc["revision"], "Обновите изменённый документ.", 409)
-        form, spec = template(s, doc["template"])
+        form, spec = document_template(s, doc)
         snapshot = ident if doc["phase"] == "issued" and doc["body"].get("bio_only") else None
         fields, info = proof_fields(s, a, doc["body"], participants.by_reference(directory(s)),
                                     spec["person"], issued_snapshot=snapshot)
@@ -754,7 +857,7 @@ def signer_pages(request: Request, ident: str, binding: str, bio_revision: int |
         a = visitor(s, request, refresh=True)
         doc, _ = review_draft(s, a, ident)
         require(binding == doc["binding"], "Откройте текущую версию документа.", 409)
-        form, spec = template(s, doc["template"])
+        form, spec = document_template(s, doc)
         personal = bio_for(s, a.id)
         if bio_revision is not None:
             require(personal["revision"] == bio_revision, "Анкета изменилась. Откройте её заново.", 409)
@@ -768,7 +871,7 @@ def review(request: Request, ident: str):
     with transaction() as s:
         a = visitor(s, request)
         doc, decision = review_draft(s, a, ident)
-        form, spec = template(s, doc["template"])
+        form, spec = document_template(s, doc)
         owner = s.one("""SELECT p.name, v.public_key FROM principals p
                          LEFT JOIN personal_vaults v ON p.id=v.account WHERE p.id=?""", (doc["author"],))
         if doc["archived_vault"]:
@@ -797,7 +900,7 @@ def respond(request: Request, ident: str, body: Consent):
         if body.choice == "approve":
             check_list(s, a, doc, validate=True)
             if doc["body"].get("bio_only"):
-                _, spec = template(s, doc["template"])
+                _, spec = document_template(s, doc)
                 require("signature" not in spec["person"] and not (body.key or body.iv or body.data),
                         "Проверьте тип подтверждения")
                 bio = bio_for(s, a.id)
@@ -825,10 +928,7 @@ def cancel(request: Request, ident: str, body: dict):
         require(doc["phase"] == "waiting" and body.get("binding") == doc["binding"],
                 "Запрос уже закрыт",409)
         s.run("UPDATE word_drafts SET phase='cancelled',archived_vault=NULL,updated=? WHERE id=?", (now(),ident))
-        if doc["archived_vault"]:
-            s.run("""DELETE FROM word_vault_archive WHERE account=? AND revision=?
-                     AND NOT EXISTS (SELECT 1 FROM word_drafts WHERE author=? AND archived_vault=?)""",
-                  (a.id, doc["archived_vault"], a.id, doc["archived_vault"]))
+        release_archived_vault(s, doc)
         s.run("UPDATE word_consents SET envelope='' WHERE draft=?",(ident,))
         s.run("DELETE FROM word_pending WHERE draft=?", (ident,))
         s.audit(a.id,"forms.cancel",ident)
@@ -843,7 +943,7 @@ def issue(request: Request, ident: str):
         doc = draft(s, ident, a.id)
         require(doc["phase"] in ("waiting","issued"), "Подтвердите черновик")
         check_list(s, a, doc, validate=True)
-        form, _ = template(s, doc["template"])
+        form, _ = document_template(s, doc)
         entries = {r["account"]:r for r in s.rows("SELECT * FROM word_consents WHERE draft=?", (ident,))}
         rows = []
         for person in doc["body"]["people"]:

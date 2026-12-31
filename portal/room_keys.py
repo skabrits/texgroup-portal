@@ -333,9 +333,12 @@ def document(request: Request, body: Confirm):
         if receipt:
             previous, _, ident = receipt["result"].partition("/")
             require(previous == stamp, "Повторная отправка с другими данными", 409)
+            require(s.one("SELECT 1 FROM word_drafts WHERE id=? AND author=?", (ident, a.id)),
+                    "Этот список удалён. Сформируйте новый запрос.", 409)
             return {"id": ident}
         spec = word_forms.scan(source, form_docs.categories(s))
-        s.run("""INSERT INTO word_templates VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING""",
+        s.run("""INSERT INTO word_templates(id,title,creator,source,fields,created)
+                 VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING""",
               (form_docs.KEY_LIST, "Список для вахты", a.id, source, pack(spec), now()))
         require(form_docs.template(s, form_docs.KEY_LIST)[0]["source"] == source,
                 "Обновите встроенный шаблон списка для вахты", 409)

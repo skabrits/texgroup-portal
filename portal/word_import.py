@@ -29,6 +29,13 @@ BLOCKED = set("""altChunk subDoc control object pict txbxContent dataBinding cus
                footnoteReference endnoteReference framePr mailMerge fldData delInstrText""".split())
 PAGE_FIELD = re.compile(r"(?:PAGE|NUMPAGES|SECTIONPAGES)(?:\s+\\\*\s+(?:Arabic|Roman|Alphabetic|MERGEFORMAT|CHARFORMAT))*", re.I)
 NS = {"w":WORD[1:-1], "a":DRAW[1:-1], "wp":qn("wp:inline")[1:].split("}")[0]}
+WORD_2013 = "http://schemas.microsoft.com/office/word/2012/wordml"
+COMPAT_URI = "http://schemas.microsoft.com/office/word"
+COMPAT_FLAGS = ("noColumnBalance", "doNotExpandShiftReturn", "doNotUseHTMLParagraphAutoSpacing",
+                "useWord97LineBreakRules", "doNotSnapToGridInCell", "useFELayout")
+COMPAT_OPTIONS = {"overrideTableStyleFontSizeAndJustification", "enableOpenTypeFeatures",
+                  "doNotFlipMirrorIndents", "differentiateMultirowTableHeaders",
+                  "useWord2013TrackBottomHyphenation"}
 
 
 def xml(blob):
@@ -173,6 +180,64 @@ def clean(root, *, path=None, z=None, photos=None):
     return links
 
 
+def layout_settings(settings):
+    """Keep scalar typesetting options only. Settings can also link to external templates."""
+    layout = {}
+    tab = settings.find("w:defaultTabStop", NS)
+    if tab is not None:
+        value = tab.get(qn("w:val"), "")
+        if re.fullmatch("[0-9]{1,5}", value) and 0 < int(value) <= 31680:
+            layout["defaultTabStop"] = value
+    spacing = settings.find("w:characterSpacingControl", NS)
+    if spacing is not None:
+        value = spacing.get(qn("w:val"))
+        if value in ("doNotCompress", "compressPunctuation", "compressPunctuationAndJapaneseKana"):
+            layout["characterSpacingControl"] = value
+    compat = settings.find("w:compat", NS)
+    if compat is None:
+        return layout
+    options = {}
+    for flag in COMPAT_FLAGS:
+        node = compat.find(qn("w:" + flag))
+        if node is not None and node.get(qn("w:val"), "1") in ("1", "true", "on"):
+            options[flag] = True
+    for option in compat.iterfind("w:compatSetting", NS):
+        if option.get(qn("w:uri")) != COMPAT_URI:
+            continue
+        name, value = option.get(qn("w:name")), option.get(qn("w:val"))
+        if name == "compatibilityMode" and value in ("11", "12", "14", "15"):
+            options[name] = value
+        elif name in COMPAT_OPTIONS and value in ("0", "1"):
+            options[name] = value
+    layout["compat"] = options
+    return layout
+
+
+def restore_layout(doc, layout):
+    settings = doc.settings.element
+    compat = settings.find(qn("w:compat"))
+    if layout is None:
+        # Older imports discarded settings. A Word 2013+ namespace is a hint
+        # for those records only. Never override a freshly imported mode.
+        if WORD_2013 in doc._element.body.nsmap.values():
+            mode = compat.find("w:compatSetting[@w:name='compatibilityMode']", NS)
+            mode.set(qn("w:val"), "15")
+        return
+    for key in ("defaultTabStop", "characterSpacingControl"):
+        if key in layout:
+            settings.find(qn("w:" + key)).set(qn("w:val"), layout[key])
+    if "compat" in layout:
+        # Replace python-docx's mode 14 and its implicit useFELayout together.
+        compat.clear()
+        for name, value in layout["compat"].items():
+            if name in COMPAT_FLAGS:
+                etree.SubElement(compat, qn("w:" + name))
+            else:
+                etree.SubElement(compat, qn("w:compatSetting"), {
+                    qn("w:name"): name, qn("w:uri"): COMPAT_URI, qn("w:val"): value,
+                })
+
+
 def read_package(z, *, builtin):
     entries = z.infolist()
     require(len(entries) <= 180 and sum(p.file_size for p in entries) <= 10_000_000,
@@ -211,8 +276,11 @@ def read_package(z, *, builtin):
             require(node.tag == qn("w:" + part), "Некорректная часть DOCX · " + part)
             clean(node)
             parts[part] = string(node)
+    parts["layout"] = {}
     if "word/settings.xml" in z.namelist():
-        setting = xml(z.read("word/settings.xml")).find(qn("w:evenAndOddHeaders"))
+        settings = xml(z.read("word/settings.xml"))
+        parts["layout"] = layout_settings(settings)
+        setting = settings.find(qn("w:evenAndOddHeaders"))
         parts["even"] = setting is not None and setting.get(qn("w:val")) not in ("0", "false", "off")
     if "word/theme/theme1.xml" in z.namelist():
         theme = xml(z.read("word/theme/theme1.xml")).find(qn("a:themeElements"))
@@ -257,6 +325,7 @@ def document(source):
                 elements.replace(elements.find(qn("a:" + name)), xml(parts[name].encode()))
         theme._blob = etree.tostring(root, encoding="utf-8", xml_declaration=True)
     result.settings.odd_and_even_pages_header_footer = parts.get("even", False)
+    restore_layout(result, parts.get("layout"))
     refs = {}
     for ref in result._element.body.iter(qn("w:headerReference"), qn("w:footerReference")):
         key = ref.get(qn("r:id"))

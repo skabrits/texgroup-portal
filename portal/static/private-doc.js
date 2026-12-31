@@ -81,6 +81,29 @@ export async function prepareMigration(pass) {
     const vault=await protectProfile(signatureProfile,pass,old.signature);
     return {account:old.account,values,vault};
 }
+
+// Move only the transparent margins. Keep the scale, colours and antialiased strokes.
+function centerInk(context) {
+    const {width, height} = context.canvas;
+    const pixels = context.getImageData(0, 0, width, height);
+    let left = width, right = -1, top = height, bottom = -1;
+    for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width; x++) {
+            if (pixels.data[(y * width + x) * 4 + 3] === 0) continue;
+            left = Math.min(left, x);
+            right = Math.max(right, x);
+            top = Math.min(top, y);
+            bottom = y;
+        }
+    }
+    const dx = Math.round((width - 1 - right - left) / 2);
+    const dy = Math.round((height - 1 - bottom - top) / 2);
+    if (dx || dy) {
+        context.clearRect(0, 0, width, height);
+        context.putImageData(pixels, dx, dy);
+    }
+}
+
 export async function signatureImage(file) {
     if (file.size > 4*1024*1024 || !["image/png","image/jpeg"].includes(file.type)) throw Error("Выберите PNG или JPEG до 4 МиБ.");
     const bitmap = await createImageBitmap(file);
@@ -89,11 +112,20 @@ export async function signatureImage(file) {
     canvas.height=180;
     const scale = Math.min(540/bitmap.width,180/bitmap.height);
     const w = bitmap.width*scale, h = bitmap.height*scale;
-    canvas.getContext("2d").drawImage(bitmap,(540-w)/2,(180-h)/2,w,h);
+    const context = canvas.getContext("2d", {alpha:true});
+    context.drawImage(bitmap,(540-w)/2,(180-h)/2,w,h);
     bitmap.close();
+    centerInk(context);
     const png = canvas.toDataURL("image/png").split(",")[1];
     if (png.length > 244000) throw Error("Обрежьте фотографию до подписи на однотонном фоне.");
     return png;
+}
+
+// Normalize earlier uploads for both preview and export. Re-encode untrusted
+// participant images locally before embedding them in the author's document.
+export async function documentSignature(image) {
+    if (!image?.startsWith("iVBORw0KGgo")) throw Error("Некорректная подпись.");
+    return signatureImage(new Blob([from64(image)], {type:"image/png"}));
 }
 export function contribution(doc, profile) {
     return Object.fromEntries(doc.required.map(key => [key, key === "signature" ? profile.signature : profile.values[key] || ""]));
@@ -177,10 +209,7 @@ export async function completedFile(result, profile) {
     }
     files[path]=encode(new XMLSerializer().serializeToString(xml));
     for (const [name,index] of Object.entries(images)) {
-        const image=rows[index].signature;
-        if (!image?.startsWith("iVBORw0KGgo")) throw Error("Некорректная подпись.");
-        // Re-encode incoming graphics to avoid embedding arbitrary participant-supplied bytes.
-        files[name]=from64(await signatureImage(new Blob([from64(image)],{type:"image/png"})));
+        files[name]=from64(await documentSignature(rows[index].signature));
     }
     return zip(files);
 }

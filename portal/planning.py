@@ -27,6 +27,7 @@ class Choice(BaseModel):
 class Fill(forms.Strict):
     question: str = Field(min_length=1, max_length=4000)
     template: forms.Label
+    draft_id: str = Field(default="", max_length=40)
     values: dict[forms.Key, forms.Value] = Field(max_length=64)
     rows: list[dict[forms.Key, forms.Value]] = Field(max_length=200)
 
@@ -217,7 +218,8 @@ def form_context(request, body, user=None):
         require(not user or user==actor.id, "Учётная запись изменилась",409)
         actor.action("document.save")
         require(forms.member(actor) and actor.channel=="web" and tools.capabilities(actor)["lookup"], "Нет доступа",403)
-        form,cols=forms.template(s,body.template)
+        saved = forms.draft(s, body.draft_id, actor.id) if body.draft_id else None
+        form,cols=forms.template(s, body.template, document=saved)
         require(set(body.values)<=set(cols["doc"]) and all(set(row)<=set(cols["row"]) for row in body.rows),
                 "Заполнять можно только общие поля")
         context = pack({"API":{"document":DOC_RULES, "ask":"если нужно уточнение"},

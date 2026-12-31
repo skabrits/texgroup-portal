@@ -1,5 +1,5 @@
 import {h, act, api, link, nav, panel, sectionHead, table, actions, session, asyncButton, notice, empty, when, modal, formDialog, closeDialog, refresh} from "./ui.js";
-import {unlock, saveProfile, resetProfile, prepareMigration, signatureImage, seal, contribution, completedFile} from "./private-doc.js";
+import {unlock, saveProfile, resetProfile, prepareMigration, signatureImage, documentSignature, seal, contribution, completedFile} from "./private-doc.js";
 import {pageViewer} from "./word-preview.js";
 
 let suggestion;
@@ -402,6 +402,20 @@ function uploader(previous) {
         actions(asyncButton("Предпросмотр",inspect),asyncButton(previous?"Обновить и заполнить":"Загрузить и заполнить",upload,"primary")),
         stage);
 }
+function deleteTemplateButton(t) {
+    return act("Удалить",()=>{
+        const details=h("p",{},"Шаблон «",t.title,"» исчезнет из списка у всех авторов. ",
+            "Созданные по нему документы и черновики сохранятся.");
+        formDialog("Удалить шаблон?",details,
+            ()=>post("/templates/"+encodeURIComponent(t.id)+"/delete",{confirmed:true}),"Удалить",{
+                danger:true,
+                after:()=>{
+                    notice("Шаблон удалён");
+                    refresh();
+                }
+            });
+    },"small danger");
+}
 function templateRow(t) {
     const url=root+"/templates/"+t.id;
     const update=t.can_update && uploader(t);
@@ -416,7 +430,7 @@ function templateRow(t) {
                 update.hidden=!update.hidden;
                 e.currentTarget.setAttribute("aria-expanded",String(!update.hidden));
                 e.currentTarget.textContent=update.hidden?"Загрузить версию":"Свернуть";
-            },"small"),page("Заполнить","new-"+t.id,"btn"))),update);
+            },"small"),page("Заполнить","new-"+t.id,"btn"),t.can_update && deleteTemplateButton(t))),update);
 }
 function templates(data) {
     return stack(panel("Шаблоны Word",stack(
@@ -452,13 +466,35 @@ function authorPreview(data,doc) {
     return documentPreview(()=>api(root+"/drafts/"+doc.id+"/pages?revision="+doc.revision),doc.preview,data.labels);
 }
 function deleteDraftButton(doc,after) {
-    return act("Удалить черновик",()=>{
+    return act("Удалить",()=>{
         const {id,revision,title}=doc;
         formDialog("Удалить черновик?",h("p",{},"Черновик «",title,"» будет удалён без возможности восстановления."),
             ()=>post("/drafts/"+encodeURIComponent(id)+"/delete",{revision}),"Удалить",{
                 danger:true,
                 after:()=>{
                     notice("Черновик удалён");
+                    after();
+                }
+            });
+    },"small danger");
+}
+function deleteDocumentButton(doc,after) {
+    return asyncButton("Удалить",async()=>{
+        const path="/drafts/"+encodeURIComponent(doc.id)+"/remove";
+        const info=await api(root+path);
+        const details=stack(
+            h("strong",{},info.title),
+            hint(phases[info.phase]+" · "+when(info.updated)+" · Версия "+info.version),
+            info.total>0 && h("p",{},"Согласия · "+info.signed+" из "+info.total),
+            h("p",{},info.total
+                ? "Документ, запросы и ответы участников с подписями будут удалены навсегда."
+                : "Документ будет удалён навсегда.")
+        );
+        formDialog("Удалить документ?",details,
+            ()=>post(path,{stamp:info.stamp,confirmed:true}),"Удалить",{
+                danger:true,
+                after:()=>{
+                    notice("Документ удалён");
                     after();
                 }
             });
@@ -498,7 +534,7 @@ function draftEditor(data,form,doc={}) {
         const started=Date.now();
         try {
             await api("/api/v1/agent/compose-form",{method:"POST",signal:controller.signal,body:{
-                template:form.id,question:instruction.value,values,rows},onUpdate:data=>{
+                template:form.id,draft_id:doc.id,question:instruction.value,values,rows},onUpdate:data=>{
                 if (data.state==="generating") progress.textContent=(data.thinking?"Qwen обдумывает":"Заполняю поля")+
                     " · "+Math.ceil((Date.now()-started)/1000)+" с";
                 else proposal=data;
@@ -559,7 +595,8 @@ function draftEditor(data,form,doc={}) {
         const setup=signing && !data.hasVault ? receivingKey(()=>{data.hasVault=true;}) : null;
         const label=signing ? "Отправить на подпись" : current.people.length ? "Запросить согласие" : "Подтвердить выпуск";
         result.replaceChildren(h("strong",{},"Черновик сохранён"),authorPreview(data,{...current,...saved}),
-            hint("После подтверждения текст и состав фиксируются. Для исправлений создайте копию и запросите согласия заново."));
+            hint(form.deleted ? "Шаблон удалён. После отправки текст и состав зафиксируются." :
+                "После подтверждения текст и состав фиксируются. Для исправлений создайте копию и запросите согласия заново."));
         if (setup) result.append(setup.el);
         result.append(actions(asyncButton(label,async()=>{
             if (setup && !await setup.prepare()) return;
@@ -607,6 +644,7 @@ function review(data,id,doc) {
         profile.values=bio.revision?bio.values:(profile.values || {});
         const values=contribution(doc,profile);
         if (signing && !values.signature) throw Error("Загрузите подпись в «Мои данные».");
+        if (signing) values.signature=await documentSignature(values.signature);
         if (doc.key_list && !values.fio?.trim()) throw Error("Заполните ФИО в разделе «Мои данные».");
         const consent=input("",{type:"checkbox"});
         const local=preview(doc.preview,values,data.labels);
@@ -657,18 +695,21 @@ function completed(data,doc) {
             actions(asyncButton("Скачать DOCX",issue,"primary"),
                 encrypted && !doc.archived_vault && page("Забыли фразу?","profile-reset","btn subtle"))):
             doc.phase==="waiting" && hint("Скачать документ можно после согласия всех участников."),
-        authorPreview(data,doc),actions(doc.key_list ? link("К ключам помещений","room-keys") : page("Создать копию","copy-"+doc.id),
+        authorPreview(data,doc),actions(doc.key_list ? link("К ключам помещений","room-keys") :
+            !doc.form.deleted && page("Создать копию","copy-"+doc.id),
             doc.phase==="waiting" && asyncButton("Отозвать запрос",async()=>{
                 if (!confirm("Закрыть эту версию и удалить зашифрованные ответы участников?")) return;
                 await post("/cancel/"+doc.id,{binding:doc.binding});
                 nav("documents","wf-mine");
-            },"small"))));
+            },"small"),
+            deleteDocumentButton(doc,()=>nav("documents","wf-mine")))));
 }
 function myDocuments(docs) {
     const list=table(["Документ","Этап","Согласия","Обновлён","Действия"],docs.map(doc=>{
         const editable=doc.phase==="draft";
         return [page(doc.title,(editable?"edit-":"view-")+doc.id),phases[doc.phase],
-            doc.total?doc.signed+" / "+doc.total:"",when(doc.updated),editable?deleteDraftButton(doc,refresh):""];
+            doc.total?doc.signed+" / "+doc.total:"",when(doc.updated),
+            editable?deleteDraftButton(doc,refresh):deleteDocumentButton(doc,refresh)];
     }),"Выберите шаблон для первого документа");
     list.classList.add("wf-mine");
     return panel("Мои документы",list,page("Из шаблона","templates","btn primary"));
@@ -698,7 +739,10 @@ export async function formsPage(route) {
             }
             suggestion=null;
         }
-        if (view==="copy") {doc.id="";doc.revision=0;doc.title+=" · копия";}
+        if (view==="copy") {
+            if (form.deleted) throw Error("Шаблон удалён. Для нового документа выберите другой шаблон.");
+            doc.id="";doc.revision=0;doc.title+=" · копия";
+        }
         content=doc.phase && doc.phase!=="draft" && view!=="copy"?completed(data,doc):draftEditor(data,form,doc);
     } else content=empty("Раздел недоступен");
     return [sectionHead("Документы"),formTabs(active,data.write,pending),h("div",{class:"wf-root"},content)];
